@@ -23,6 +23,7 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
+      experimentalAutoDetectLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId
   );
@@ -53,6 +54,8 @@ export const driveOAuthProvider = new GoogleAuthProvider();
 driveOAuthProvider.addScope('https://www.googleapis.com/auth/drive.file');
 driveOAuthProvider.setCustomParameters({
   login_hint: 'mb853724@gmail.com',
+  prompt: 'consent',
+  include_granted_scopes: 'true',
 });
 
 export enum OperationType {

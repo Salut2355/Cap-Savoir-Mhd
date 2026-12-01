@@ -436,6 +436,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     return jsonResponse({
       status: 'ok',
       runtime: 'cloudflare-pages-functions',
+      deviceSecretConfigured: Boolean(env.DEVICE_SESSION_SECRET && env.DEVICE_SESSION_SECRET.length >= 16),
       timezone: 'Africa/Abidjan',
       abidjanDate,
       abidjanDateTime,

@@ -170,6 +170,7 @@ export interface CapSavoirContextValue {
   deviceId: string | null;
   deviceSessionToken: string | null;
   deviceRevoked: boolean;
+  deviceEnrollmentError: string | null;
   isOnline: boolean;
   firestoreReady: boolean;
 
@@ -442,6 +443,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [deviceSessionToken, setDeviceSessionToken] = useState<string | null>(null);
   const [deviceRevoked, setDeviceRevoked] = useState(false);
+  const [deviceEnrollmentError, setDeviceEnrollmentError] = useState<string | null>(null);
 
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -677,7 +679,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         if (!res.ok) {
-          throw new Error('Erreur lors de l’enrôlement serveur de l’appareil.');
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errBody.error || `Erreur serveur (${res.status}) lors de l’enrôlement de l’appareil.`);
         }
 
         const data = (await res.json()) as {
@@ -686,6 +689,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           deviceSessionToken: string;
         };
         setDeviceSessionToken(data.deviceSessionToken);
+        setDeviceEnrollmentError(null);
 
         // Register / update in Firestore devices/{deviceId} BEFORE any tenant data writes
         const deviceRef = doc(db, 'devices', deviceId);
@@ -742,17 +746,40 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       })();
 
-      enrollInFlightRef.current = task;
+      const wrappedTask = (async () => {
+        try {
+          await task;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setDeviceEnrollmentError(msg);
+          throw err;
+        }
+      })();
+
+      enrollInFlightRef.current = wrappedTask;
       try {
-        await task;
+        await wrappedTask;
       } finally {
-        if (enrollInFlightRef.current === task) {
+        if (enrollInFlightRef.current === wrappedTask) {
           enrollInFlightRef.current = null;
         }
       }
     },
     [user, deviceId]
   );
+
+  // Garantit que l'appareil courant est enrôlé avant toute écriture Firestore critique
+  const ensureDeviceRegisteredForWrite = useCallback(async (): Promise<void> => {
+    if (!user || !deviceId) throw new Error('Non authentifié.');
+    const activeInFirestore = devicesRef.current.some(
+      (d) => d.deviceId === deviceId && d.status === 'active'
+    );
+    if (!deviceSessionToken || !activeInFirestore) {
+      if (isOnline) {
+        await enrollCurrentDevice();
+      }
+    }
+  }, [user, deviceId, deviceSessionToken, isOnline, enrollCurrentDevice]);
 
   // Express Gate helper before critical server writes
   const verifyExpressGate = useCallback(async (): Promise<void> => {
@@ -844,9 +871,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       setAccessDeniedReason(null);
       setUser(firebaseUser);
-      await testFirestoreConnection();
       setFirestoreReady(true);
       setAuthLoading(false);
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void testFirestoreConnection();
+      }
     });
     return () => unsub();
   }, []);
@@ -856,6 +885,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     if (!user || !deviceId || !isOnline || deviceRevoked) return;
     if (deviceSessionToken) return;
     enrollCurrentDevice().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setDeviceEnrollmentError(msg);
       console.error('Device enrollment error:', err);
     });
   }, [user, deviceId, isOnline, deviceRevoked, deviceSessionToken, enrollCurrentDevice]);
@@ -1483,12 +1514,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               status: 'non_payee',
               deviceId,
             };
-            batch.set(doc(db, 'invoices', invId), {
-              ...stripUndefined(invObj as unknown as Record<string, unknown>),
-              id: undefined,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            batch.set(
+              doc(db, 'invoices', invId),
+              stripUndefined({
+                ...invObj,
+                id: undefined,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
             createdForStudent.push(invObj);
             generatedCount += 1;
           }
@@ -1540,6 +1574,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       forceAllowDuplicate?: boolean;
     }): Promise<Student> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const normName = normalizeName(input.firstName, input.lastName);
       const normGuardianPhone = normalizePhone(input.guardianPhone);
 
@@ -1629,7 +1664,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await runBillingGenerationForStudentList([studentObj], invoices);
       return studentObj;
     },
-    [user, deviceId, students, groups, invoices, writeAuditLog, runBillingGenerationForStudentList]
+    [user, deviceId, students, groups, invoices, writeAuditLog, runBillingGenerationForStudentList, ensureDeviceRegisteredForWrite]
   );
 
   const updateStudent = useCallback(
@@ -3546,11 +3581,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const backupAlertMessage = useMemo(() => {
     if (!centerSettings?.initialSetupDone) return null;
     const today = getCurrentAbidjanDate();
-    const recentFailed = [...backupRecords]
-      .sort((a, b) => b.timestampAbidjan.localeCompare(a.timestampAbidjan))
-      .find((b) => b.backupDate === today && b.status === 'failed');
-    if (recentFailed) {
-      return `Échec de la dernière sauvegarde Google Drive (${recentFailed.errorMessage || 'vérifiez la connexion'}).`;
+    const latestTodayDrive = [...backupRecords]
+      .filter((b) => b.backupDate === today && b.destination === 'google_drive')
+      .sort((a, b) => b.timestampAbidjan.localeCompare(a.timestampAbidjan))[0];
+    if (latestTodayDrive?.status === 'failed' && centerSettings.lastSuccessfulBackupDate !== today) {
+      return `Échec de la dernière sauvegarde Google Drive (${latestTodayDrive.errorMessage || 'vérifiez la connexion'}).`;
     }
     if (!centerSettings.lastSuccessfulBackupDate) {
       return 'Aucune sauvegarde Google Drive indépendante effectuée pour le moment. Connectez Google Drive dans Paramètres.';
@@ -3840,6 +3875,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     deviceId,
     deviceSessionToken,
     deviceRevoked,
+    deviceEnrollmentError,
     isOnline,
     firestoreReady,
     pinConfig,

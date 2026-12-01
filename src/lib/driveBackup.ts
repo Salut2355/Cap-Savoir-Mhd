@@ -32,8 +32,67 @@ export async function authorizeGoogleDriveForBackups(): Promise<string> {
   if (!credential?.accessToken) {
     throw new Error('Impossible d’obtenir l’autorisation Google Drive.');
   }
+
+  // Vérification best-effort que la case d'autorisation Drive (drive.file) a bien été cochée
+  try {
+    const infoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(credential.accessToken)}`
+    );
+    if (infoRes.ok) {
+      const info = (await infoRes.json()) as { scope?: string };
+      if (info.scope && !info.scope.includes('drive.file') && !info.scope.includes('/auth/drive')) {
+        cachedDriveAccessToken = null;
+        throw new Error(
+          'Autorisation Google Drive non cochée : veuillez cocher la case « Google Drive » dans la fenêtre de consentement Google.'
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Autorisation Google Drive non cochée')) {
+      throw err;
+    }
+  }
+
   cachedDriveAccessToken = credential.accessToken;
   return cachedDriveAccessToken;
+}
+
+async function parseDriveApiError(res: Response, fallbackContext: string): Promise<string> {
+  try {
+    const body = (await res.json()) as {
+      error?: {
+        code?: number;
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+        details?: Array<{ reason?: string }>;
+      };
+    };
+    const reason = body.error?.errors?.[0]?.reason || body.error?.details?.[0]?.reason || '';
+    const msg = body.error?.message || '';
+
+    if (
+      reason === 'accessNotConfigured' ||
+      reason === 'SERVICE_DISABLED' ||
+      msg.includes('has not been used in project') ||
+      msg.includes('is disabled')
+    ) {
+      return 'API Google Drive désactivée sur le projet Google Cloud (gen-lang-client-0252562266 / 929600484806). Activez « Google Drive API » dans Google Cloud Console puis réessayez.';
+    }
+    if (
+      reason === 'insufficientPermissions' ||
+      reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' ||
+      msg.toLowerCase().includes('insufficient')
+    ) {
+      cachedDriveAccessToken = null;
+      return 'Permission Google Drive manquante (403) : reconnectez Google Drive et cochez la case d’accès aux fichiers Drive dans la fenêtre Google.';
+    }
+    if (msg) {
+      return `${fallbackContext} (${res.status}) : ${msg}`;
+    }
+  } catch {
+    // Ignore JSON parse error
+  }
+  return `${fallbackContext} (${res.status}).`;
 }
 
 export async function createSignedBackupEnvelope(
@@ -112,7 +171,7 @@ async function ensureDriveBackupFolder(accessToken: string): Promise<string> {
     throw new Error('DRIVE_TOKEN_EXPIRED');
   }
   if (!listRes.ok) {
-    throw new Error(`Erreur Google Drive (${listRes.status}) lors de la recherche du dossier.`);
+    throw new Error(await parseDriveApiError(listRes, 'Erreur Google Drive lors de la recherche du dossier'));
   }
   const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
   if (listJson.files && listJson.files.length > 0) {
@@ -130,8 +189,14 @@ async function ensureDriveBackupFolder(accessToken: string): Promise<string> {
       mimeType: 'application/vnd.google-apps.folder',
     }),
   });
+  if (createRes.status === 401) {
+    cachedDriveAccessToken = null;
+    throw new Error('DRIVE_TOKEN_EXPIRED');
+  }
   if (!createRes.ok) {
-    throw new Error(`Impossible de créer le dossier ${DRIVE_BACKUP_FOLDER_NAME} sur Google Drive.`);
+    throw new Error(
+      await parseDriveApiError(createRes, `Impossible de créer le dossier ${DRIVE_BACKUP_FOLDER_NAME} sur Google Drive`)
+    );
   }
   const created = (await createRes.json()) as { id: string };
   return created.id;
@@ -158,7 +223,7 @@ export async function listDriveBackups(accessToken: string): Promise<DriveBackup
     throw new Error('DRIVE_TOKEN_EXPIRED');
   }
   if (!res.ok) {
-    throw new Error(`Erreur Google Drive (${res.status}) lors de la liste des sauvegardes.`);
+    throw new Error(await parseDriveApiError(res, 'Erreur Google Drive lors de la liste des sauvegardes'));
   }
   const json = (await res.json()) as {
     files?: Array<{ id: string; name: string; createdTime: string; size?: string }>;
@@ -180,7 +245,7 @@ export async function downloadDriveBackup(accessToken: string, fileId: string): 
     throw new Error('DRIVE_TOKEN_EXPIRED');
   }
   if (!res.ok) {
-    throw new Error(`Impossible de télécharger la sauvegarde Drive (${res.status}).`);
+    throw new Error(await parseDriveApiError(res, 'Impossible de télécharger la sauvegarde Drive'));
   }
   return res.text();
 }
@@ -232,7 +297,7 @@ export async function uploadBackupToGoogleDrive(
     throw new Error('DRIVE_TOKEN_EXPIRED');
   }
   if (!uploadRes.ok) {
-    throw new Error(`Échec de l’envoi sur Google Drive (${uploadRes.status}).`);
+    throw new Error(await parseDriveApiError(uploadRes, 'Échec de l’envoi sur Google Drive'));
   }
 
   const uploaded = (await uploadRes.json()) as { id: string; name: string; size?: string };

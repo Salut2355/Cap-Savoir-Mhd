@@ -69,6 +69,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     offlineQueue,
     isSyncingQueue,
     backupAlertMessage,
+    deviceEnrollmentError,
+    enrollCurrentDevice,
     pinConfig,
     lockAppNow,
     signOutUser,
@@ -232,6 +234,25 @@ export const AppShell: React.FC<AppShellProps> = ({
             )}
           </div>
         </header>
+
+        {/* Device enrollment server error banner (e.g. missing DEVICE_SESSION_SECRET in Cloudflare) */}
+        {deviceEnrollmentError && (
+          <div className="no-print mx-4 mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-900">
+            <div className="flex items-start sm:items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong>Appareil non enrôlé côté serveur :</strong> {deviceEnrollmentError}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => enrollCurrentDevice().catch(() => {})}
+              className="self-start sm:self-auto font-semibold text-red-900 underline hover:no-underline shrink-0 cursor-pointer"
+            >
+              Réessayer
+            </button>
+          </div>
+        )}
 
         {/* Backup alert banner if today's Drive backup failed or missing */}
         {backupAlertMessage && (
