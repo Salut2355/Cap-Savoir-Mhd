@@ -81,12 +81,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const [actionMsg, setActionMsg] = React.useState<string | null>(null);
 
   const handleSyncBilling = async () => {
-    const n = await runBillingGenerationForAll();
-    setActionMsg(
-      n > 0
-        ? `${n} nouvelle(s) échéance(s) mensuelle(s) générée(s) jusqu’au ${formatDateFr(today)}.`
-        : 'Toutes les échéances mensuelles à date sont déjà à jour.'
-    );
+    try {
+      const n = await runBillingGenerationForAll();
+      setActionMsg(
+        n > 0
+          ? `${n} nouvelle(s) échéance(s) mensuelle(s) générée(s) jusqu’au ${formatDateFr(today)}.`
+          : 'Toutes les échéances mensuelles à date sont déjà à jour.'
+      );
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Erreur lors de la vérification des échéances.');
+    }
   };
 
   const handleQuickBackup = async () => {

@@ -242,6 +242,7 @@ service cloud.firestore {
         && (
           isOwnerRole()
           || (existing().status == 'active' && incoming().status == 'active'
+              && existing().ownerUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'label', 'updatedAt']))
         );
       allow delete: if false;

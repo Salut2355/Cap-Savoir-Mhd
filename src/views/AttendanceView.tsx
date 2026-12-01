@@ -65,6 +65,8 @@ export const AttendanceView: React.FC = () => {
       } else {
         setFeedback('Séance créée selon l’horaire du groupe.');
       }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Erreur lors de la création de la séance.');
     } finally {
       setCreatingSession(false);
     }
@@ -72,24 +74,40 @@ export const AttendanceView: React.FC = () => {
 
   const handleMarkOne = async (studentId: string, status: AttendanceStatus) => {
     if (!activeSession) return;
-    const res = await markAttendance({
-      sessionId: activeSession.id,
-      groupId: activeSession.groupId,
-      studentId,
-      date: selectedDate,
-      status,
-    });
-    if (res.queuedOffline) {
-      setFeedback('Pointage enregistré hors ligne (en attente de confirmation serveur).');
+    try {
+      const res = await markAttendance({
+        sessionId: activeSession.id,
+        groupId: activeSession.groupId,
+        studentId,
+        date: selectedDate,
+        status,
+      });
+      if (res.queuedOffline) {
+        setFeedback('Pointage enregistré hors ligne (en attente de confirmation serveur).');
+      }
+    } catch (err) {
+      setFeedback(
+        err instanceof Error
+          ? err.message.replace(/^CONFLICT:/, 'Conflit de synchronisation : ')
+          : 'Erreur lors du pointage.'
+      );
     }
   };
 
   const handleMarkAll = async () => {
     if (!activeSession) return;
-    const res = await markAllPresentForSession(activeSession);
-    setFeedback(
-      `${res.count} élève(s) marqué(s) présent(s)${res.queuedOffline ? ' (file hors ligne)' : ''}.`
-    );
+    try {
+      const res = await markAllPresentForSession(activeSession);
+      setFeedback(
+        `${res.count} élève(s) marqué(s) présent(s)${res.queuedOffline ? ' (file hors ligne)' : ''}.`
+      );
+    } catch (err) {
+      setFeedback(
+        err instanceof Error
+          ? err.message.replace(/^CONFLICT:/, 'Conflit de synchronisation : ')
+          : 'Erreur lors du pointage groupé.'
+      );
+    }
   };
 
   return (

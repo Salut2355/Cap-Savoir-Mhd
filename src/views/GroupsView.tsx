@@ -65,6 +65,8 @@ export const GroupsView: React.FC = () => {
   const [newEndTime, setNewEndTime] = useState('');
   const [sessReason, setSessReason] = useState('');
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const [closureError, setClosureError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const openCreate = () => {
     setEditingGroup(null);
@@ -162,34 +164,48 @@ export const GroupsView: React.FC = () => {
   };
 
   const handleGenerateWeekSessions = async () => {
-    const end = addDaysToIsoDate(today, 14);
-    const created = await ensureSessionsForRange(today, end);
-    setBannerMsg(
-      created > 0
-        ? `${created} séance(s) planifiée(s) automatiquement sur les 14 prochains jours selon les horaires en vigueur.`
-        : 'Le planning des 14 prochains jours est déjà généré.'
-    );
+    try {
+      const end = addDaysToIsoDate(today, 14);
+      const created = await ensureSessionsForRange(today, end);
+      setBannerMsg(
+        created > 0
+          ? `${created} séance(s) planifiée(s) automatiquement sur les 14 prochains jours selon les horaires en vigueur.`
+          : 'Le planning des 14 prochains jours est déjà généré.'
+      );
+    } catch (err) {
+      setBannerMsg(err instanceof Error ? err.message : 'Erreur lors de la génération du planning.');
+    }
   };
 
   const handleConfirmClosure = async (e: React.FormEvent) => {
     e.preventDefault();
-    const count = await recordCenterClosure({ date: closureDate, reason: closureReason });
-    setShowClosureModal(false);
-    setBannerMsg(`Fermeture du ${formatDateFr(closureDate)} enregistrée (${count} séance(s) annulée(s)).`);
+    setClosureError(null);
+    try {
+      const count = await recordCenterClosure({ date: closureDate, reason: closureReason });
+      setShowClosureModal(false);
+      setBannerMsg(`Fermeture du ${formatDateFr(closureDate)} enregistrée (${count} séance(s) annulée(s)).`);
+    } catch (err) {
+      setClosureError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de la fermeture.');
+    }
   };
 
   const handleSaveSessionException = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!exceptionSession) return;
-    await updateSessionStatus({
-      sessionId: exceptionSession.id,
-      status: nextSessStatus,
-      rescheduledToDate: nextSessStatus === 'reportee' ? rescheduledDate : undefined,
-      newStartTime: newStartTime || exceptionSession.startTime,
-      newEndTime: newEndTime || exceptionSession.endTime,
-      reason: sessReason,
-    });
-    setExceptionSession(null);
+    setSessionError(null);
+    try {
+      await updateSessionStatus({
+        sessionId: exceptionSession.id,
+        status: nextSessStatus,
+        rescheduledToDate: nextSessStatus === 'reportee' ? rescheduledDate : undefined,
+        newStartTime: newStartTime || exceptionSession.startTime,
+        newEndTime: newEndTime || exceptionSession.endTime,
+        reason: sessReason,
+      });
+      setExceptionSession(null);
+    } catch (err) {
+      setSessionError(err instanceof Error ? err.message : 'Erreur lors de la modification de la séance.');
+    }
   };
 
   const upcomingSessions = useMemo(() => {
@@ -561,8 +577,13 @@ export const GroupsView: React.FC = () => {
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>
+              {closureError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">
+                  {closureError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowClosureModal(false)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
+                <button type="button" onClick={() => { setShowClosureModal(false); setClosureError(null); }} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
                   Annuler
                 </button>
                 <button type="submit" className="min-h-[38px] rounded-xl bg-amber-700 px-4 font-semibold text-white">
@@ -640,8 +661,13 @@ export const GroupsView: React.FC = () => {
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>
+              {sessionError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">
+                  {sessionError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setExceptionSession(null)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
+                <button type="button" onClick={() => { setExceptionSession(null); setSessionError(null); }} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
                   Annuler
                 </button>
                 <button type="submit" className="min-h-[38px] rounded-xl bg-[#0B254E] px-4 font-semibold text-white">

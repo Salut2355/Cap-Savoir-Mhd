@@ -650,4 +650,153 @@ test('Cohérence schéma firebase-blueprint.json, firestore.rules et wrangler.to
   assert.ok(kvMatch && kvMatch[1].length === 32, 'KV namespace ID invalide dans wrangler.toml');
 });
 
+test('Politique de sécurité des appareils : blocage privilèges non-propriétaire, anti-usurpation et bornes temporelles', async () => {
+  const { isValidDeviceId, isValidEmailAddress, OWNER_EMAIL, validateDeviceEnrollRequest } =
+    await import('../src/lib/devicePolicy.ts');
+
+  const nowSec = 1_800_000_000;
+
+  // 1. Collaborateur non-propriétaire tentant d'injecter minAuthTimeSeconds ou revokedDeviceIds (DoS)
+  const nonOwnerCutAttempt = validateDeviceEnrollRequest({
+    deviceId: 'dev_staff_01',
+    label: 'Poste Secrétariat',
+    minAuthTimeSeconds: nowSec,
+    revokedDeviceIds: [],
+    actorUid: 'uid_staff_1',
+    actorEmail: 'secretaire@example.com',
+    isOwner: false,
+    existingDevice: null,
+    nowSeconds: nowSec,
+  });
+  assert.equal(nonOwnerCutAttempt.ok, false);
+  if (!nonOwnerCutAttempt.ok) {
+    assert.equal(nonOwnerCutAttempt.status, 403);
+    assert.equal(nonOwnerCutAttempt.code, 'PRIVILEGED_POLICY_FORBIDDEN');
+  }
+
+  const nonOwnerRevokeAttempt = validateDeviceEnrollRequest({
+    deviceId: 'dev_staff_01',
+    label: 'Poste Secrétariat',
+    minAuthTimeSeconds: 0,
+    revokedDeviceIds: ['dev_owner_01'],
+    actorUid: 'uid_staff_1',
+    actorEmail: 'secretaire@example.com',
+    isOwner: false,
+    existingDevice: null,
+    nowSeconds: nowSec,
+  });
+  assert.equal(nonOwnerRevokeAttempt.ok, false);
+  if (!nonOwnerRevokeAttempt.ok) {
+    assert.equal(nonOwnerRevokeAttempt.status, 403);
+    assert.equal(nonOwnerRevokeAttempt.code, 'PRIVILEGED_POLICY_FORBIDDEN');
+  }
+
+  // 2. Tentative d'enrôlement avec un deviceId déjà détenu par un autre UID/email
+  const hijackAttempt = validateDeviceEnrollRequest({
+    deviceId: 'dev_owner_01',
+    label: 'Clone',
+    minAuthTimeSeconds: undefined,
+    revokedDeviceIds: undefined,
+    actorUid: 'uid_staff_1',
+    actorEmail: 'secretaire@example.com',
+    isOwner: false,
+    existingDevice: {
+      deviceId: 'dev_owner_01',
+      uid: 'uid_owner_99',
+      email: OWNER_EMAIL,
+      label: 'PC Direction',
+      sessionEpoch: 1,
+      status: 'active',
+      enrolledAt: '2026-12-01T10:00:00.000Z',
+    },
+    nowSeconds: nowSec,
+  });
+  assert.equal(hijackAttempt.ok, false);
+  if (!hijackAttempt.ok) {
+    assert.equal(hijackAttempt.status, 403);
+    assert.equal(hijackAttempt.code, 'DEVICE_OWNERSHIP_CONFLICT');
+  }
+
+  // 3. Rejet d'un appareil révoqué même pour son propriétaire légitime
+  const revokedAttempt = validateDeviceEnrollRequest({
+    deviceId: 'dev_owner_01',
+    label: 'PC Direction',
+    minAuthTimeSeconds: 0,
+    revokedDeviceIds: [],
+    actorUid: 'uid_owner_99',
+    actorEmail: OWNER_EMAIL,
+    isOwner: true,
+    existingDevice: {
+      deviceId: 'dev_owner_01',
+      uid: 'uid_owner_99',
+      email: OWNER_EMAIL,
+      label: 'PC Direction',
+      sessionEpoch: 2,
+      status: 'revoked',
+      enrolledAt: '2026-12-01T10:00:00.000Z',
+      revokedAt: '2026-12-01T11:00:00.000Z',
+    },
+    nowSeconds: nowSec,
+  });
+  assert.equal(revokedAttempt.ok, false);
+  if (!revokedAttempt.ok) {
+    assert.equal(revokedAttempt.status, 403);
+    assert.equal(revokedAttempt.code, 'DEVICE_REVOKED');
+  }
+
+  // 4. Rejet de minAuthTimeSeconds hors bornes futures ou ID révoqué malformé côté propriétaire
+  const futureCutoff = validateDeviceEnrollRequest({
+    deviceId: 'dev_owner_01',
+    label: 'PC Direction',
+    minAuthTimeSeconds: nowSec + 3600,
+    revokedDeviceIds: [],
+    actorUid: 'uid_owner_99',
+    actorEmail: OWNER_EMAIL,
+    isOwner: true,
+    existingDevice: null,
+    nowSeconds: nowSec,
+  });
+  assert.equal(futureCutoff.ok, false);
+  if (!futureCutoff.ok) assert.equal(futureCutoff.status, 400);
+
+  const malformedRevoke = validateDeviceEnrollRequest({
+    deviceId: 'dev_owner_01',
+    label: 'PC Direction',
+    minAuthTimeSeconds: 0,
+    revokedDeviceIds: ['../bad/id'],
+    actorUid: 'uid_owner_99',
+    actorEmail: OWNER_EMAIL,
+    isOwner: true,
+    existingDevice: null,
+    nowSeconds: nowSec,
+  });
+  assert.equal(malformedRevoke.ok, false);
+  if (!malformedRevoke.ok) assert.equal(malformedRevoke.status, 400);
+
+  // 5. Enrôlement propriétaire valide et validation stricte des identifiants
+  const validOwner = validateDeviceEnrollRequest({
+    deviceId: 'dev_owner_01',
+    label: '  PC Direction Abidjan  ',
+    minAuthTimeSeconds: nowSec - 60,
+    revokedDeviceIds: ['dev_lost_02'],
+    actorUid: 'uid_owner_99',
+    actorEmail: OWNER_EMAIL,
+    isOwner: true,
+    existingDevice: null,
+    nowSeconds: nowSec,
+  });
+  assert.equal(validOwner.ok, true);
+  if (validOwner.ok) {
+    assert.equal(validOwner.sanitizedLabel, 'PC Direction Abidjan');
+    assert.equal(validOwner.validMinAuthTimeSeconds, nowSec - 60);
+    assert.deepEqual(validOwner.validRevokedDeviceIds, ['dev_lost_02']);
+  }
+
+  assert.equal(isValidDeviceId('../etc/passwd'), false);
+  assert.equal(isValidDeviceId('dev_valid-123'), true);
+  assert.equal(isValidEmailAddress('secretaire@capsavoir.ci'), true);
+  assert.equal(isValidEmailAddress('invalid/email@bad'), false);
+});
+
+
 

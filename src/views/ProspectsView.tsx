@@ -50,6 +50,9 @@ export const ProspectsView: React.FC = () => {
   const [convGuardianName, setConvGuardianName] = useState('');
   const [convGuardianPhone, setConvGuardianPhone] = useState('');
   const [convCourseStart, setConvCourseStart] = useState(today);
+  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [convertError, setConvertError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     return prospects
@@ -85,30 +88,41 @@ export const ProspectsView: React.FC = () => {
   const handleAddFollowUp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!followUpProspect) return;
-    await addProspectFollowUp({
-      prospectId: followUpProspect.id,
-      contactDate: today,
-      channel: fuChannel,
-      summary: fuSummary,
-      nextFollowUpDate: fuNextDate || undefined,
-    });
-    setFollowUpProspect(null);
-    setFuSummary('');
+    setFollowUpError(null);
+    try {
+      await addProspectFollowUp({
+        prospectId: followUpProspect.id,
+        contactDate: today,
+        channel: fuChannel,
+        summary: fuSummary,
+        nextFollowUpDate: fuNextDate || undefined,
+      });
+      setFollowUpProspect(null);
+      setFuSummary('');
+    } catch (err) {
+      setFollowUpError(err instanceof Error ? err.message : 'Erreur lors de l’ajout de la relance.');
+    }
   };
 
   const handleConvert = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!convertTarget) return;
-    await convertProspectToStudent({
-      prospectId: convertTarget.id,
-      groupId: convGroupId || groups.find((g) => !g.isArchived)?.id || '',
-      enrollmentDate: today,
-      courseStartDate: convCourseStart,
-      guardianName: convGuardianName,
-      guardianPhone: convGuardianPhone || convertTarget.phone,
-      status: 'actif',
-    });
-    setConvertTarget(null);
+    setConvertError(null);
+    try {
+      const stu = await convertProspectToStudent({
+        prospectId: convertTarget.id,
+        groupId: convGroupId || groups.find((g) => !g.isArchived)?.id || '',
+        enrollmentDate: today,
+        courseStartDate: convCourseStart,
+        guardianName: convGuardianName,
+        guardianPhone: convGuardianPhone || convertTarget.phone,
+        status: 'actif',
+      });
+      setConvertTarget(null);
+      setActionMsg(`Prospect converti en élève : ${stu.firstName} ${stu.lastName} (${stu.matricule}).`);
+    } catch (err) {
+      setConvertError(err instanceof Error ? err.message : 'Erreur lors de la conversion en élève.');
+    }
   };
 
   return (
@@ -129,6 +143,15 @@ export const ProspectsView: React.FC = () => {
           Nouveau prospect
         </button>
       </div>
+
+      {actionMsg && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between">
+          <span>{actionMsg}</span>
+          <button type="button" onClick={() => setActionMsg(null)} className="text-slate-400 hover:text-slate-700 font-semibold">
+            Fermer
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -188,7 +211,11 @@ export const ProspectsView: React.FC = () => {
                       updateProspectStage({
                         prospectId: p.id,
                         stage: e.target.value as ProspectStage,
-                      })
+                      }).catch((err) =>
+                        setActionMsg(
+                          err instanceof Error ? err.message : 'Impossible de modifier l’étape du prospect.'
+                        )
+                      )
                     }
                     className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold"
                   >
@@ -335,8 +362,9 @@ export const ProspectsView: React.FC = () => {
                 <label className="block font-semibold text-slate-700 mb-1">Prochaine relance</label>
                 <input type="date" value={fuNextDate} onChange={(e) => setFuNextDate(e.target.value)} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums" />
               </div>
+              {followUpError && <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">{followUpError}</div>}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setFollowUpProspect(null)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">Annuler</button>
+                <button type="button" onClick={() => { setFollowUpProspect(null); setFollowUpError(null); }} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">Annuler</button>
                 <button type="submit" className="min-h-[38px] rounded-xl bg-[#0B254E] px-4 font-semibold text-white">Enregistrer</button>
               </div>
             </form>
@@ -372,8 +400,9 @@ export const ProspectsView: React.FC = () => {
                 <label className="block font-semibold text-slate-700 mb-1">Téléphone tuteur *</label>
                 <input required value={convGuardianPhone} onChange={(e) => setConvGuardianPhone(e.target.value)} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm" />
               </div>
+              {convertError && <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">{convertError}</div>}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setConvertTarget(null)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">Annuler</button>
+                <button type="button" onClick={() => { setConvertTarget(null); setConvertError(null); }} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">Annuler</button>
                 <button type="submit" className="min-h-[38px] rounded-xl bg-emerald-700 px-4 font-semibold text-white">Créer la fiche élève</button>
               </div>
             </form>

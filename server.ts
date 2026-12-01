@@ -6,6 +6,13 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
+import {
+  isValidDeviceId,
+  isValidEmailAddress,
+  OWNER_EMAIL,
+  type ServerDeviceState,
+  validateDeviceEnrollRequest,
+} from './src/lib/devicePolicy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,24 +29,16 @@ const adminAuth = getAuth();
 const DEVICE_SESSION_SECRET =
   process.env.DEVICE_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
-const OWNER_EMAIL = 'mb853724@gmail.com';
+const PROJECT_ID = firebaseConfig.projectId;
+const DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 const PORT = Number(process.env.PORT || 3000);
 
-interface ServerDeviceState {
-  deviceId: string;
-  uid: string;
-  email: string;
-  label: string;
-  sessionEpoch: number;
-  status: 'active' | 'revoked';
-  enrolledAt: string;
-  revokedAt?: string;
-}
-
-// Registre serveur actif (synchronisé avec l'état Firestore côté client)
+// Registre serveur actif (synchronisé avec l'état Firestore)
 const deviceRegistry = new Map<string, ServerDeviceState>();
 const authorizedEmails = new Set<string>([OWNER_EMAIL]);
+const roleCache = new Map<string, { active: boolean; role: 'owner' | 'staff'; expiresAtMs: number }>();
 let serverMinAuthTimeSeconds = 0;
+let lastSecuritySyncMs = 0;
 
 function getAbidjanNow(): { abidjanDate: string; abidjanDateTime: string } {
   const now = new Date();
@@ -105,8 +104,71 @@ function verifyDeviceSessionToken(token: string): DeviceTokenPayload | null {
   }
 }
 
+async function fetchFirestoreAccountRole(
+  idToken: string,
+  normalizedEmail: string
+): Promise<{ active: boolean; role: 'owner' | 'staff' } | null> {
+  if (!isValidEmailAddress(normalizedEmail)) return null;
+  const cached = roleCache.get(normalizedEmail);
+  if (cached && cached.expiresAtMs > Date.now()) {
+    return { active: cached.active, role: cached.role };
+  }
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}/documents/authorizedUsers/${encodeURIComponent(normalizedEmail)}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.status === 404 || res.status === 403) {
+      roleCache.set(normalizedEmail, { active: false, role: 'staff', expiresAtMs: Date.now() + 15_000 });
+      return { active: false, role: 'staff' };
+    }
+    if (!res.ok) return null;
+    const docJson = (await res.json()) as {
+      fields?: { status?: { stringValue?: string }; role?: { stringValue?: string } };
+    };
+    const active = docJson.fields?.status?.stringValue === 'active';
+    const role: 'owner' | 'staff' =
+      docJson.fields?.role?.stringValue === 'owner' ? 'owner' : 'staff';
+    roleCache.set(normalizedEmail, { active, role, expiresAtMs: Date.now() + 30_000 });
+    return { active, role };
+  } catch {
+    return null;
+  }
+}
+
+async function syncMinAuthTimeFromFirestore(idToken: string): Promise<void> {
+  if (Date.now() - lastSecuritySyncMs < 30_000) return;
+  lastSecuritySyncMs = Date.now();
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}/documents/settings/security`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return;
+    const docJson = (await res.json()) as {
+      fields?: {
+        minAuthTimeSeconds?: { integerValue?: string; doubleValue?: number };
+      };
+    };
+    const rawVal =
+      docJson.fields?.minAuthTimeSeconds?.integerValue ??
+      docJson.fields?.minAuthTimeSeconds?.doubleValue;
+    const parsed = Number(rawVal);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Number.isFinite(parsed) && parsed > serverMinAuthTimeSeconds && parsed <= nowSec + 120) {
+      serverMinAuthTimeSeconds = Math.floor(parsed);
+    }
+  } catch {
+    // Fallback silencieux sur le seuil en mémoire
+  }
+}
+
 interface AuthenticatedRequest extends Request {
   decodedToken?: DecodedIdToken;
+  userRole?: 'owner' | 'staff';
   deviceSession?: DeviceTokenPayload;
 }
 
@@ -129,12 +191,30 @@ async function requireFirebaseAuth(
       return;
     }
     const normalizedEmail = decoded.email.toLowerCase();
-    if (!authorizedEmails.has(normalizedEmail)) {
-      res.status(403).json({
-        error: 'Accès refusé : ce compte Google n’est pas autorisé par le propriétaire.',
-      });
-      return;
+
+    let resolvedRole: 'owner' | 'staff' = normalizedEmail === OWNER_EMAIL ? 'owner' : 'staff';
+    if (normalizedEmail !== OWNER_EMAIL) {
+      const liveAccount = await fetchFirestoreAccountRole(idToken, normalizedEmail);
+      if (liveAccount !== null) {
+        if (!liveAccount.active) {
+          authorizedEmails.delete(normalizedEmail);
+          res.status(403).json({
+            error: 'Accès refusé : ce compte Google n’est pas autorisé par le propriétaire.',
+          });
+          return;
+        }
+        authorizedEmails.add(normalizedEmail);
+        resolvedRole = liveAccount.role;
+      } else if (!authorizedEmails.has(normalizedEmail)) {
+        res.status(403).json({
+          error: 'Accès refusé : ce compte Google n’est pas autorisé par le propriétaire.',
+        });
+        return;
+      }
     }
+
+    await syncMinAuthTimeFromFirestore(idToken);
+
     if (decoded.auth_time < serverMinAuthTimeSeconds) {
       res.status(401).json({
         error: 'Session expirée suite à une coupure de sécurité. Veuillez vous reconnecter.',
@@ -142,7 +222,9 @@ async function requireFirebaseAuth(
       });
       return;
     }
+
     req.decodedToken = decoded;
+    req.userRole = resolvedRole;
     next();
   } catch {
     res.status(401).json({ error: 'Jeton d’authentification invalide ou expiré.' });
@@ -166,9 +248,12 @@ function requireActiveDeviceSession(
     return;
   }
 
-  if (req.decodedToken && payload.uid !== req.decodedToken.uid) {
-    res.status(403).json({ error: 'Incohérence identité/appareil.' });
-    return;
+  if (req.decodedToken) {
+    const tokenEmail = (req.decodedToken.email || '').toLowerCase();
+    if (payload.uid !== req.decodedToken.uid || payload.email.toLowerCase() !== tokenEmail) {
+      res.status(403).json({ error: 'Incohérence identité/appareil.' });
+      return;
+    }
   }
 
   const state = deviceRegistry.get(payload.deviceId);
@@ -180,13 +265,28 @@ function requireActiveDeviceSession(
     return;
   }
 
+  if (state && state.uid && req.decodedToken && state.uid !== req.decodedToken.uid) {
+    res.status(403).json({ error: 'Incohérence propriétaire de l’appareil.' });
+    return;
+  }
+
   req.deviceSession = payload;
   next();
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const { abidjanDate, abidjanDateTime } = getAbidjanNow();
@@ -200,20 +300,40 @@ async function startServer() {
 
   // Enrôlement et émission du jeton de session d'appareil signé côté serveur
   app.post('/api/auth/device/enroll', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
-    const { deviceId, label, minAuthTimeSeconds, revokedDeviceIds } = req.body as {
-      deviceId?: string;
-      label?: string;
-      minAuthTimeSeconds?: number;
-      revokedDeviceIds?: string[];
+    const body = (req.body || {}) as {
+      deviceId?: unknown;
+      label?: unknown;
+      minAuthTimeSeconds?: unknown;
+      revokedDeviceIds?: unknown;
     };
 
-    if (!deviceId || typeof deviceId !== 'string' || !/^[a-zA-Z0-9_-]{4,128}$/.test(deviceId)) {
-      res.status(400).json({ error: 'Identifiant d’appareil invalide.' });
+    const email = req.decodedToken!.email!.toLowerCase();
+    const uid = req.decodedToken!.uid;
+    const isOwner = req.userRole === 'owner';
+    const existing =
+      typeof body.deviceId === 'string' ? deviceRegistry.get(body.deviceId) || null : null;
+
+    const validation = validateDeviceEnrollRequest({
+      deviceId: body.deviceId,
+      label: body.label,
+      minAuthTimeSeconds: body.minAuthTimeSeconds,
+      revokedDeviceIds: body.revokedDeviceIds,
+      actorUid: uid,
+      actorEmail: email,
+      isOwner,
+      existingDevice: existing,
+    });
+
+    if (!validation.ok) {
+      res.status(validation.status).json({
+        error: validation.error,
+        ...(validation.code ? { code: validation.code } : {}),
+      });
       return;
     }
 
-    if (typeof minAuthTimeSeconds === 'number' && minAuthTimeSeconds > serverMinAuthTimeSeconds) {
-      serverMinAuthTimeSeconds = minAuthTimeSeconds;
+    if (validation.validMinAuthTimeSeconds !== null && validation.validMinAuthTimeSeconds > serverMinAuthTimeSeconds) {
+      serverMinAuthTimeSeconds = validation.validMinAuthTimeSeconds;
       if (req.decodedToken && req.decodedToken.auth_time < serverMinAuthTimeSeconds) {
         res.status(401).json({
           error: 'Session antérieure à la coupure de sécurité. Reconnexion Google requise.',
@@ -223,26 +343,23 @@ async function startServer() {
       }
     }
 
-    if (Array.isArray(revokedDeviceIds)) {
-      for (const revId of revokedDeviceIds) {
-        if (typeof revId === 'string') {
-          const prev = deviceRegistry.get(revId);
-          deviceRegistry.set(revId, {
-            deviceId: revId,
-            uid: prev?.uid || '',
-            email: prev?.email || '',
-            label: prev?.label || 'Appareil révoqué',
-            sessionEpoch: (prev?.sessionEpoch || 1) + 1,
-            status: 'revoked',
-            enrolledAt: prev?.enrolledAt || new Date().toISOString(),
-            revokedAt: new Date().toISOString(),
-          });
-        }
-      }
+    for (const revId of validation.validRevokedDeviceIds) {
+      const prev = deviceRegistry.get(revId);
+      deviceRegistry.set(revId, {
+        deviceId: revId,
+        uid: prev?.uid || '',
+        email: prev?.email || '',
+        label: prev?.label || 'Appareil révoqué',
+        sessionEpoch: (prev?.sessionEpoch || 1) + 1,
+        status: 'revoked',
+        enrolledAt: prev?.enrolledAt || new Date().toISOString(),
+        revokedAt: new Date().toISOString(),
+      });
     }
 
-    const existing = deviceRegistry.get(deviceId);
-    if (existing && existing.status === 'revoked') {
+    // Re-check after applying owner's revocation list in case current device was in revokedDeviceIds
+    const postRevokeExisting = deviceRegistry.get(validation.deviceId);
+    if (postRevokeExisting && postRevokeExisting.status === 'revoked') {
       res.status(403).json({
         error: 'Cet appareil a été révoqué et ne peut plus accéder aux données.',
         code: 'DEVICE_REVOKED',
@@ -250,22 +367,20 @@ async function startServer() {
       return;
     }
 
-    const sessionEpoch = existing ? existing.sessionEpoch : 1;
-    const email = req.decodedToken!.email!.toLowerCase();
-    const uid = req.decodedToken!.uid;
+    const sessionEpoch = postRevokeExisting ? postRevokeExisting.sessionEpoch : 1;
 
-    deviceRegistry.set(deviceId, {
-      deviceId,
+    deviceRegistry.set(validation.deviceId, {
+      deviceId: validation.deviceId,
       uid,
       email,
-      label: typeof label === 'string' && label.trim() ? label.trim().slice(0, 100) : 'Appareil CAP SAVOIR',
+      label: validation.sanitizedLabel,
       sessionEpoch,
       status: 'active',
-      enrolledAt: existing?.enrolledAt || new Date().toISOString(),
+      enrolledAt: postRevokeExisting?.enrolledAt || new Date().toISOString(),
     });
 
     const deviceSessionToken = signDeviceSessionToken({
-      deviceId,
+      deviceId: validation.deviceId,
       uid,
       email,
       sessionEpoch,
@@ -274,7 +389,7 @@ async function startServer() {
 
     const { abidjanDate, abidjanDateTime } = getAbidjanNow();
     res.json({
-      deviceId,
+      deviceId: validation.deviceId,
       sessionEpoch,
       deviceSessionToken,
       abidjanDate,
@@ -301,14 +416,14 @@ async function startServer() {
     requireFirebaseAuth,
     requireActiveDeviceSession,
     (req: AuthenticatedRequest, res: Response) => {
-      if (req.decodedToken?.email?.toLowerCase() !== OWNER_EMAIL) {
+      if (req.userRole !== 'owner') {
         res.status(403).json({ error: 'Seul le propriétaire peut révoquer un appareil.' });
         return;
       }
 
-      const { targetDeviceId } = req.body as { targetDeviceId?: string };
-      if (!targetDeviceId || typeof targetDeviceId !== 'string') {
-        res.status(400).json({ error: 'Identifiant cible manquant.' });
+      const { targetDeviceId } = (req.body || {}) as { targetDeviceId?: unknown };
+      if (!isValidDeviceId(targetDeviceId)) {
+        res.status(400).json({ error: 'Identifiant cible invalide ou manquant.' });
         return;
       }
 
@@ -334,12 +449,12 @@ async function startServer() {
     requireFirebaseAuth,
     requireActiveDeviceSession,
     (req: AuthenticatedRequest, res: Response) => {
-      if (req.decodedToken?.email?.toLowerCase() !== OWNER_EMAIL) {
+      if (req.userRole !== 'owner') {
         res.status(403).json({ error: 'Action réservée au propriétaire.' });
         return;
       }
 
-      const cutoff = req.decodedToken.auth_time;
+      const cutoff = req.decodedToken!.auth_time;
       serverMinAuthTimeSeconds = Math.max(serverMinAuthTimeSeconds, cutoff);
 
       res.json({
@@ -354,19 +469,23 @@ async function startServer() {
     requireFirebaseAuth,
     requireActiveDeviceSession,
     (req: AuthenticatedRequest, res: Response) => {
-      if (req.decodedToken?.email?.toLowerCase() !== OWNER_EMAIL) {
+      if (req.userRole !== 'owner') {
         res.status(403).json({ error: 'Action réservée au propriétaire.' });
         return;
       }
-      const { activeEmails } = req.body as { activeEmails?: string[] };
+      const { activeEmails } = (req.body || {}) as { activeEmails?: unknown };
       if (Array.isArray(activeEmails)) {
         authorizedEmails.clear();
         authorizedEmails.add(OWNER_EMAIL);
         for (const em of activeEmails) {
-          if (typeof em === 'string' && em.includes('@')) {
-            authorizedEmails.add(em.toLowerCase().trim());
+          if (typeof em === 'string') {
+            const cleaned = em.toLowerCase().trim();
+            if (isValidEmailAddress(cleaned)) {
+              authorizedEmails.add(cleaned);
+            }
           }
         }
+        roleCache.clear();
       }
       res.json({ ok: true, count: authorizedEmails.size });
     }
@@ -385,6 +504,19 @@ async function startServer() {
       });
     }
   );
+
+  // Gestionnaire propre des erreurs de corps JSON malformés (évite les traces HTML par défaut)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Corps de requête JSON invalide.' });
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      res.status(500).json({ error: 'Erreur interne du serveur API.' });
+      return;
+    }
+    next(err);
+  });
 
   const httpServer = http.createServer(app);
 

@@ -80,6 +80,7 @@ export const FinancesView: React.FC = () => {
     label: string;
   } | null>(null);
   const [adjustReason, setAdjustReason] = useState('');
+  const [adjustError, setAdjustError] = useState<string | null>(null);
 
   // Expense / Other Revenue form
   const [entryKind, setEntryKind] = useState<'depense' | 'recette'>('depense');
@@ -89,6 +90,8 @@ export const FinancesView: React.FC = () => {
   const [entryMethod, setEntryMethod] = useState<PaymentMethod>('especes');
   const [entryDate, setEntryDate] = useState(today);
   const [entryMsg, setEntryMsg] = useState<string | null>(null);
+  const [entryError, setEntryError] = useState<string | null>(null);
+  const [billingSyncMsg, setBillingSyncMsg] = useState<string | null>(null);
 
   // Cash closing form
   const lastClosingDate = useMemo(() => {
@@ -219,47 +222,57 @@ export const FinancesView: React.FC = () => {
   const handleConfirmAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustTarget) return;
-    await createFinancialAdjustment({
-      targetCollection: adjustTarget.collection,
-      targetId: adjustTarget.id,
-      reason: adjustReason,
-    });
-    setAdjustTarget(null);
-    setAdjustReason('');
+    setAdjustError(null);
+    try {
+      await createFinancialAdjustment({
+        targetCollection: adjustTarget.collection,
+        targetId: adjustTarget.id,
+        reason: adjustReason,
+      });
+      setAdjustTarget(null);
+      setAdjustReason('');
+    } catch (err) {
+      setAdjustError(err instanceof Error ? err.message : 'Erreur lors de l’écriture corrective.');
+    }
   };
 
   const handleSubmitEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     setEntryMsg(null);
-    if (entryKind === 'depense') {
-      const res = await recordExpense({
-        category: entryCategory,
-        description: entryDesc,
-        amount: entryAmount,
-        method: entryMethod,
-        expenseDate: entryDate,
-      });
-      setEntryMsg(
-        res.queuedOffline
-          ? `Dépense ${res.expense.reference} enregistrée hors ligne (en attente serveur).`
-          : `Dépense ${res.expense.reference} validée.`
-      );
-    } else {
-      const res = await recordOtherRevenue({
-        category: entryCategory,
-        description: entryDesc,
-        amount: entryAmount,
-        method: entryMethod,
-        revenueDate: entryDate,
-      });
-      setEntryMsg(
-        res.queuedOffline
-          ? `Autre recette ${res.revenue.reference} enregistrée hors ligne (en attente serveur).`
-          : `Autre recette ${res.revenue.reference} validée.`
-      );
+    setEntryError(null);
+    try {
+      if (entryKind === 'depense') {
+        const res = await recordExpense({
+          category: entryCategory,
+          description: entryDesc,
+          amount: entryAmount,
+          method: entryMethod,
+          expenseDate: entryDate,
+        });
+        setEntryMsg(
+          res.queuedOffline
+            ? `Dépense ${res.expense.reference} enregistrée hors ligne (en attente serveur).`
+            : `Dépense ${res.expense.reference} validée.`
+        );
+      } else {
+        const res = await recordOtherRevenue({
+          category: entryCategory,
+          description: entryDesc,
+          amount: entryAmount,
+          method: entryMethod,
+          revenueDate: entryDate,
+        });
+        setEntryMsg(
+          res.queuedOffline
+            ? `Autre recette ${res.revenue.reference} enregistrée hors ligne (en attente serveur).`
+            : `Autre recette ${res.revenue.reference} validée.`
+        );
+      }
+      setEntryDesc('');
+      setEntryAmount(0);
+    } catch (err) {
+      setEntryError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
     }
-    setEntryDesc('');
-    setEntryAmount(0);
   };
 
   const cashSummary = useMemo(
@@ -328,12 +341,33 @@ export const FinancesView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => runBillingGenerationForAll()}
+          onClick={async () => {
+            setBillingSyncMsg(null);
+            try {
+              const count = await runBillingGenerationForAll();
+              setBillingSyncMsg(
+                count > 0
+                  ? `${count} nouvelle(s) échéance(s) générée(s).`
+                  : 'Toutes les échéances à date sont déjà à jour.'
+              );
+            } catch (err) {
+              setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur d’actualisation des échéances.');
+            }
+          }}
           className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer"
         >
           Actualiser les échéances à date
         </button>
       </div>
+
+      {billingSyncMsg && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between">
+          <span>{billingSyncMsg}</span>
+          <button type="button" onClick={() => setBillingSyncMsg(null)} className="text-slate-400 hover:text-slate-700 font-semibold">
+            Fermer
+          </button>
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2">
@@ -845,6 +879,12 @@ export const FinancesView: React.FC = () => {
               />
             </div>
 
+            {entryError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800">
+                {entryError}
+              </div>
+            )}
+
             {entryMsg && (
               <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900">
                 {entryMsg}
@@ -1197,8 +1237,20 @@ export const FinancesView: React.FC = () => {
                   className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>
+              {adjustError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">
+                  {adjustError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setAdjustTarget(null)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdjustTarget(null);
+                    setAdjustError(null);
+                  }}
+                  className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold"
+                >
                   Annuler
                 </button>
                 <button type="submit" className="min-h-[38px] rounded-xl bg-red-700 px-4 font-semibold text-white">

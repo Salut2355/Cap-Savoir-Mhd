@@ -641,10 +641,18 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const task = (async () => {
         const idToken = await user.getIdToken();
-        const revokedIds = devicesRef.current
-          .filter((d) => d.status === 'revoked')
-          .map((d) => d.deviceId);
-        const minAuthTime = securityPolicyRef.current?.minAuthTimeSeconds || 0;
+        const isOwnerAccount =
+          userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
+        const payload: Record<string, unknown> = {
+          deviceId,
+          label: customLabel || defaultDeviceLabel(),
+        };
+        if (isOwnerAccount) {
+          payload.minAuthTimeSeconds = securityPolicyRef.current?.minAuthTimeSeconds || 0;
+          payload.revokedDeviceIds = devicesRef.current
+            .filter((d) => d.status === 'revoked')
+            .map((d) => d.deviceId);
+        }
 
         const res = await fetch('/api/auth/device/enroll', {
           method: 'POST',
@@ -652,12 +660,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
           },
-          body: JSON.stringify({
-            deviceId,
-            label: customLabel || defaultDeviceLabel(),
-            minAuthTimeSeconds: minAuthTime,
-            revokedDeviceIds: revokedIds,
-          }),
+          body: JSON.stringify(payload),
         });
 
         if (res.status === 403) {
@@ -769,7 +772,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
     },
-    [user, deviceId]
+    [user, userRole, deviceId]
   );
 
   // Garantit que l'appareil courant est enrôlé avant toute écriture Firestore critique
@@ -1187,9 +1190,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }
   }, [deviceId, devices]);
 
-  // Monitor authorizedUsers whitelist & sync to Express
+  // Monitor authorizedUsers whitelist & sync to Express (owner only)
   useEffect(() => {
-    if (!user || !deviceSessionToken || authorizedUsers.length === 0) return;
+    if (!user || userRole !== 'owner' || !deviceSessionToken || authorizedUsers.length === 0) return;
     const activeEmails = authorizedUsers.filter((u) => u.status === 'active').map((u) => u.email);
     user
       .getIdToken()
@@ -1205,7 +1208,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         })
       )
       .catch(() => {});
-  }, [user, deviceSessionToken, authorizedUsers]);
+  }, [user, userRole, deviceSessionToken, authorizedUsers]);
 
   // Google Sign-In / Sign-Out
   const signInWithGoogle = useCallback(async () => {
