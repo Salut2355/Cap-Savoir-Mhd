@@ -353,6 +353,76 @@ export function getSuggestedOpeningCashBalance(closings: CashClosing[]): number 
   return sorted[0].countedCashBalance;
 }
 
+/**
+ * Génère le code séquentiel suivant à partir du maximum existant (sans collision en cas de trous).
+ * En mode hors ligne, ajoute un suffixe court propre à l'appareil pour éviter toute collision multi-appareils.
+ */
+export function computeNextSequentialCode(params: {
+  existingCodes: string[];
+  prefix: string;
+  padLength?: number;
+  offlineSuffix?: string;
+}): string {
+  const { existingCodes, prefix, padLength = 4, offlineSuffix } = params;
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${escaped}(\\d+)`);
+  let maxNum = 0;
+  for (const code of existingCodes) {
+    const match = re.exec(code || '');
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  const nextSeq = String(maxNum + 1).padStart(padLength, '0');
+  return offlineSuffix ? `${prefix}${nextSeq}-${offlineSuffix}` : `${prefix}${nextSeq}`;
+}
+
+export interface PaymentCancellationPlan {
+  creditsToVoidIds: string[];
+  creditAmountToRestore: number;
+}
+
+/**
+ * Vérifie et planifie la régularisation des crédits élève lors de l'annulation d'un paiement.
+ */
+export function computePaymentCancellationPlan(params: {
+  payment: Payment;
+  studentCredits: StudentCredit[];
+}): PaymentCancellationPlan {
+  const { payment, studentCredits } = params;
+  if (payment.status !== 'valide') {
+    throw new Error('Paiement introuvable ou déjà annulé.');
+  }
+  if (payment.refundedAmount > 0) {
+    throw new Error(
+      'Ce paiement a déjà fait l’objet d’un remboursement et ne peut pas être annulé globalement.'
+    );
+  }
+
+  const creditsToVoidIds: string[] = [];
+  if (payment.overpaymentCreditGenerated > 0) {
+    const generatedCredits = studentCredits.filter((c) => c.sourcePaymentId === payment.id);
+    for (const c of generatedCredits) {
+      if (c.remainingAmount < c.initialAmount || c.status === 'rembourse') {
+        throw new Error(
+          'Impossible d’annuler ce paiement : le crédit de trop-perçu généré a déjà été utilisé ou remboursé.'
+        );
+      }
+      if (c.status === 'disponible' && c.remainingAmount > 0) {
+        creditsToVoidIds.push(c.id);
+      }
+    }
+  }
+
+  return {
+    creditsToVoidIds,
+    creditAmountToRestore: payment.creditApplied > 0 ? payment.creditApplied : 0,
+  };
+}
+
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   especes: 'Espèces',
   wave: 'Wave',

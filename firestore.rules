@@ -91,12 +91,16 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerEmail == authEmailLower();
     }
 
-    // Règle dédiée pour allow list sans appel get()/exists() (Pilier 8 : clause coût)
+    // Règle dédiée pour allow list avec vérification O(1) du compte autorisé et du seuil auth_time
     function canListTenantDoc() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email != null
-        && authEmailLower() == 'mb853724@gmail.com'
+      return isAuthorizedAccount()
+        && meetsMinAuthTime()
+        && existing().tenantId == 'cap_savoir';
+    }
+
+    function canListOwnerDoc() {
+      return isOwnerRole()
+        && meetsMinAuthTime()
         && existing().tenantId == 'cap_savoir';
     }
 
@@ -193,7 +197,7 @@ service cloud.firestore {
         (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email != null && authEmailLower() == userEmail)
         || (isOwnerRole() && meetsMinAuthTime())
       );
-      allow list: if canListTenantDoc();
+      allow list: if canListOwnerDoc();
       allow create: if isValidEmailDocId(userEmail) && isOwnerRole() && meetsMinAuthTime()
         && isValidAuthorizedUser(incoming()) && incoming().email == userEmail
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
@@ -222,7 +226,7 @@ service cloud.firestore {
 
     match /devices/{deviceId} {
       allow get: if isValidId(deviceId) && canGetTenantDoc();
-      allow list: if canListTenantDoc();
+      allow list: if canListOwnerDoc();
       allow create: if isValidId(deviceId) && isAuthorizedAccount() && meetsMinAuthTime()
         && isValidDevice(incoming())
         && incoming().deviceId == deviceId

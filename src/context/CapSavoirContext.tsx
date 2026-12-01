@@ -72,6 +72,8 @@ import {
 } from '../engine/billingEngine';
 import {
   buildValidatedPaymentPlan,
+  computeNextSequentialCode,
+  computePaymentCancellationPlan,
   getMaxRefundableAmount,
   type AllocationSelection,
 } from '../engine/financeEngine';
@@ -164,6 +166,7 @@ export interface RestoreComparisonSummary {
 export interface CapSavoirContextValue {
   // Auth & Security state
   user: User | null;
+  userRole: 'owner' | 'staff';
   authLoading: boolean;
   authError: string | null;
   accessDeniedReason: string | null;
@@ -436,6 +439,7 @@ const CapSavoirContext = createContext<CapSavoirContextValue | null>(null);
 
 export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [userRole, setUserRole] = useState<'owner' | 'staff'>('staff');
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accessDeniedReason, setAccessDeniedReason] = useState<string | null>(null);
@@ -771,6 +775,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Garantit que l'appareil courant est enrôlé avant toute écriture Firestore critique
   const ensureDeviceRegisteredForWrite = useCallback(async (): Promise<void> => {
     if (!user || !deviceId) throw new Error('Non authentifié.');
+    if (enrollInFlightRef.current) {
+      await enrollInFlightRef.current;
+    }
     const activeInFirestore = devicesRef.current.some(
       (d) => d.deviceId === deviceId && d.status === 'active'
     );
@@ -815,6 +822,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       setAuthError(null);
       if (!firebaseUser) {
         setUser(null);
+        setUserRole('staff');
         setDeviceSessionToken(null);
         setFirestoreReady(false);
         setAuthLoading(false);
@@ -829,6 +837,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         return;
       }
 
+      let resolvedRole: 'owner' | 'staff' = email === OWNER_EMAIL ? 'owner' : 'staff';
+
       // Check Firestore whitelist if not primary owner
       if (email !== OWNER_EMAIL) {
         try {
@@ -841,6 +851,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             setAuthLoading(false);
             return;
           }
+          resolvedRole = (authUserSnap.data() as AuthorizedUser).role === 'owner' ? 'owner' : 'staff';
         } catch {
           setAccessDeniedReason(`Accès refusé : compte non autorisé (${email}).`);
           await signOut(auth);
@@ -870,6 +881,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       setAccessDeniedReason(null);
+      setUserRole(resolvedRole);
       setUser(firebaseUser);
       setFirestoreReady(true);
       setAuthLoading(false);
@@ -1095,8 +1107,43 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       )
     );
 
-    subscribeCol<AuthorizedUser>('authorizedUsers', setAuthorizedUsers);
-    subscribeCol<DeviceRecord>('devices', setDevices);
+    if (userRole === 'owner') {
+      subscribeCol<AuthorizedUser>('authorizedUsers', setAuthorizedUsers);
+      subscribeCol<DeviceRecord>('devices', setDevices);
+    } else {
+      const userEmail = (user.email || '').toLowerCase();
+      if (userEmail) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'authorizedUsers', userEmail),
+            (snap) => {
+              if (!snap.exists()) {
+                setAuthorizedUsers([]);
+                return;
+              }
+              const data = { ...(snap.data() as AuthorizedUser), id: snap.id };
+              setAuthorizedUsers([data]);
+              if (data.status === 'revoked') {
+                setAccessDeniedReason('Votre accès a été révoqué par le propriétaire.');
+                signOut(auth).catch(() => {});
+              }
+            },
+            (err) => handleFirestoreError(err, OperationType.GET, `authorizedUsers/${userEmail}`)
+          )
+        );
+      }
+      if (deviceId) {
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'devices', deviceId),
+            (snap) => {
+              setDevices(snap.exists() ? [{ ...(snap.data() as DeviceRecord), id: snap.id }] : []);
+            },
+            (err) => handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`)
+          )
+        );
+      }
+    }
     subscribeCol<TuitionRate>('tuitionRates', setTuitionRates);
     subscribeCol<RateHistory>('rateHistory', setRateHistory);
     subscribeCol<Student>('students', setStudents);
@@ -1123,7 +1170,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [user, firestoreReady]);
+  }, [user, userRole, deviceId, firestoreReady]);
 
   // Monitor devices collection for real-time revocation of CURRENT device
   useEffect(() => {
@@ -1351,6 +1398,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const updateCenterSettings = useCallback(
     async (input: Partial<CenterSettings>) => {
       if (!user || !deviceId || !centerSettings) throw new Error('Paramètres non initialisés.');
+      await ensureDeviceRegisteredForWrite();
       await updateDoc(
         doc(db, 'settings', 'center'),
         stripUndefined({
@@ -1371,7 +1419,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: 'Mise à jour des paramètres du centre',
       });
     },
-    [user, deviceId, centerSettings, writeAuditLog]
+    [user, deviceId, centerSettings, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const updateTuitionRate = useCallback(
@@ -1383,6 +1431,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (input.newAmount <= 0) throw new Error('Le tarif mensuel doit être positif.');
+      await ensureDeviceRegisteredForWrite();
       const rateId = `rate_${input.level}`;
       const existing = tuitionRates.find((r) => r.level === input.level);
       const previousAmount = existing ? existing.monthlyAmount : INITIAL_TUITION_RATES[input.level];
@@ -1434,7 +1483,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Tarif ${input.level} : ${previousAmount} -> ${input.newAmount} FCFA (effet ${input.effectiveFromDate})`,
       });
     },
-    [user, deviceId, tuitionRates, writeAuditLog]
+    [user, deviceId, tuitionRates, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   // Sync student suspension status automatically against J+15 Abidjan rules
@@ -1496,8 +1545,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           const createdForStudent: Invoice[] = [];
           for (const draft of drafts) {
             const invId = `inv_${st.id}_${draft.cycleStartDate.replace(/-/g, '')}`;
-            const seq = currentInvoices.length + generatedCount + 1;
-            const invoiceNumber = `ECH-${today.slice(0, 4)}-${String(seq).padStart(4, '0')}`;
+            const invoiceNumber = computeNextSequentialCode({
+              existingCodes: [...currentInvoices, ...createdForStudent].map((i) => i.invoiceNumber),
+              prefix: `ECH-${today.slice(0, 4)}-`,
+              padLength: 4,
+            });
             const invObj: Invoice = {
               id: invId,
               tenantId: TENANT_ID,
@@ -1592,14 +1644,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const year = input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
-      const existingYearNums = students
-        .map((s) => {
-          const m = new RegExp(`^CS-${year}-(\\d+)$`).exec(s.matricule);
-          return m ? Number(m[1]) : 0;
-        })
-        .filter((n) => n > 0);
-      const nextNum = (existingYearNums.length > 0 ? Math.max(...existingYearNums) : 0) + 1;
-      const matricule = `CS-${year}-${String(nextNum).padStart(3, '0')}`;
+      const matricule = computeNextSequentialCode({
+        existingCodes: students.map((s) => s.matricule),
+        prefix: `CS-${year}-`,
+        padLength: 3,
+      });
       const studentId = makeId('stu');
 
       const studentObj: Student = {
@@ -1670,6 +1719,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const updateStudent = useCallback(
     async (studentId: string, updates: Partial<Student>, groupTransferReason?: string) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const current = students.find((s) => s.id === studentId);
       if (!current) throw new Error('Élève introuvable.');
 
@@ -1734,7 +1784,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Modification dossier élève ${merged.firstName} ${merged.lastName} (${merged.matricule})`,
       });
     },
-    [user, deviceId, students, groupAssignments, groups, writeAuditLog]
+    [user, deviceId, students, groupAssignments, groups, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const recordStudentDeparture = useCallback(
@@ -1744,6 +1794,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       departureReason: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const current = students.find((s) => s.id === input.studentId);
       if (!current) throw new Error('Élève introuvable.');
 
@@ -1777,12 +1828,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Départ effectif ${current.firstName} ${current.lastName} au ${input.effectiveDepartureDate} (sans prorata, dettes conservées)`,
       });
     },
-    [user, deviceId, students, groupAssignments, writeAuditLog]
+    [user, deviceId, students, groupAssignments, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const toggleStudentArchive = useCallback(
     async (studentId: string, archive: boolean) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const current = students.find((s) => s.id === studentId);
       if (!current) throw new Error('Élève introuvable.');
 
@@ -1807,7 +1859,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `${archive ? 'Archivage' : 'Réactivation'} de ${current.firstName} ${current.lastName}`,
       });
     },
-    [user, deviceId, students, writeAuditLog]
+    [user, deviceId, students, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   // Groups & Schedule History
@@ -1825,6 +1877,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       effectiveFromDate: string;
     }): Promise<Group> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const cleanCode = input.code.trim().toUpperCase();
       if (groups.some((g) => g.code.toUpperCase() === cleanCode)) {
         throw new Error(`Le code de groupe ${cleanCode} existe déjà.`);
@@ -1883,7 +1936,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       return grp;
     },
-    [user, deviceId, groups, writeAuditLog]
+    [user, deviceId, groups, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const updateGroupSchedule = useCallback(
@@ -1901,6 +1954,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       reason: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const existing = groups.find((g) => g.id === input.groupId);
       if (!existing) throw new Error('Groupe introuvable.');
 
@@ -1949,7 +2003,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Nouvel horaire ${existing.code} à effet du ${input.effectiveFromDate} (séances passées préservées)`,
       });
     },
-    [user, deviceId, groups, writeAuditLog]
+    [user, deviceId, groups, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const ensureSessionsForRange = useCallback(
@@ -1998,11 +2052,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       if (created > 0) {
+        await ensureDeviceRegisteredForWrite();
         await batch.commit();
       }
       return created;
     },
-    [user, deviceId, groups, sessions, groupScheduleHistory]
+    [user, deviceId, groups, sessions, groupScheduleHistory, ensureDeviceRegisteredForWrite]
   );
 
   const updateSessionStatus = useCallback(
@@ -2016,6 +2071,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       reason: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const sess = sessions.find((s) => s.id === input.sessionId);
       if (!sess) throw new Error('Séance introuvable.');
 
@@ -2067,12 +2123,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Séance ${sess.groupCode} (${sess.date}) -> ${input.status} (${input.reason})`,
       });
     },
-    [user, deviceId, sessions, writeAuditLog]
+    [user, deviceId, sessions, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const recordCenterClosure = useCallback(
     async (input: { date: string; reason: string }): Promise<number> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       await ensureSessionsForRange(input.date, input.date);
       const daySessions = sessions.filter((s) => s.date === input.date && s.status !== 'annulee');
       const batch = writeBatch(db);
@@ -2097,7 +2154,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       return daySessions.length;
     },
-    [user, deviceId, ensureSessionsForRange, sessions, writeAuditLog]
+    [user, deviceId, ensureDeviceRegisteredForWrite, ensureSessionsForRange, sessions, writeAuditLog]
   );
 
   // Execute a single payment atomically against Firestore (idempotent via operations/{operationId})
@@ -2665,8 +2722,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const operationId = makeId('oppay');
       const paymentId = makeId('pay');
       const year = input.paymentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
-      const seq = payments.length + offlineQueue.filter((o) => o.kind === 'payment_create').length + 1;
-      const receiptNumber = `REC-${year}-${String(seq).padStart(4, '0')}`;
+      const offlinePendingCodes = offlineQueue
+        .filter((o) => o.kind === 'payment_create')
+        .map((o) => String((o.payload as { receiptNumber?: string }).receiptNumber || ''));
+      const receiptNumber = computeNextSequentialCode({
+        existingCodes: [...payments.map((p) => p.receiptNumber), ...offlinePendingCodes],
+        prefix: `REC-${year}-`,
+        padLength: 4,
+        offlineSuffix: !isOnline ? deviceId.slice(-4).toUpperCase() : undefined,
+      });
       const paymentDateTimeAbidjan = getCurrentAbidjanDateTime();
 
       const txPayload = {
@@ -2733,7 +2797,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       deviceId,
       invoices,
       studentCredits,
-      payments.length,
+      payments,
       offlineQueue,
       isOnline,
       pinCryptoKey,
@@ -2766,6 +2830,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       refundDate: string;
     }): Promise<Refund> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       await verifyExpressGate();
 
       const targetPayment = payments.find((p) => p.id === input.paymentId);
@@ -2780,7 +2845,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const refundId = makeId('ref');
       const operationId = makeId('opref');
       const year = input.refundDate.slice(0, 4);
-      const refundReceiptNumber = `RMB-${year}-${String(refunds.length + 1).padStart(4, '0')}`;
+      const refundReceiptNumber = computeNextSequentialCode({
+        existingCodes: refunds.map((r) => r.refundReceiptNumber),
+        prefix: `RMB-${year}-`,
+        padLength: 4,
+      });
 
       const refObj: Refund = {
         id: refundId,
@@ -2844,7 +2913,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       return refObj;
     },
-    [user, deviceId, verifyExpressGate, payments, refunds, writeAuditLog]
+    [user, deviceId, ensureDeviceRegisteredForWrite, verifyExpressGate, payments, refunds, writeAuditLog]
   );
 
   const recordExpense = useCallback(
@@ -2860,7 +2929,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const expenseId = makeId('exp');
       const operationId = makeId('opexp');
-      const reference = `DEP-${input.expenseDate.slice(0, 4)}-${String(expenses.length + 1).padStart(4, '0')}`;
+      const expYear = input.expenseDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+      const reference = computeNextSequentialCode({
+        existingCodes: expenses.map((e) => e.reference),
+        prefix: `DEP-${expYear}-`,
+        padLength: 4,
+        offlineSuffix: !isOnline ? deviceId.slice(-4).toUpperCase() : undefined,
+      });
       const expObj: Expense = {
         id: expenseId,
         tenantId: TENANT_ID,
@@ -2928,7 +3003,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [
       user,
       deviceId,
-      expenses.length,
+      expenses,
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
@@ -2950,7 +3025,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const revenueId = makeId('rev');
       const operationId = makeId('oprev');
-      const reference = `REC-AUT-${input.revenueDate.slice(0, 4)}-${String(otherRevenues.length + 1).padStart(4, '0')}`;
+      const revYear = input.revenueDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+      const reference = computeNextSequentialCode({
+        existingCodes: otherRevenues.map((r) => r.reference),
+        prefix: `REC-AUT-${revYear}-`,
+        padLength: 4,
+        offlineSuffix: !isOnline ? deviceId.slice(-4).toUpperCase() : undefined,
+      });
       const revObj: OtherRevenue = {
         id: revenueId,
         tenantId: TENANT_ID,
@@ -3018,7 +3099,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [
       user,
       deviceId,
-      otherRevenues.length,
+      otherRevenues,
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
@@ -3035,13 +3116,21 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (!input.reason.trim()) throw new Error('Le motif de l’écriture corrective est obligatoire.');
+      await ensureDeviceRegisteredForWrite();
       await verifyExpressGate();
 
       const adjustmentId = makeId('adj');
-      const reference = `CORR-${getCurrentAbidjanDate().slice(0, 4)}-${String(financialAdjustments.length + 1).padStart(4, '0')}`;
+      const year = getCurrentAbidjanDate().slice(0, 4);
+      const reference = computeNextSequentialCode({
+        existingCodes: financialAdjustments.map((a) => a.reference),
+        prefix: `CORR-${year}-`,
+        padLength: 4,
+      });
 
       let adjustmentType: FinancialAdjustment['adjustmentType'] = 'annulation_depense';
       let amountDelta = 0;
+      let paymentCancelPlan: ReturnType<typeof computePaymentCancellationPlan> | null = null;
+      let cancelledPayment: Payment | null = null;
 
       if (input.targetCollection === 'expenses') {
         const exp = expenses.find((e) => e.id === input.targetId);
@@ -3055,7 +3144,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         amountDelta = -rev.amount;
       } else if (input.targetCollection === 'payments') {
         const pay = payments.find((p) => p.id === input.targetId);
-        if (!pay || pay.status === 'annule') throw new Error('Paiement introuvable ou déjà annulé.');
+        if (!pay) throw new Error('Paiement introuvable ou déjà annulé.');
+        paymentCancelPlan = computePaymentCancellationPlan({ payment: pay, studentCredits });
+        cancelledPayment = pay;
         adjustmentType = 'annulation_paiement';
         amountDelta = -pay.amountCashReceived;
       }
@@ -3074,7 +3165,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         createdAt: serverTimestamp(),
       });
 
-      if (input.targetCollection === 'payments') {
+      const updatedInvoicesForStudent: Invoice[] = [];
+      if (input.targetCollection === 'payments' && cancelledPayment && paymentCancelPlan) {
         batch.update(doc(db, 'payments', input.targetId), {
           status: 'annule',
           correctionRefId: adjustmentId,
@@ -3088,14 +3180,45 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (inv) {
             const newPaid = Math.max(0, inv.amountPaid - alloc.amountAllocated);
             const newRem = inv.amountDue - newPaid;
+            const nextStatus = (newPaid === 0 ? 'non_payee' : 'partielle') as Invoice['status'];
             batch.update(doc(db, 'invoices', inv.id), {
               amountPaid: newPaid,
               remainingAmount: newRem,
-              status: newPaid === 0 ? 'non_payee' : 'partielle',
+              status: nextStatus,
               deviceId,
               updatedAt: serverTimestamp(),
             });
+            updatedInvoicesForStudent.push({
+              ...inv,
+              amountPaid: newPaid,
+              remainingAmount: newRem,
+              status: nextStatus,
+            });
           }
+        }
+        // Void unspent overpayment credits created by this payment
+        for (const credId of paymentCancelPlan.creditsToVoidIds) {
+          batch.update(doc(db, 'studentCredits', credId), {
+            remainingAmount: 0,
+            status: 'epuise',
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        // Restore any prior student credit that was consumed by this payment
+        if (paymentCancelPlan.creditAmountToRestore > 0) {
+          const restoredCredId = makeId('cred');
+          batch.set(doc(db, 'studentCredits', restoredCredId), {
+            tenantId: TENANT_ID,
+            studentId: cancelledPayment.studentId,
+            sourcePaymentId: cancelledPayment.id,
+            initialAmount: paymentCancelPlan.creditAmountToRestore,
+            remainingAmount: paymentCancelPlan.creditAmountToRestore,
+            status: 'disponible',
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
       } else {
         batch.update(doc(db, input.targetCollection, input.targetId), {
@@ -3107,6 +3230,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       await batch.commit();
+
+      if (cancelledPayment) {
+        const stu = students.find((s) => s.id === cancelledPayment!.studentId);
+        if (stu) {
+          const mergedStudentInvoices = invoices
+            .filter((i) => i.studentId === stu.id)
+            .map((i) => updatedInvoicesForStudent.find((u) => u.id === i.id) || i);
+          await syncStudentStandingFromInvoices(stu, mergedStudentInvoices).catch(() => {});
+        }
+      }
+
       await writeAuditLog({
         actionType: 'FINANCIAL_ADJUSTMENT',
         targetCollection: input.targetCollection,
@@ -3117,13 +3251,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [
       user,
       deviceId,
+      ensureDeviceRegisteredForWrite,
       verifyExpressGate,
-      financialAdjustments.length,
+      financialAdjustments,
       expenses,
       otherRevenues,
       payments,
+      studentCredits,
       paymentAllocations,
       invoices,
+      students,
+      syncStudentStandingFromInvoices,
       writeAuditLog,
     ]
   );
@@ -3144,6 +3282,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       checkTotal: number;
     }): Promise<CashClosing> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       await verifyExpressGate();
 
       const variance = input.countedCashBalance - input.theoreticalCashBalance;
@@ -3154,7 +3293,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const closingId = makeId('clot');
-      const reference = `CLOT-${input.closingDate.replace(/-/g, '')}-${String(cashClosings.length + 1).padStart(2, '0')}`;
+      const compactDate = input.closingDate.replace(/-/g, '');
+      const reference = computeNextSequentialCode({
+        existingCodes: cashClosings.map((c) => c.reference),
+        prefix: `CLOT-${compactDate}-`,
+        padLength: 2,
+      });
 
       const closingObj: CashClosing = {
         id: closingId,
@@ -3196,7 +3340,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       return closingObj;
     },
-    [user, deviceId, verifyExpressGate, cashClosings.length, writeAuditLog]
+    [user, deviceId, ensureDeviceRegisteredForWrite, verifyExpressGate, cashClosings, writeAuditLog]
   );
 
   // Prospects
@@ -3213,6 +3357,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       forceAllowDuplicate?: boolean;
     }): Promise<Prospect> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const cleanPhone = normalizePhone(input.phone);
       const normName = normalizeName(input.firstName, input.lastName);
 
@@ -3269,7 +3414,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       return pros;
     },
-    [user, deviceId, prospects, students, writeAuditLog]
+    [user, deviceId, ensureDeviceRegisteredForWrite, prospects, students, writeAuditLog]
   );
 
   const updateProspectStage = useCallback(
@@ -3280,6 +3425,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       nextFollowUpDate?: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const existing = prospects.find((p) => p.id === input.prospectId);
       if (!existing) throw new Error('Prospect introuvable.');
       await updateDoc(
@@ -3293,7 +3439,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         })
       );
     },
-    [user, deviceId, prospects]
+    [user, deviceId, ensureDeviceRegisteredForWrite, prospects]
   );
 
   const addProspectFollowUp = useCallback(
@@ -3305,6 +3451,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       nextFollowUpDate?: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const existing = prospects.find((p) => p.id === input.prospectId);
       if (!existing) throw new Error('Prospect introuvable.');
 
@@ -3336,7 +3483,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       );
       await batch.commit();
     },
-    [user, deviceId, prospects]
+    [user, deviceId, ensureDeviceRegisteredForWrite, prospects]
   );
 
   const convertProspectToStudent = useCallback(
@@ -3541,6 +3688,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const downloadFullJsonBackup = useCallback(async () => {
     if (!user || !deviceId) throw new Error('Non authentifié.');
+    await ensureDeviceRegisteredForWrite();
     const envelope = await createSignedBackupEnvelope(buildAllCollectionsPayload());
     const fileName = `cap_savoir_export_complet_${envelope.backupDate}.json`;
     triggerFileDownload(fileName, JSON.stringify(envelope, null, 2), 'application/json');
@@ -3563,7 +3711,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         createdAt: serverTimestamp(),
       })
     );
-  }, [user, deviceId, buildAllCollectionsPayload]);
+
+    if (centerSettings && userRole === 'owner') {
+      await updateDoc(doc(db, 'settings', 'center'), {
+        lastSuccessfulBackupAt: envelope.exportedAtAbidjan,
+        lastSuccessfulBackupDate: envelope.backupDate,
+        deviceId,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }, [user, deviceId, userRole, centerSettings, ensureDeviceRegisteredForWrite, buildAllCollectionsPayload]);
 
   // Automatic daily Drive backup on first connected opening if Drive session token is active
   useEffect(() => {
@@ -3585,13 +3742,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       .filter((b) => b.backupDate === today && b.destination === 'google_drive')
       .sort((a, b) => b.timestampAbidjan.localeCompare(a.timestampAbidjan))[0];
     if (latestTodayDrive?.status === 'failed' && centerSettings.lastSuccessfulBackupDate !== today) {
-      return `Échec de la dernière sauvegarde Google Drive (${latestTodayDrive.errorMessage || 'vérifiez la connexion'}).`;
+      return `Échec de la tentative Google Drive (${latestTodayDrive.errorMessage || 'service non activé'}). Vous pouvez effectuer une sauvegarde JSON locale gratuite dans Paramètres.`;
     }
-    if (!centerSettings.lastSuccessfulBackupDate) {
-      return 'Aucune sauvegarde Google Drive indépendante effectuée pour le moment. Connectez Google Drive dans Paramètres.';
-    }
-    if (centerSettings.lastSuccessfulBackupDate < today) {
-      return `Sauvegarde quotidienne non encore réalisée aujourd’hui (${today}). Dernière sauvegarde : ${centerSettings.lastSuccessfulBackupAt || centerSettings.lastSuccessfulBackupDate}.`;
+    if (centerSettings.lastSuccessfulBackupDate) {
+      const lastMs = Date.parse(`${centerSettings.lastSuccessfulBackupDate}T00:00:00Z`);
+      const todayMs = Date.parse(`${today}T00:00:00Z`);
+      const ageDays = Math.floor((todayMs - lastMs) / 86_400_000);
+      if (ageDays >= 7) {
+        return `Dernière sauvegarde complète effectuée il y a ${ageDays} jours (${centerSettings.lastSuccessfulBackupDate}). Pensez à exporter un fichier JSON de sauvegarde dans Paramètres (0 FCFA).`;
+      }
     }
     return null;
   }, [centerSettings, backupRecords]);
@@ -3614,6 +3773,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const executeVerifiedRestore = useCallback(
     async (envelope: BackupEnvelope): Promise<RestoreComparisonSummary> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
 
       // 1. Pre-restore safety snapshot (local download or Drive if active)
       const safetyEnvelope = await createSignedBackupEnvelope(buildAllCollectionsPayload());
@@ -3711,22 +3871,94 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             }
           }
 
+          if (snap.exists() && (colName === 'expenses' || colName === 'otherRevenues')) {
+            const existingData = snap.data();
+            if (existingData.status === rawDoc.status) {
+              skippedImmutableCount += 1;
+              continue;
+            }
+            if (existingData.status === 'validee' && rawDoc.status === 'annulee' && rawDoc.correctionRefId) {
+              await updateDoc(ref, {
+                status: 'annulee',
+                correctionRefId: rawDoc.correctionRefId,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+              updatedCount += 1;
+            } else {
+              skippedImmutableCount += 1;
+            }
+            continue;
+          }
+
+          if (!snap.exists()) {
+            const cleaned = stripUndefined({
+              ...rawDoc,
+              id: undefined,
+              tenantId: TENANT_ID,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
+            });
+            await setDoc(ref, cleaned);
+            insertedCount += 1;
+            continue;
+          }
+
+          // Existing mutable docs: honor strict Firestore rule update constraints per collection
+          if (colName === 'groupAssignments') {
+            await updateDoc(
+              ref,
+              stripUndefined({
+                endDate: rawDoc.endDate,
+                reason: rawDoc.reason,
+                changedBy: rawDoc.changedBy,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              })
+            );
+            updatedCount += 1;
+            continue;
+          }
+
+          if (colName === 'invoices') {
+            await updateDoc(ref, {
+              amountPaid: rawDoc.amountPaid,
+              remainingAmount: rawDoc.remainingAmount,
+              status: rawDoc.status,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+            updatedCount += 1;
+            continue;
+          }
+
+          if (colName === 'studentCredits') {
+            await updateDoc(ref, {
+              remainingAmount: rawDoc.remainingAmount,
+              status: rawDoc.status,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+            updatedCount += 1;
+            continue;
+          }
+
+          const existingData = snap.data();
           const cleaned = stripUndefined({
             ...rawDoc,
             id: undefined,
             tenantId: TENANT_ID,
             deviceId,
-            createdAt: snap.exists() ? snap.data().createdAt : serverTimestamp(),
+            version:
+              colName === 'attendances'
+                ? Number(existingData.version || 1) + 1
+                : rawDoc.version,
+            createdAt: existingData.createdAt,
             updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
           });
-
-          if (!snap.exists()) {
-            await setDoc(ref, cleaned);
-            insertedCount += 1;
-          } else {
-            await setDoc(ref, cleaned, { merge: true });
-            updatedCount += 1;
-          }
+          await setDoc(ref, cleaned, { merge: true });
+          updatedCount += 1;
         }
       }
 
@@ -3753,7 +3985,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         totalPaymentsCashAfter,
       };
     },
-    [user, deviceId, buildAllCollectionsPayload, writeAuditLog]
+    [user, deviceId, ensureDeviceRegisteredForWrite, buildAllCollectionsPayload, writeAuditLog]
   );
 
   // Merge offline pending operations with live collections for transparent provisional UI rendering
@@ -3869,6 +4101,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const value: CapSavoirContextValue = {
     user,
+    userRole,
     authLoading,
     authError,
     accessDeniedReason,

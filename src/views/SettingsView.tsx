@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   HardDrive,
   Shield,
@@ -22,6 +22,7 @@ import { ACADEMIC_LEVELS, type AcademicLevel } from '../types/domain';
 export const SettingsView: React.FC = () => {
   const {
     user,
+    userRole,
     deviceId,
     centerSettings,
     tuitionRates,
@@ -50,6 +51,8 @@ export const SettingsView: React.FC = () => {
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
+  const isOwner = userRole === 'owner';
+  const isPrimaryOwner = user?.email?.toLowerCase() === 'mb853724@gmail.com';
 
   // Center form
   const [centerName, setCenterName] = useState(centerSettings?.centerName || 'CAP SAVOIR');
@@ -58,6 +61,16 @@ export const SettingsView: React.FC = () => {
   const [lateDays, setLateDays] = useState(centerSettings?.lateDays || 5);
   const [suspensionDays, setSuspensionDays] = useState(centerSettings?.suspensionDays || 15);
   const [centerMsg, setCenterMsg] = useState<string | null>(null);
+  const [centerErr, setCenterErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!centerSettings) return;
+    setCenterName(centerSettings.centerName || 'CAP SAVOIR');
+    setPhone(centerSettings.phone || '');
+    setAddress(centerSettings.address || '');
+    setLateDays(centerSettings.lateDays || 5);
+    setSuspensionDays(centerSettings.suspensionDays || 15);
+  }, [centerSettings]);
 
   // Rate edit
   const [rateLevel, setRateLevel] = useState<AcademicLevel>('CP1');
@@ -65,17 +78,20 @@ export const SettingsView: React.FC = () => {
   const [rateEffectDate, setRateEffectDate] = useState(today);
   const [rateReason, setRateReason] = useState('');
   const [rateMsg, setRateMsg] = useState<string | null>(null);
+  const [rateErr, setRateErr] = useState<string | null>(null);
 
   // PIN form
   const [pinInput, setPinInput] = useState('');
   const [pinTimeout, setPinTimeout] = useState(5);
   const [pinMsg, setPinMsg] = useState<string | null>(null);
+  const [pinErr, setPinErr] = useState<string | null>(null);
 
-  // Authorized user form
+  // Authorized user & device security form
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserRole, setNewUserRole] = useState<'staff' | 'owner'>('staff');
   const [secMsg, setSecMsg] = useState<string | null>(null);
+  const [secErr, setSecErr] = useState<string | null>(null);
   const [confirmCutSessions, setConfirmCutSessions] = useState(false);
 
   // Backup / Restore
@@ -87,31 +103,71 @@ export const SettingsView: React.FC = () => {
 
   const handleSaveCenter = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateCenterSettings({ centerName, phone, address, lateDays, suspensionDays });
-    setCenterMsg('Paramètres du centre mis à jour.');
+    setCenterMsg(null);
+    setCenterErr(null);
+    try {
+      await updateCenterSettings({ centerName, phone, address, lateDays, suspensionDays });
+      setCenterMsg('Paramètres du centre mis à jour.');
+    } catch (err) {
+      setCenterErr(err instanceof Error ? err.message : 'Impossible d’enregistrer les paramètres.');
+    }
   };
 
   const handleSaveRate = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateTuitionRate({
-      level: rateLevel,
-      newAmount: rateAmount,
-      effectiveFromDate: rateEffectDate,
-      reason: rateReason,
-    });
-    setRateMsg(`Tarif ${rateLevel} mis à jour pour les échéances à compter du ${formatDateFr(rateEffectDate)}.`);
-    setRateReason('');
+    setRateMsg(null);
+    setRateErr(null);
+    try {
+      await updateTuitionRate({
+        level: rateLevel,
+        newAmount: rateAmount,
+        effectiveFromDate: rateEffectDate,
+        reason: rateReason,
+      });
+      setRateMsg(`Tarif ${rateLevel} mis à jour pour les échéances à compter du ${formatDateFr(rateEffectDate)}.`);
+      setRateReason('');
+    } catch (err) {
+      setRateErr(err instanceof Error ? err.message : 'Erreur lors de la mise à jour du tarif.');
+    }
   };
 
   const handleConfigurePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPinMsg(null);
+    setPinErr(null);
     if (pinInput.length < 4) {
-      setPinMsg('Le code PIN doit contenir au moins 4 chiffres.');
+      setPinErr('Le code PIN doit contenir au moins 4 chiffres.');
       return;
     }
-    await configurePin(pinInput, pinTimeout);
-    setPinInput('');
-    setPinMsg('Verrouillage PIN local activé et clé de chiffrement AES-GCM mise à jour.');
+    try {
+      await configurePin(pinInput, pinTimeout);
+      setPinInput('');
+      setPinMsg('Verrouillage PIN local activé et clé de chiffrement AES-GCM mise à jour.');
+    } catch (err) {
+      setPinErr(err instanceof Error ? err.message : 'Impossible d’activer le verrouillage PIN.');
+    }
+  };
+
+  const handleRemovePin = async () => {
+    setPinMsg(null);
+    setPinErr(null);
+    try {
+      await removePin();
+      setPinMsg('Verrouillage PIN local désactivé sur cet appareil.');
+    } catch (err) {
+      setPinErr(err instanceof Error ? err.message : 'Impossible de désactiver le code PIN.');
+    }
+  };
+
+  const handleDownloadJsonBackup = async () => {
+    setBackupErr(null);
+    setBackupMsg(null);
+    try {
+      await downloadFullJsonBackup();
+      setBackupMsg('Sauvegarde JSON complète téléchargée avec empreinte SHA-256 vérifiable.');
+    } catch (err) {
+      setBackupErr(err instanceof Error ? err.message : 'Échec de l’export JSON.');
+    }
   };
 
   const handleFileUploadPreview = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -159,18 +215,18 @@ export const SettingsView: React.FC = () => {
       <div>
         <h1 className="text-xl font-bold text-[#0B254E]">Paramètres, Sécurité & Sauvegardes</h1>
         <p className="text-xs text-slate-500">
-          Tarifs par niveau, appareils autorisés, chiffrement local, sauvegardes Google Drive (0 FCFA) et restauration vérifiée.
+          Tarifs par niveau, appareils autorisés, chiffrement local, export JSON vérifié (SHA-256 · 0 FCFA) et restauration sécurisée.
         </p>
       </div>
 
-      {/* SECTION 1: Google Drive Backup & Restore (Option A — 0 FCFA) */}
+      {/* SECTION 1: Local SHA-256 Backup & Restore (0 FCFA) + Optional Google Drive */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <HardDrive className="w-5 h-5 text-[#0B254E]" />
             <div>
               <h2 className="text-base font-bold text-[#0B254E]">
-                Sauvegarde indépendante Google Drive (0 FCFA · Rétention 30 jours)
+                Sauvegarde & Restauration complète (0 FCFA · SHA-256)
               </h2>
               <p className="text-xs text-slate-500">
                 Dernière sauvegarde réussie :{' '}
@@ -179,13 +235,21 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadJsonBackup}
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer"
+            >
+              <Download className="w-4 h-4" /> Export JSON complet (Recommandé · Gratuit)
+            </button>
+
             {!driveTokenActive ? (
               <button
                 type="button"
                 onClick={() => connectDriveAndRefresh().catch((e) => setBackupErr(e.message))}
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0B254E] px-4 text-xs font-semibold text-white cursor-pointer"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
-                <RefreshCw className="w-4 h-4" /> Connecter Google Drive
+                <RefreshCw className="w-4 h-4" /> Google Drive (Optionnel)
               </button>
             ) : (
               <button
@@ -193,6 +257,7 @@ export const SettingsView: React.FC = () => {
                 disabled={backupInProgress}
                 onClick={async () => {
                   setBackupErr(null);
+                  setBackupMsg(null);
                   try {
                     const r = await runManualDriveBackup();
                     setBackupMsg(`Sauvegarde Drive réussie : ${r.fileName} (${r.recordCount} enregistrements).`);
@@ -200,24 +265,17 @@ export const SettingsView: React.FC = () => {
                     setBackupErr(e instanceof Error ? e.message : 'Erreur Drive.');
                   }
                 }}
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white cursor-pointer"
+                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0B254E] px-4 text-xs font-semibold text-white cursor-pointer"
               >
                 <HardDrive className="w-4 h-4" />
-                {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder sur Drive maintenant'}
+                {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder sur Drive'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={downloadFullJsonBackup}
-              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              <Download className="w-4 h-4" /> Export JSON manuel
-            </button>
           </div>
         </div>
 
         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
-          Le cache hors ligne local et la synchronisation Firestore ne constituent jamais une sauvegarde indépendante. La sauvegarde quotidienne complète est envoyée dans votre dossier Google Drive <code>CAP_SAVOIR_BACKUPS</code> à la première ouverture connectée de chaque journée.
+          Le cache hors ligne local et la synchronisation Firestore ne remplacent pas une archive externe. Utilisez <strong>Export JSON complet</strong> pour télécharger gratuitement une copie signée par empreinte SHA-256 (à conserver sur clé USB, WhatsApp personnel ou disque). La synchronisation Google Drive reste strictement optionnelle (nécessite l’API Drive activée dans Google Cloud).
         </p>
 
         {backupMsg && (
@@ -231,7 +289,7 @@ export const SettingsView: React.FC = () => {
           </div>
         )}
 
-        {/* Drive Files & Local Restore Input */}
+        {/* Local Restore Input & Optional Drive Files */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="border border-slate-200 rounded-xl p-4 space-y-2">
             <p className="font-bold text-slate-900">Restaurer depuis un fichier JSON local</p>
@@ -246,12 +304,12 @@ export const SettingsView: React.FC = () => {
           </div>
 
           <div className="border border-slate-200 rounded-xl p-4 space-y-2">
-            <p className="font-bold text-slate-900">Sauvegardes disponibles dans Google Drive</p>
+            <p className="font-bold text-slate-900">Google Drive (Optionnel — non requis)</p>
             {driveBackups.length === 0 ? (
               <p className="text-slate-500">
                 {driveTokenActive
                   ? 'Aucune sauvegarde trouvée dans CAP_SAVOIR_BACKUPS.'
-                  : 'Connectez Google Drive pour lister et restaurer les copies des 30 derniers jours.'}
+                  : 'Option facultative : utilisez l’export JSON local gratuit ci-contre sans aucune configuration Google Cloud.'}
               </p>
             ) : (
               <div className="space-y-1.5 max-h-36 overflow-y-auto">
@@ -341,7 +399,7 @@ export const SettingsView: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 text-xs">
           <div className="flex items-center gap-2">
             <Shield className="w-5 h-5 text-[#0B254E]" />
-            <h2 className="text-base font-bold text-[#0B254E]">Appareils & Révocation (Option A)</h2>
+            <h2 className="text-base font-bold text-[#0B254E]">Appareils & Révocation (Multi-appareils KV)</h2>
           </div>
 
           <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -356,10 +414,19 @@ export const SettingsView: React.FC = () => {
                     {d.ownerEmail} · {d.status === 'active' ? 'Actif' : `Révoqué (${d.revokedAt || ''})`}
                   </p>
                 </div>
-                {d.status === 'active' && d.deviceId !== deviceId && (
+                {isOwner && d.status === 'active' && d.deviceId !== deviceId && (
                   <button
                     type="button"
-                    onClick={() => revokeDevice(d.deviceId)}
+                    onClick={async () => {
+                      setSecErr(null);
+                      setSecMsg(null);
+                      try {
+                        await revokeDevice(d.deviceId);
+                        setSecMsg(`Appareil "${d.label}" révoqué.`);
+                      } catch (err) {
+                        setSecErr(err instanceof Error ? err.message : 'Erreur lors de la révocation.');
+                      }
+                    }}
                     className="min-h-[32px] inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 font-semibold text-red-800 cursor-pointer"
                   >
                     <Ban className="w-3 h-3" /> Révoquer
@@ -369,60 +436,79 @@ export const SettingsView: React.FC = () => {
             ))}
           </div>
 
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2">
-            <p className="font-bold text-amber-950 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4" /> Procédure en cas de perte ou vol d’appareil
-            </p>
-            <p className="text-amber-900 leading-relaxed">
-              1) Révoquez l’appareil ci-dessus et coupez toutes les sessions globales ; 2) Retirez l’appareil depuis myaccount.google.com/device-activity.
-              <strong> Limite explicite :</strong> si l’appareil volé est totalement hors ligne, aucune application web ne peut effacer à distance des données déjà copiées localement tant qu’il ne se reconnecte pas ; le verrouillage PIN + chiffrement AES-GCM limite l’accès local, et toute nouvelle connexion sera immédiatement rejetée et purgée dès son retour en ligne.
-            </p>
-            {!confirmCutSessions ? (
-              <button
-                type="button"
-                onClick={() => setConfirmCutSessions(true)}
-                className="min-h-[36px] rounded-xl bg-red-700 px-3.5 font-semibold text-white cursor-pointer"
-              >
-                Couper toutes les sessions globales
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await cutAllSessionsGlobally();
-                    setConfirmCutSessions(false);
-                    setSecMsg('Coupure globale appliquée : tout jeton antérieur est rejeté par Firestore et Express.');
-                  }}
-                  className="min-h-[36px] rounded-xl bg-red-800 px-3.5 font-semibold text-white cursor-pointer"
-                >
-                  Confirmer la coupure immédiate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmCutSessions(false)}
-                  className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 font-semibold"
-                >
-                  Annuler
-                </button>
-              </div>
-            )}
-          </div>
+          {isOwner && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 space-y-2">
+              <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" /> Procédure en cas de perte ou vol d’appareil
+              </p>
+              <p className="text-amber-900 leading-relaxed">
+                1) Révoquez l’appareil ci-dessus et coupez toutes les sessions globales ; 2) Retirez l’appareil depuis myaccount.google.com/device-activity.
+                <strong> Limite explicite :</strong> si l’appareil volé est totalement hors ligne, aucune application web ne peut effacer à distance des données déjà copiées localement tant qu’il ne se reconnecte pas ; le verrouillage PIN + chiffrement AES-GCM limite l’accès local, et toute nouvelle connexion sera immédiatement rejetée et purgée dès son retour en ligne.
+              </p>
+              {isPrimaryOwner && (
+                !confirmCutSessions ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCutSessions(true)}
+                    className="min-h-[36px] rounded-xl bg-red-700 px-3.5 font-semibold text-white cursor-pointer"
+                  >
+                    Couper toutes les sessions globales
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setSecErr(null);
+                        setSecMsg(null);
+                        try {
+                          await cutAllSessionsGlobally();
+                          setConfirmCutSessions(false);
+                          setSecMsg('Coupure globale appliquée : tout jeton antérieur est rejeté par Firestore et le serveur.');
+                        } catch (err) {
+                          setSecErr(err instanceof Error ? err.message : 'Échec de la coupure globale.');
+                        }
+                      }}
+                      className="min-h-[36px] rounded-xl bg-red-800 px-3.5 font-semibold text-white cursor-pointer"
+                    >
+                      Confirmer la coupure immédiate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCutSessions(false)}
+                      className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 font-semibold"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           {/* Authorized Users */}
           <div className="pt-2 border-t border-slate-100 space-y-2.5">
-            <p className="font-bold text-slate-900">Comptes Google autorisés</p>
+            <p className="font-bold text-slate-900">
+              {isOwner ? 'Comptes Google autorisés' : 'Votre accès autorisé'}
+            </p>
             {authorizedUsers.map((au) => (
               <div key={au.id} className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-2">
                 <span>
                   <strong>{au.email}</strong> ({au.role}) — {au.status}
                 </span>
-                {au.email !== 'mb853724@gmail.com' && (
+                {isOwner && au.email !== 'mb853724@gmail.com' && (
                   <button
                     type="button"
-                    onClick={() =>
-                      toggleAuthorizedUserStatus(au.email, au.status === 'active' ? 'revoked' : 'active')
-                    }
+                    onClick={async () => {
+                      setSecErr(null);
+                      setSecMsg(null);
+                      try {
+                        await toggleAuthorizedUserStatus(au.email, au.status === 'active' ? 'revoked' : 'active');
+                        setSecMsg(`Statut de ${au.email} mis à jour.`);
+                      } catch (err) {
+                        setSecErr(err instanceof Error ? err.message : 'Erreur mise à jour collaborateur.');
+                      }
+                    }}
                     className="font-semibold text-[#0B254E] underline cursor-pointer"
                   >
                     {au.status === 'active' ? 'Révoquer' : 'Réactiver'}
@@ -430,16 +516,22 @@ export const SettingsView: React.FC = () => {
                 )}
               </div>
             ))}
-            {user?.email?.toLowerCase() === 'mb853724@gmail.com' && (
+            {isPrimaryOwner && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await addAuthorizedUser(newUserEmail, newUserName, newUserRole);
-                  setNewUserEmail('');
-                  setNewUserName('');
-                  setSecMsg('Compte autorisé ajouté.');
+                  setSecErr(null);
+                  setSecMsg(null);
+                  try {
+                    await addAuthorizedUser(newUserEmail, newUserName, newUserRole);
+                    setNewUserEmail('');
+                    setNewUserName('');
+                    setSecMsg('Compte autorisé ajouté.');
+                  } catch (err) {
+                    setSecErr(err instanceof Error ? err.message : 'Impossible d’ajouter ce compte.');
+                  }
                 }}
-                className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1"
+                className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1"
               >
                 <input
                   type="email"
@@ -456,6 +548,14 @@ export const SettingsView: React.FC = () => {
                   placeholder="Nom affiché"
                   className="min-h-[38px] rounded-xl border border-slate-300 px-3"
                 />
+                <select
+                  value={newUserRole}
+                  onChange={(e) => setNewUserRole(e.target.value as 'staff' | 'owner')}
+                  className="min-h-[38px] rounded-xl border border-slate-300 px-2.5 bg-white"
+                >
+                  <option value="staff">Collaborateur</option>
+                  <option value="owner">Co-directeur</option>
+                </select>
                 <button
                   type="submit"
                   className="min-h-[38px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#0B254E] text-white font-semibold cursor-pointer"
@@ -465,6 +565,7 @@ export const SettingsView: React.FC = () => {
               </form>
             )}
             {secMsg && <p className="text-emerald-700 font-semibold">{secMsg}</p>}
+            {secErr && <p className="text-red-700 font-semibold">{secErr}</p>}
           </div>
         </div>
 
@@ -503,13 +604,14 @@ export const SettingsView: React.FC = () => {
             {pinConfig?.enabled && (
               <button
                 type="button"
-                onClick={removePin}
+                onClick={handleRemovePin}
                 className="text-red-700 font-semibold underline cursor-pointer"
               >
                 Désactiver le verrouillage PIN sur cet appareil
               </button>
             )}
             {pinMsg && <p className="text-emerald-700 font-semibold">{pinMsg}</p>}
+            {pinErr && <p className="text-red-700 font-semibold">{pinErr}</p>}
             <div className="pt-3 border-t border-slate-100">
               <PWAInstallButton variant="card" />
             </div>
@@ -520,29 +622,34 @@ export const SettingsView: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">Nom du centre</label>
-                <input value={centerName} onChange={(e) => setCenterName(e.target.value)} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm" />
+                <input value={centerName} onChange={(e) => setCenterName(e.target.value)} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm disabled:bg-slate-50" />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Téléphone</label>
-                <input value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm" />
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm disabled:bg-slate-50" />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Adresse</label>
-                <input value={address} onChange={(e) => setAddress(e.target.value)} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm" />
+                <input value={address} onChange={(e) => setAddress(e.target.value)} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm disabled:bg-slate-50" />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Retard (J+)</label>
-                <input type="number" min={1} max={60} value={lateDays} onChange={(e) => setLateDays(Number(e.target.value))} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums" />
+                <input type="number" min={1} max={60} value={lateDays} onChange={(e) => setLateDays(Number(e.target.value))} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums disabled:bg-slate-50" />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Suspension (J+)</label>
-                <input type="number" min={lateDays} max={120} value={suspensionDays} onChange={(e) => setSuspensionDays(Number(e.target.value))} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums" />
+                <input type="number" min={lateDays} max={120} value={suspensionDays} onChange={(e) => setSuspensionDays(Number(e.target.value))} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums disabled:bg-slate-50" />
               </div>
             </div>
             {centerMsg && <p className="text-emerald-700 font-semibold">{centerMsg}</p>}
-            <button type="submit" className="min-h-[40px] rounded-xl bg-[#0B254E] px-4 font-semibold text-white cursor-pointer">
-              Enregistrer les paramètres
-            </button>
+            {centerErr && <p className="text-red-700 font-semibold">{centerErr}</p>}
+            {isOwner ? (
+              <button type="submit" className="min-h-[40px] rounded-xl bg-[#0B254E] px-4 font-semibold text-white cursor-pointer">
+                Enregistrer les paramètres
+              </button>
+            ) : (
+              <p className="text-slate-500">Seul un responsable autorisé peut modifier l’identité du centre.</p>
+            )}
           </form>
         </div>
       </div>
@@ -604,6 +711,7 @@ export const SettingsView: React.FC = () => {
           </button>
         </form>
         {rateMsg && <p className="text-emerald-700 font-semibold">{rateMsg}</p>}
+        {rateErr && <p className="text-red-700 font-semibold">{rateErr}</p>}
         {rateHistory.length > 0 && (
           <div className="space-y-1 max-h-28 overflow-y-auto pt-2 border-t border-slate-100">
             {rateHistory.slice(0, 6).map((h) => (

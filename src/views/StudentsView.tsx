@@ -83,10 +83,13 @@ export const StudentsView: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Departure modal state
+  // Departure & dossier action states
   const [departureModalStudent, setDepartureModalStudent] = useState<Student | null>(null);
   const [departureDate, setDepartureDate] = useState(today);
   const [departureReason, setDepartureReason] = useState('');
+  const [departureError, setDepartureError] = useState<string | null>(null);
+  const [departureSaving, setDepartureSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const standingByStudentId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof evaluateStudentDebtStanding>>();
@@ -232,13 +235,30 @@ export const StudentsView: React.FC = () => {
   const handleConfirmDeparture = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!departureModalStudent) return;
-    await recordStudentDeparture({
-      studentId: departureModalStudent.id,
-      effectiveDepartureDate: departureDate,
-      departureReason: departureReason || 'Départ déclaré',
-    });
-    setDepartureModalStudent(null);
-    setDepartureReason('');
+    setDepartureError(null);
+    setDepartureSaving(true);
+    try {
+      await recordStudentDeparture({
+        studentId: departureModalStudent.id,
+        effectiveDepartureDate: departureDate,
+        departureReason: departureReason || 'Départ déclaré',
+      });
+      setDepartureModalStudent(null);
+      setDepartureReason('');
+    } catch (err) {
+      setDepartureError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement du départ.');
+    } finally {
+      setDepartureSaving(false);
+    }
+  };
+
+  const handleToggleArchive = async (student: Student) => {
+    setActionError(null);
+    try {
+      await toggleStudentArchive(student.id, student.status !== 'archive');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Impossible de modifier le statut d’archivage.');
+    }
   };
 
   return (
@@ -499,6 +519,7 @@ export const StudentsView: React.FC = () => {
                           setDepartureModalStudent(selectedStudent);
                           setDepartureDate(today);
                           setDepartureReason('');
+                          setDepartureError(null);
                         }}
                         className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
                       >
@@ -509,9 +530,7 @@ export const StudentsView: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        toggleStudentArchive(selectedStudent.id, selectedStudent.status !== 'archive')
-                      }
+                      onClick={() => handleToggleArchive(selectedStudent)}
                       className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                     >
                       {selectedStudent.status === 'archive' ? (
@@ -525,6 +544,11 @@ export const StudentsView: React.FC = () => {
                       )}
                     </button>
                   </div>
+                  {actionError && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                      {actionError}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -854,6 +878,11 @@ export const StudentsView: React.FC = () => {
                   className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>
+              {departureError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                  {departureError}
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -864,9 +893,10 @@ export const StudentsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl bg-amber-700 px-4 text-xs font-semibold text-white"
+                  disabled={departureSaving}
+                  className="min-h-[40px] rounded-xl bg-amber-700 px-4 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
                 >
-                  Confirmer le départ
+                  {departureSaving ? 'Enregistrement...' : 'Confirmer le départ'}
                 </button>
               </div>
             </form>

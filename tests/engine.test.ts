@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { addMonthsWithAnchor, addDaysToIsoDate, diffDaysIso } from '../src/engine/abidjanDate.ts';
 import {
@@ -11,6 +13,8 @@ import {
   buildValidatedPaymentPlan,
   computeCashReconciliationSummary,
   computeFinancialReport,
+  computeNextSequentialCode,
+  computePaymentCancellationPlan,
   getMaxRefundableAmount,
 } from '../src/engine/financeEngine.ts';
 import {
@@ -510,4 +514,140 @@ test('Intégrité SHA-256 des sauvegardes et chiffrement local AES-GCM', async (
   const decrypted = await decryptJsonWithKey<typeof sampleData>(cipher, key);
   assert.deepEqual(decrypted, sampleData);
 });
+
+test('Numérotation séquentielle anti-collision (trous & mode hors ligne)', () => {
+  // Avec un trou (001, 004), le prochain doit être 005 et non 003
+  assert.equal(
+    computeNextSequentialCode({
+      existingCodes: ['CS-2026-001', 'CS-2026-004', 'CS-2025-099'],
+      prefix: 'CS-2026-',
+      padLength: 3,
+    }),
+    'CS-2026-005'
+  );
+
+  // Suffixe hors ligne évitant les doublons multi-appareils
+  assert.equal(
+    computeNextSequentialCode({
+      existingCodes: ['REC-2026-0009', 'REC-2026-0010-AB12'],
+      prefix: 'REC-2026-',
+      padLength: 4,
+      offlineSuffix: 'CD34',
+    }),
+    'REC-2026-0011-CD34'
+  );
+});
+
+test('Plan annulation paiement : annulation trop-perçu non utilisé, restauration crédit et blocages', () => {
+  const basePay: Payment = {
+    id: 'pay_1',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-2026-0001',
+    studentId: 'stu_1',
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_1',
+    amountCashReceived: 8000,
+    creditApplied: 2000,
+    totalSettled: 10000,
+    overpaymentCreditGenerated: 3000,
+    refundedAmount: 0,
+    method: 'especes',
+    paymentDate: '2026-11-10',
+    paymentDateTimeAbidjan: '2026-11-10 12:00:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_1',
+    deviceId: 'dev_1',
+    createdBy: 'mb853724@gmail.com',
+  };
+  const unspentCredit: StudentCredit = {
+    id: 'cred_unspent',
+    tenantId: 'cap_savoir',
+    studentId: 'stu_1',
+    sourcePaymentId: 'pay_1',
+    initialAmount: 3000,
+    remainingAmount: 3000,
+    status: 'disponible',
+    deviceId: 'dev_1',
+  };
+
+  const plan = computePaymentCancellationPlan({
+    payment: basePay,
+    studentCredits: [unspentCredit],
+  });
+  assert.deepEqual(plan.creditsToVoidIds, ['cred_unspent']);
+  assert.equal(plan.creditAmountToRestore, 2000);
+
+  // Blocage si trop-perçu déjà consommé partiellement
+  assert.throws(() =>
+    computePaymentCancellationPlan({
+      payment: basePay,
+      studentCredits: [{ ...unspentCredit, remainingAmount: 1000 }],
+    })
+  );
+
+  // Blocage si déjà remboursé partiellement
+  assert.throws(() =>
+    computePaymentCancellationPlan({
+      payment: { ...basePay, refundedAmount: 500 },
+      studentCredits: [],
+    })
+  );
+});
+
+test('Enveloppe de sauvegarde SHA-256 : assainissement des appareils et vérification intégrité', async () => {
+  const { createSignedBackupEnvelope, verifyBackupEnvelopeIntegrity } = await import(
+    '../src/lib/backupEnvelope.ts'
+  );
+  const env = await createSignedBackupEnvelope({
+    devices: [
+      {
+        id: 'dev_1',
+        tenantId: 'cap_savoir',
+        deviceId: 'dev_1',
+        label: 'Tablette Direction',
+        ownerEmail: 'mb853724@gmail.com',
+        status: 'active',
+        sessionEpoch: 1,
+        lastSeenAt: '2026-12-01',
+        sessionSecret: 'SECRET_MUST_BE_STRIPPED',
+      },
+    ],
+    students: [{ id: 'stu_1', firstName: 'Karamoko', lastName: 'Dosso' }],
+  });
+
+  assert.equal(env.recordCount, 2);
+  assert.equal('sessionSecret' in env.data.devices[0], false);
+  const verified = await verifyBackupEnvelopeIntegrity(JSON.stringify(env));
+  assert.equal(verified.sha256, env.sha256);
+
+  // Altération détectée par SHA-256
+  const tampered = JSON.stringify(env).replace('Karamoko', 'Autre');
+  await assert.rejects(() => verifyBackupEnvelopeIntegrity(tampered));
+});
+
+test('Cohérence schéma firebase-blueprint.json, firestore.rules et wrangler.toml', () => {
+  const root = process.cwd();
+  const blueprint = JSON.parse(
+    fs.readFileSync(path.join(root, 'firebase-blueprint.json'), 'utf8')
+  ) as { firestore: Record<string, unknown> };
+  const rulesText = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
+  const wranglerText = fs.readFileSync(path.join(root, 'wrangler.toml'), 'utf8');
+
+  // Chaque chemin racine du blueprint doit avoir une règle explicite dans firestore.rules
+  const blueprintPaths = Object.keys(blueprint.firestore);
+  assert.ok(blueprintPaths.length >= 25);
+  for (const colPath of blueprintPaths) {
+    const cleanRoot = colPath.split('/')[1];
+    assert.ok(
+      rulesText.includes(`match /${cleanRoot}/`),
+      `Collection manquante dans firestore.rules: ${cleanRoot}`
+    );
+  }
+
+  // Vérifie que wrangler.toml contient un KV namespace ID hexadécimal de 32 caractères
+  const kvMatch = /id\s*=\s*"([0-9a-f]+)"/i.exec(wranglerText);
+  assert.ok(kvMatch && kvMatch[1].length === 32, 'KV namespace ID invalide dans wrangler.toml');
+});
+
 
