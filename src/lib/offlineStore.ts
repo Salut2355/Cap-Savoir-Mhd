@@ -179,3 +179,15 @@ export async function purgeLocalVaultOnRevocation(): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
+export async function clearLocalQueueAndPin(): Promise<void> {
+  const db = await openVaultDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_KV, STORE_QUEUE], 'readwrite');
+    tx.objectStore(STORE_KV).delete('pin_config');
+    tx.objectStore(STORE_KV).delete('device_vault_salt');
+    tx.objectStore(STORE_QUEUE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

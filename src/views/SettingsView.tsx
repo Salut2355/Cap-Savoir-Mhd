@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   UserPlus,
   Ban,
+  Trash2,
 } from 'lucide-react';
 import { useCapSavoir, type RestoreComparisonSummary } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -48,6 +49,7 @@ export const SettingsView: React.FC = () => {
     previewRestoreFromJson,
     previewRestoreFromDriveFile,
     executeVerifiedRestore,
+    purgeAllOwnerWrittenData,
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
@@ -100,6 +102,13 @@ export const SettingsView: React.FC = () => {
   const [pendingRestoreEnv, setPendingRestoreEnv] = useState<BackupEnvelope | null>(null);
   const [restoreResult, setRestoreResult] = useState<RestoreComparisonSummary | null>(null);
   const [restoring, setRestoring] = useState(false);
+
+  // Owner full data cleanup
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [purgeWord, setPurgeWord] = useState('');
+  const [purgingData, setPurgingData] = useState(false);
+  const [purgeMsg, setPurgeMsg] = useState<string | null>(null);
+  const [purgeErr, setPurgeErr] = useState<string | null>(null);
 
   const handleSaveCenter = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -722,6 +731,94 @@ export const SettingsView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* SECTION 4: Owner Full Data Cleanup */}
+      {isPrimaryOwner && (
+        <div className="bg-white border border-red-200 rounded-2xl p-5 space-y-3 text-xs">
+          <div className="flex items-center gap-2 text-red-800">
+            <Trash2 className="w-5 h-5" />
+            <h2 className="text-base font-bold">Nettoyage complet des données écrites (Propriétaire)</h2>
+          </div>
+          <p className="text-slate-600 leading-relaxed">
+            Supprime définitivement tous les élèves, échéances, paiements, dépenses, présences, prospects, groupes personnalisés, journaux et le cache hors ligne local, puis réinitialise la base propre pour un nouveau démarrage. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus si vous souhaitez conserver une archive.
+          </p>
+
+          {purgeMsg && (
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 font-semibold">
+              {purgeMsg}
+            </div>
+          )}
+          {purgeErr && (
+            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">
+              {purgeErr}
+            </div>
+          )}
+
+          {!showPurgeConfirm ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPurgeErr(null);
+                setPurgeMsg(null);
+                setPurgeWord('');
+                setShowPurgeConfirm(true);
+              }}
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-4 font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              Nettoyer toutes mes données et repartir à zéro
+            </button>
+          ) : (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-4 space-y-3">
+              <p className="font-bold text-red-900">
+                Confirmation irréversible : saisissez <span className="font-mono">NETTOYER</span> pour effacer toute la base Firestore et le cache local.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={purgeWord}
+                  onChange={(e) => setPurgeWord(e.target.value)}
+                  placeholder="Tapez NETTOYER"
+                  className="min-h-[40px] rounded-xl border border-red-300 bg-white px-3 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={purgingData || purgeWord.trim().toUpperCase() !== 'NETTOYER'}
+                  onClick={async () => {
+                    setPurgingData(true);
+                    setPurgeErr(null);
+                    setPurgeMsg(null);
+                    try {
+                      const res = await purgeAllOwnerWrittenData();
+                      setShowPurgeConfirm(false);
+                      setPurgeWord('');
+                      setPurgeMsg(`Nettoyage terminé : ${res.deletedCount} document(s) supprimé(s) et cache local réinitialisé.`);
+                    } catch (err) {
+                      setPurgeErr(err instanceof Error ? err.message : 'Échec du nettoyage complet.');
+                    } finally {
+                      setPurgingData(false);
+                    }
+                  }}
+                  className="min-h-[40px] rounded-xl bg-red-700 px-4 font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {purgingData ? 'Nettoyage en cours...' : 'Confirmer le nettoyage complet'}
+                </button>
+                <button
+                  type="button"
+                  disabled={purgingData}
+                  onClick={() => {
+                    setShowPurgeConfirm(false);
+                    setPurgeWord('');
+                  }}
+                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 font-semibold text-slate-700 cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

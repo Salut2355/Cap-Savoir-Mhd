@@ -18,6 +18,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   runTransaction,
@@ -37,6 +38,7 @@ import {
   testFirestoreConnection,
 } from '../lib/firebase';
 import {
+  clearLocalQueueAndPin,
   disableLocalPin,
   enqueueOfflineOperation,
   getOrCreateLocalDeviceId,
@@ -278,6 +280,7 @@ export interface CapSavoirContextValue {
     departureReason: string;
   }) => Promise<void>;
   toggleStudentArchive: (studentId: string, archive: boolean) => Promise<void>;
+  deleteTestStudentCascade: (studentId: string) => Promise<{ deletedCount: number }>;
 
   // Billing Cycles
   runBillingGenerationForAll: () => Promise<number>;
@@ -433,6 +436,7 @@ export interface CapSavoirContextValue {
   previewRestoreFromJson: (rawJson: string) => Promise<BackupEnvelope>;
   previewRestoreFromDriveFile: (fileId: string) => Promise<BackupEnvelope>;
   executeVerifiedRestore: (envelope: BackupEnvelope) => Promise<RestoreComparisonSummary>;
+  purgeAllOwnerWrittenData: () => Promise<{ deletedCount: number }>;
 }
 
 const CapSavoirContext = createContext<CapSavoirContextValue | null>(null);
@@ -453,6 +457,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [firestoreReady, setFirestoreReady] = useState(false);
+  const [coreSnapshotsReady, setCoreSnapshotsReady] = useState(false);
 
   // PIN lock state
   const [pinConfig, setPinConfig] = useState<PinConfigRecord | null>(null);
@@ -500,6 +505,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const initialBootstrapDoneRef = useRef<boolean>(false);
   const enrollInFlightRef = useRef<Promise<void> | null>(null);
   const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
+  const billingInFlightRef = useRef<boolean>(false);
   const devicesRef = useRef<DeviceRecord[]>([]);
   const securityPolicyRef = useRef<SecurityPolicy | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
@@ -1048,10 +1054,22 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // Firestore real-time subscriptions (strictly filtered by tenantId == 'cap_savoir')
   useEffect(() => {
+    setCoreSnapshotsReady(false);
     if (!user || !firestoreReady) return;
 
     const unsubs: Unsubscribe[] = [];
     const pendingByCollection = new Map<string, Set<string>>();
+    const loadedSnapshotKeys = new Set<string>();
+    const requiredCoreKeys = ['settings/center', 'devices', 'tuitionRates', 'rateHistory', 'students', 'invoices'];
+
+    const markSnapshotLoaded = (key: string) => {
+      if (!loadedSnapshotKeys.has(key)) {
+        loadedSnapshotKeys.add(key);
+        if (requiredCoreKeys.every((reqKey) => loadedSnapshotKeys.has(reqKey))) {
+          setCoreSnapshotsReady(true);
+        }
+      }
+    };
 
     const recomputePending = () => {
       const merged = new Set<string>();
@@ -1081,6 +1099,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           pendingByCollection.set(colName, colPending);
           recomputePending();
           setter(items);
+          markSnapshotLoaded(colName);
         },
         (err) => {
           handleFirestoreError(err, OperationType.LIST, colName);
@@ -1095,6 +1114,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         doc(db, 'settings', 'center'),
         (snap) => {
           setCenterSettings(snap.exists() ? ({ ...(snap.data() as CenterSettings), id: snap.id }) : null);
+          markSnapshotLoaded('settings/center');
         },
         (err) => handleFirestoreError(err, OperationType.GET, 'settings/center')
       )
@@ -1141,10 +1161,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             doc(db, 'devices', deviceId),
             (snap) => {
               setDevices(snap.exists() ? [{ ...(snap.data() as DeviceRecord), id: snap.id }] : []);
+              markSnapshotLoaded('devices');
             },
             (err) => handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`)
           )
         );
+      } else {
+        markSnapshotLoaded('devices');
       }
     }
     subscribeCol<TuitionRate>('tuitionRates', setTuitionRates);
@@ -1171,6 +1194,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     subscribeCol<BackupRecord>('backupRecords', setBackupRecords);
 
     return () => {
+      setCoreSnapshotsReady(false);
       unsubs.forEach((u) => u());
     };
   }, [user, userRole, deviceId, firestoreReady]);
@@ -1512,17 +1536,25 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       );
 
       if (standing.shouldBeSuspended && student.status !== 'suspendu') {
-        await updateDoc(doc(db, 'students', student.id), {
-          status: 'suspendu',
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(doc(db, 'students', student.id), {
+            status: 'suspendu',
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `students/${student.id}`);
+        }
       } else if (!standing.shouldBeSuspended && student.status === 'suspendu') {
-        await updateDoc(doc(db, 'students', student.id), {
-          status: 'actif',
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(doc(db, 'students', student.id), {
+            status: 'actif',
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `students/${student.id}`);
+        }
       }
     },
     [deviceId, centerSettings]
@@ -1532,13 +1564,26 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const runBillingGenerationForStudentList = useCallback(
     async (targetStudents: Student[], currentInvoices: Invoice[]): Promise<number> => {
       if (!deviceId || !user) return 0;
+      await ensureDeviceRegisteredForWrite();
+
+      let deviceSnap;
+      try {
+        deviceSnap = await getDoc(doc(db, 'devices', deviceId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
+      }
+      if (!deviceSnap.exists() || (deviceSnap.data() as DeviceRecord).status !== 'active') {
+        return 0;
+      }
+
       const today = getCurrentAbidjanDate();
       let generatedCount = 0;
+      const workingInvoices = [...currentInvoices];
 
       for (const st of targetStudents) {
         const drafts = computeMissingCyclesForStudent(
           st,
-          currentInvoices,
+          workingInvoices,
           tuitionRates,
           rateHistory,
           today
@@ -1548,8 +1593,21 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           const createdForStudent: Invoice[] = [];
           for (const draft of drafts) {
             const invId = `inv_${st.id}_${draft.cycleStartDate.replace(/-/g, '')}`;
+            if (workingInvoices.some((i) => i.id === invId)) {
+              continue;
+            }
+            try {
+              const existingInvSnap = await getDoc(doc(db, 'invoices', invId));
+              if (existingInvSnap.exists()) {
+                workingInvoices.push({ ...(existingInvSnap.data() as Invoice), id: existingInvSnap.id });
+                continue;
+              }
+            } catch (err) {
+              handleFirestoreError(err, OperationType.GET, `invoices/${invId}`);
+            }
+
             const invoiceNumber = computeNextSequentialCode({
-              existingCodes: [...currentInvoices, ...createdForStudent].map((i) => i.invoiceNumber),
+              existingCodes: [...workingInvoices, ...createdForStudent].map((i) => i.invoiceNumber),
               prefix: `ECH-${today.slice(0, 4)}-`,
               padLength: 4,
             });
@@ -1581,32 +1639,71 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             createdForStudent.push(invObj);
             generatedCount += 1;
           }
-          await batch.commit();
-          await syncStudentStandingFromInvoices(st, [...currentInvoices, ...createdForStudent]);
+          if (createdForStudent.length > 0) {
+            try {
+              await batch.commit();
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, 'invoices');
+            }
+            workingInvoices.push(...createdForStudent);
+          }
+          await syncStudentStandingFromInvoices(st, workingInvoices);
         } else {
-          await syncStudentStandingFromInvoices(st, currentInvoices);
+          await syncStudentStandingFromInvoices(st, workingInvoices);
         }
       }
       return generatedCount;
     },
-    [deviceId, user, tuitionRates, rateHistory, syncStudentStandingFromInvoices]
+    [deviceId, user, tuitionRates, rateHistory, ensureDeviceRegisteredForWrite, syncStudentStandingFromInvoices]
   );
 
   const runBillingGenerationForAll = useCallback(async (): Promise<number> => {
     return runBillingGenerationForStudentList(students, invoices);
   }, [runBillingGenerationForStudentList, students, invoices]);
 
-  // Auto-run billing check once per Abidjan date when online & center initialized
+  // Auto-run billing check once per Abidjan date when snapshots, device & center are ready
   const lastBillingRunDateRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!user || !deviceId || !centerSettings?.initialSetupDone || !isOnline) return;
+    if (
+      !user ||
+      !deviceId ||
+      !coreSnapshotsReady ||
+      !centerSettings?.initialSetupDone ||
+      !isOnline ||
+      deviceRevoked ||
+      billingInFlightRef.current
+    ) {
+      return;
+    }
+    const activeDeviceReady = devices.some(
+      (d) => d.deviceId === deviceId && d.status === 'active'
+    );
+    if (!activeDeviceReady) return;
     const today = getCurrentAbidjanDate();
     if (lastBillingRunDateRef.current === today || students.length === 0) return;
-    lastBillingRunDateRef.current = today;
-    runBillingGenerationForStudentList(students, invoices).catch((err) => {
-      console.error('Billing generation warning:', err);
-    });
-  }, [user, deviceId, centerSettings, isOnline, students, invoices, runBillingGenerationForStudentList]);
+    billingInFlightRef.current = true;
+    runBillingGenerationForStudentList(students, invoices)
+      .then(() => {
+        lastBillingRunDateRef.current = today;
+      })
+      .catch((err) => {
+        console.warn('Billing generation deferred:', err);
+      })
+      .finally(() => {
+        billingInFlightRef.current = false;
+      });
+  }, [
+    user,
+    deviceId,
+    coreSnapshotsReady,
+    centerSettings,
+    isOnline,
+    deviceRevoked,
+    devices,
+    students,
+    invoices,
+    runBillingGenerationForStudentList,
+  ]);
 
   // Create Student
   const createStudent = useCallback(
@@ -4102,6 +4199,190 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     ];
   }, [offlineQueue, otherRevenues, pendingServerIds]);
 
+  const purgeAllOwnerWrittenData = useCallback(async (): Promise<{ deletedCount: number }> => {
+    if (!user || (user.email || '').toLowerCase() !== OWNER_EMAIL) {
+      throw new Error('Action strictement réservée au propriétaire principal.');
+    }
+    if (!deviceId) {
+      throw new Error('Appareil courant non identifié.');
+    }
+    if (!isOnline) {
+      throw new Error('Connexion Internet requise pour nettoyer la base Firestore.');
+    }
+
+    await ensureDeviceRegisteredForWrite();
+
+    const collectionsToPurge = [
+      'attendances',
+      'attendanceCorrections',
+      'sessions',
+      'paymentAllocations',
+      'refunds',
+      'payments',
+      'invoices',
+      'studentCredits',
+      'expenses',
+      'otherRevenues',
+      'financialAdjustments',
+      'cashClosings',
+      'prospectFollowUps',
+      'prospects',
+      'groupAssignments',
+      'groupScheduleHistory',
+      'groups',
+      'students',
+      'rateHistory',
+      'tuitionRates',
+      'auditLogs',
+      'backupRecords',
+      'operations',
+    ] as const;
+
+    const refsToDelete: Array<ReturnType<typeof doc>> = [];
+
+    for (const colName of collectionsToPurge) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+        );
+        snap.forEach((d) => {
+          refsToDelete.push(d.ref);
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, colName);
+      }
+    }
+
+    try {
+      const authUsersSnap = await getDocs(
+        query(collection(db, 'authorizedUsers'), where('tenantId', '==', TENANT_ID))
+      );
+      authUsersSnap.forEach((d) => {
+        if (d.id !== OWNER_EMAIL) {
+          refsToDelete.push(d.ref);
+        }
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'authorizedUsers');
+    }
+
+    try {
+      const devicesSnap = await getDocs(
+        query(collection(db, 'devices'), where('tenantId', '==', TENANT_ID))
+      );
+      devicesSnap.forEach((d) => {
+        if (d.id !== deviceId) {
+          refsToDelete.push(d.ref);
+        }
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'devices');
+    }
+
+    try {
+      const centerSnap = await getDoc(doc(db, 'settings', 'center'));
+      if (centerSnap.exists()) {
+        refsToDelete.push(centerSnap.ref);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, 'settings/center');
+    }
+
+    // Commit deletes in safe chunks of 400 operations
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const chunk = refsToDelete.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, 'purgeAllOwnerWrittenData');
+      }
+    }
+
+    await clearLocalQueueAndPin();
+    clearCachedDriveToken();
+    setDriveTokenActive(false);
+    setDriveBackups([]);
+    setPinConfig(null);
+    setIsPinLocked(false);
+    setPinCryptoKey(null);
+    setOfflineQueue([]);
+
+    lastBillingRunDateRef.current = null;
+    initialBootstrapDoneRef.current = false;
+    await ensureInitialBootstrap();
+
+    return { deletedCount: refsToDelete.length };
+  }, [user, deviceId, isOnline, ensureDeviceRegisteredForWrite, ensureInitialBootstrap]);
+
+  const deleteTestStudentCascade = useCallback(
+    async (studentId: string): Promise<{ deletedCount: number }> => {
+      if (!user || (user.email || '').toLowerCase() !== OWNER_EMAIL) {
+        throw new Error('Action réservée au propriétaire principal.');
+      }
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour supprimer cet élève.');
+      }
+      await ensureDeviceRegisteredForWrite();
+
+      const studentCols = [
+        'attendances',
+        'attendanceCorrections',
+        'paymentAllocations',
+        'refunds',
+        'payments',
+        'invoices',
+        'studentCredits',
+        'groupAssignments',
+      ] as const;
+
+      const refsToDelete: Array<ReturnType<typeof doc>> = [];
+      for (const colName of studentCols) {
+        try {
+          const snap = await getDocs(
+            query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+          );
+          snap.forEach((d) => {
+            if ((d.data() as { studentId?: string }).studentId === studentId) {
+              refsToDelete.push(d.ref);
+            }
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, colName);
+        }
+      }
+
+      const stuRef = doc(db, 'students', studentId);
+      try {
+        const stuSnap = await getDoc(stuRef);
+        if (stuSnap.exists()) {
+          refsToDelete.push(stuRef);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `students/${studentId}`);
+      }
+
+      for (let i = 0; i < refsToDelete.length; i += 400) {
+        const chunk = refsToDelete.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const ref of chunk) {
+          batch.delete(ref);
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `students/${studentId}`);
+        }
+      }
+
+      return { deletedCount: refsToDelete.length };
+    },
+    [user, isOnline, ensureDeviceRegisteredForWrite]
+  );
+
   const value: CapSavoirContextValue = {
     user,
     userRole,
@@ -4195,6 +4476,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     previewRestoreFromJson,
     previewRestoreFromDriveFile,
     executeVerifiedRestore,
+    purgeAllOwnerWrittenData,
+    deleteTestStudentCascade,
   };
 
   return <CapSavoirContext.Provider value={value}>{children}</CapSavoirContext.Provider>;

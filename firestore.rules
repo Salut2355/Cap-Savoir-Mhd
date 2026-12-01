@@ -120,6 +120,12 @@ service cloud.firestore {
         && isActiveDevice(data.deviceId);
     }
 
+    function canOwnerDeleteTenantDoc() {
+      return isOwnerEmail()
+        && meetsMinAuthTime()
+        && existing().tenantId == 'cap_savoir';
+    }
+
     // --- Test de connexion SDK ---
     match /test/connection {
       allow get: if isSignedIn() && request.auth.token.email_verified == true;
@@ -166,7 +172,7 @@ service cloud.firestore {
       allow update: if isOwnerRole() && meetsMinAuthTime() && isValidCenterSettings(incoming())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && isActiveDevice(incoming().deviceId);
-      allow delete: if false;
+      allow delete: if canOwnerDeleteTenantDoc();
     }
 
     match /settings/security {
@@ -205,7 +211,7 @@ service cloud.firestore {
         && isValidAuthorizedUser(incoming()) && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && !(userEmail == 'mb853724@gmail.com' && incoming().status == 'revoked');
-      allow delete: if false;
+      allow delete: if isValidEmailDocId(userEmail) && userEmail != 'mb853724@gmail.com' && canOwnerDeleteTenantDoc();
     }
 
     // --- Appareils enregistrés et révocables ---
@@ -245,7 +251,7 @@ service cloud.firestore {
               && existing().ownerUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'label', 'updatedAt']))
         );
-      allow delete: if false;
+      allow delete: if isValidId(deviceId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Registre d'idempotence des opérations ---
@@ -270,7 +276,8 @@ service cloud.firestore {
         && incoming().operationId == operationId
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(operationId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Tarifs & Historique tarifaire ---
@@ -295,7 +302,7 @@ service cloud.firestore {
         && incoming().level == existing().level
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(rateId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidRateHistory(d) {
@@ -316,7 +323,8 @@ service cloud.firestore {
       allow list: if canListTenantDoc();
       allow create: if isValidId(historyId) && isOwnerRole() && isValidRateHistory(incoming())
         && incoming().createdAt == request.time && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Élèves ---
@@ -357,7 +365,7 @@ service cloud.firestore {
         && incoming().matricule == existing().matricule
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(studentId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Groupes & Historique des horaires & Affectations ---
@@ -388,7 +396,7 @@ service cloud.firestore {
       allow update: if isValidId(groupId) && isValidGroup(incoming())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(groupId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidGroupScheduleHistory(d) {
@@ -414,7 +422,8 @@ service cloud.firestore {
       allow create: if isValidId(historyId) && isValidGroupScheduleHistory(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidGroupAssignment(d) {
@@ -443,7 +452,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['endDate', 'reason', 'changedBy', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(assignmentId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Séances & Présences ---
@@ -476,7 +485,7 @@ service cloud.firestore {
         && incoming().groupId == existing().groupId
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(sessionId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidAttendance(d) {
@@ -506,7 +515,7 @@ service cloud.firestore {
         && incoming().version == existing().version + 1
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(attendanceId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidAttendanceCorrection(d) {
@@ -529,7 +538,8 @@ service cloud.firestore {
       allow create: if isValidId(correctionId) && isValidAttendanceCorrection(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(correctionId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Échéances, Paiements, Affectations, Crédits, Remboursements ---
@@ -565,7 +575,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'remainingAmount', 'status', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(invoiceId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidPayment(d) {
@@ -620,7 +630,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt']))
         )
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(paymentId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidPaymentAllocation(d) {
@@ -641,7 +651,8 @@ service cloud.firestore {
       allow create: if isValidId(allocationId) && isValidPaymentAllocation(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(allocationId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidStudentCredit(d) {
@@ -670,7 +681,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['remainingAmount', 'status', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(creditId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidRefund(d) {
@@ -696,7 +707,8 @@ service cloud.firestore {
       allow create: if isValidId(refundId) && isValidRefund(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(refundId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Dépenses, Autres recettes, Corrections financières, Clôtures de caisse ---
@@ -730,7 +742,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(expenseId) && canOwnerDeleteTenantDoc();
     }
 
     match /otherRevenues/{revenueId} {
@@ -746,7 +758,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(revenueId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidFinancialAdjustment(d) {
@@ -769,7 +781,8 @@ service cloud.firestore {
       allow create: if isValidId(adjustmentId) && isValidFinancialAdjustment(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(adjustmentId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidCashClosing(d) {
@@ -801,7 +814,8 @@ service cloud.firestore {
       allow create: if isValidId(closingId) && isValidCashClosing(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(closingId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Prospects & Relances ---
@@ -832,7 +846,7 @@ service cloud.firestore {
       allow update: if isValidId(prospectId) && isValidProspect(incoming())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      allow delete: if false;
+      allow delete: if isValidId(prospectId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidProspectFollowUp(d) {
@@ -854,7 +868,8 @@ service cloud.firestore {
       allow create: if isValidId(followUpId) && isValidProspectFollowUp(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(followUpId) && canOwnerDeleteTenantDoc();
     }
 
     // --- Journal d'audit & Journal des sauvegardes ---
@@ -877,7 +892,8 @@ service cloud.firestore {
       allow create: if isValidId(logId) && isValidAuditLog(incoming())
         && incoming().createdAt == request.time
         && isAuthorizedAccount() && meetsMinAuthTime();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(logId) && canOwnerDeleteTenantDoc();
     }
 
     function isValidBackupRecord(d) {
@@ -904,7 +920,8 @@ service cloud.firestore {
       allow create: if isValidId(backupId) && isValidBackupRecord(incoming())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(backupId) && canOwnerDeleteTenantDoc();
     }
   }
 }

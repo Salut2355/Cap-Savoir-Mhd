@@ -526,10 +526,9 @@ async function startServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
+        forwardConsole: false,
         allowedHosts: true,
-        ws: {
-          server: httpServer,
-        },
       },
       appType: 'spa',
     });

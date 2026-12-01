@@ -11,6 +11,7 @@ import {
   Calendar,
   Wallet,
   Edit3,
+  Trash2,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -39,6 +40,7 @@ const STATUS_STYLE: Record<StudentStatus, string> = {
 
 export const StudentsView: React.FC = () => {
   const {
+    user,
     students,
     groups,
     invoices,
@@ -50,7 +52,10 @@ export const StudentsView: React.FC = () => {
     updateStudent,
     recordStudentDeparture,
     toggleStudentArchive,
+    deleteTestStudentCascade,
   } = useCapSavoir();
+
+  const isPrimaryOwner = user?.email?.toLowerCase() === 'mb853724@gmail.com';
 
   const today = getCurrentAbidjanDate();
   const lateDays = centerSettings?.lateDays || 5;
@@ -90,6 +95,8 @@ export const StudentsView: React.FC = () => {
   const [departureError, setDepartureError] = useState<string | null>(null);
   const [departureSaving, setDepartureSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
+  const [deletingStudent, setDeletingStudent] = useState(false);
 
   const standingByStudentId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof evaluateStudentDebtStanding>>();
@@ -543,6 +550,58 @@ export const StudentsView: React.FC = () => {
                         </>
                       )}
                     </button>
+
+                    {isPrimaryOwner && (
+                      confirmDeleteStudentId === selectedStudent.id ? (
+                        <div className="w-full rounded-xl border border-red-200 bg-red-50 p-3 space-y-2">
+                          <p className="text-xs font-semibold text-red-900">
+                            Supprimer définitivement {selectedStudent.firstName} {selectedStudent.lastName} ainsi que ses échéances, paiements et présences ?
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={deletingStudent}
+                              onClick={async () => {
+                                setDeletingStudent(true);
+                                setActionError(null);
+                                try {
+                                  await deleteTestStudentCascade(selectedStudent.id);
+                                  setConfirmDeleteStudentId(null);
+                                  setSelectedStudentId(null);
+                                } catch (err) {
+                                  setActionError(err instanceof Error ? err.message : 'Erreur lors de la suppression.');
+                                } finally {
+                                  setDeletingStudent(false);
+                                }
+                              }}
+                              className="min-h-[36px] rounded-xl bg-red-700 px-3 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                            >
+                              {deletingStudent ? 'Suppression...' : 'Confirmer la suppression'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingStudent}
+                              onClick={() => setConfirmDeleteStudentId(null)}
+                              className="min-h-[36px] rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionError(null);
+                            setConfirmDeleteStudentId(selectedStudent.id);
+                          }}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Supprimer (test)
+                        </button>
+                      )
+                    )}
                   </div>
                   {actionError && (
                     <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
