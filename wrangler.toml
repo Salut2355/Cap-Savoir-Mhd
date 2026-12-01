@@ -2,8 +2,7 @@ name = "cap-savoir-manager"
 compatibility_date = "2025-11-01"
 pages_build_output_dir = "dist"
 
-# Optionnel mais recommandé pour persister les révocations d'appareils entre tous les serveurs Edge Cloudflare :
-# Créez un KV namespace (`npx wrangler kv namespace create CAP_SAVOIR_KV`) puis décommentez :
-# [[kv_namespaces]]
-# binding = "CAP_SAVOIR_KV"
-# id = "REMPLACER_PAR_ID_KV"
+# Stockage KV gratuit pour persister les révocations d'appareils entre tous les serveurs Edge Cloudflare :
+[[kv_namespaces]]
+binding = "CAP_SAVOIR_KV"
+id = "72a2f7d84e014cc0b06dc51d6ed4"
