@@ -1,0 +1,477 @@
+export type AcademicLevel =
+  | 'CP1'
+  | 'CP2'
+  | 'CE1'
+  | 'CE2'
+  | 'CM1'
+  | 'CM2'
+  | '6e'
+  | '5e'
+  | '4e';
+
+export const ACADEMIC_LEVELS: AcademicLevel[] = [
+  'CP1',
+  'CP2',
+  'CE1',
+  'CE2',
+  'CM1',
+  'CM2',
+  '6e',
+  '5e',
+  '4e',
+];
+
+export type StudentStatus =
+  | 'preinscrit'
+  | 'inscrit'
+  | 'actif'
+  | 'suspendu'
+  | 'en_pause'
+  | 'parti'
+  | 'archive';
+
+export type AttendanceStatus =
+  | 'present'
+  | 'en_retard'
+  | 'absent_justifie'
+  | 'absent_non_justifie'
+  | 'non_pointe';
+
+export type SessionStatus = 'prevue' | 'realisee' | 'annulee' | 'reportee' | 'deplacee';
+
+export type PaymentMethod =
+  | 'especes'
+  | 'wave'
+  | 'orange_money'
+  | 'mtn_momo'
+  | 'virement'
+  | 'cheque';
+
+export type InvoiceStatus = 'non_payee' | 'partielle' | 'payee' | 'annulee';
+
+export type ProspectStage = 'nouveau' | 'contacte' | 'essai' | 'converti' | 'sans_suite';
+
+export interface CenterSettings {
+  id: string;
+  tenantId: string;
+  centerName: string;
+  tagline?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  timezone: 'Africa/Abidjan';
+  currency: 'XOF';
+  lateDays: number;
+  suspensionDays: number;
+  schemaVersion: number;
+  initialSetupDone: boolean;
+  lastSuccessfulBackupAt?: string;
+  lastSuccessfulBackupDate?: string;
+  deviceId: string;
+}
+
+export interface SecurityPolicy {
+  id: string;
+  tenantId: string;
+  ownerEmail: string;
+  minAuthTimeSeconds: number;
+  updatedBy: string;
+  deviceId: string;
+}
+
+export interface AuthorizedUser {
+  id: string;
+  tenantId: string;
+  email: string;
+  displayName: string;
+  role: 'owner' | 'staff';
+  status: 'active' | 'revoked';
+  addedBy: string;
+}
+
+export interface DeviceRecord {
+  id: string;
+  tenantId: string;
+  deviceId: string;
+  label: string;
+  userAgent?: string;
+  ownerUid: string;
+  ownerEmail: string;
+  status: 'active' | 'revoked';
+  sessionEpoch: number;
+  lastSeenAt: string;
+  revokedAt?: string;
+}
+
+export interface TuitionRate {
+  id: string;
+  tenantId: string;
+  level: AcademicLevel;
+  monthlyAmount: number;
+  effectiveFromDate: string;
+  updatedBy: string;
+  deviceId: string;
+}
+
+export interface RateHistory {
+  id: string;
+  tenantId: string;
+  level: AcademicLevel;
+  previousAmount: number;
+  newAmount: number;
+  effectiveFromDate: string;
+  reason?: string;
+  changedBy: string;
+  deviceId: string;
+}
+
+export interface Student {
+  id: string;
+  tenantId: string;
+  matricule: string;
+  firstName: string;
+  lastName: string;
+  fullNameNormalized: string;
+  neighborhood?: string;
+  phone?: string;
+  level: AcademicLevel;
+  status: StudentStatus;
+  preArchiveStatus?: StudentStatus;
+  groupId: string;
+  enrollmentDate: string;
+  courseStartDate: string;
+  effectiveDepartureDate?: string;
+  departureReason?: string;
+  guardianName: string;
+  guardianPhone: string;
+  guardianRelation?: string;
+  guardianEmail?: string;
+  sourceProspectId?: string;
+  notes?: string;
+  deviceId: string;
+}
+
+export interface Group {
+  id: string;
+  tenantId: string;
+  code: string;
+  name: string;
+  levels: AcademicLevel[];
+  capacity: number;
+  room?: string;
+  teacherName?: string;
+  activeDays: number[]; // 0 = Dimanche ... 6 = Samedi
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  effectiveFromDate: string;
+  isArchived: boolean;
+  deviceId: string;
+}
+
+export interface GroupScheduleHistory {
+  id: string;
+  tenantId: string;
+  groupId: string;
+  groupCode: string;
+  days: number[];
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  room?: string;
+  effectiveFromDate: string;
+  reason?: string;
+  changedBy: string;
+  deviceId: string;
+}
+
+export interface GroupAssignment {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  groupId: string;
+  groupCode: string;
+  startDate: string;
+  endDate?: string;
+  reason?: string;
+  changedBy: string;
+  deviceId: string;
+}
+
+export interface CourseSession {
+  id: string;
+  tenantId: string;
+  groupId: string;
+  groupCode: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  room?: string;
+  status: SessionStatus;
+  rescheduledToDate?: string;
+  rescheduledFromSessionId?: string;
+  isCenterClosure?: boolean;
+  reason?: string;
+  modifiedBy?: string;
+  deviceId: string;
+}
+
+export interface AttendanceRecord {
+  id: string;
+  tenantId: string;
+  sessionId: string;
+  groupId: string;
+  studentId: string;
+  date: string;
+  status: AttendanceStatus;
+  note?: string;
+  version: number;
+  operationId: string;
+  deviceId: string;
+  pendingServer?: boolean;
+}
+
+export interface AttendanceCorrection {
+  id: string;
+  tenantId: string;
+  attendanceId: string;
+  sessionId: string;
+  studentId: string;
+  previousStatus: AttendanceStatus;
+  newStatus: AttendanceStatus;
+  reason: string;
+  correctedBy: string;
+  deviceId: string;
+}
+
+export interface Invoice {
+  id: string;
+  tenantId: string;
+  invoiceNumber: string;
+  studentId: string;
+  levelAtGeneration: AcademicLevel;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  generatedDate: string;
+  anchorDay: number;
+  amountDue: number;
+  amountPaid: number;
+  remainingAmount: number;
+  status: InvoiceStatus;
+  deviceId: string;
+}
+
+export interface Payment {
+  id: string;
+  tenantId: string;
+  receiptNumber: string;
+  studentId: string;
+  paymentType: 'initial' | 'complementaire';
+  primaryInvoiceId: string;
+  amountCashReceived: number;
+  creditApplied: number;
+  totalSettled: number;
+  overpaymentCreditGenerated: number;
+  refundedAmount: number;
+  method: PaymentMethod;
+  externalRef?: string;
+  paymentDate: string;
+  paymentDateTimeAbidjan: string;
+  printCount: number;
+  status: 'valide' | 'annule';
+  correctionRefId?: string;
+  notes?: string;
+  operationId: string;
+  deviceId: string;
+  createdBy: string;
+  pendingServer?: boolean;
+}
+
+export interface PaymentAllocation {
+  id: string;
+  tenantId: string;
+  paymentId: string;
+  invoiceId: string;
+  studentId: string;
+  amountAllocated: number;
+  allocationSource: 'payment' | 'credit';
+  deviceId: string;
+}
+
+export interface StudentCredit {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  sourcePaymentId: string;
+  initialAmount: number;
+  remainingAmount: number;
+  status: 'disponible' | 'epuise' | 'rembourse';
+  deviceId: string;
+}
+
+export interface Refund {
+  id: string;
+  tenantId: string;
+  refundReceiptNumber: string;
+  studentId: string;
+  paymentId: string;
+  amount: number;
+  method: PaymentMethod;
+  externalRef?: string;
+  reason: string;
+  refundDate: string;
+  operationId: string;
+  deviceId: string;
+  createdBy: string;
+}
+
+export interface Expense {
+  id: string;
+  tenantId: string;
+  reference: string;
+  category: string;
+  description: string;
+  amount: number;
+  method: PaymentMethod;
+  expenseDate: string;
+  status: 'validee' | 'annulee';
+  correctionRefId?: string;
+  operationId: string;
+  deviceId: string;
+  createdBy: string;
+  pendingServer?: boolean;
+}
+
+export interface OtherRevenue {
+  id: string;
+  tenantId: string;
+  reference: string;
+  category: string;
+  description: string;
+  amount: number;
+  method: PaymentMethod;
+  revenueDate: string;
+  status: 'validee' | 'annulee';
+  correctionRefId?: string;
+  operationId: string;
+  deviceId: string;
+  createdBy: string;
+  pendingServer?: boolean;
+}
+
+export interface FinancialAdjustment {
+  id: string;
+  tenantId: string;
+  reference: string;
+  targetCollection: string;
+  targetId: string;
+  adjustmentType:
+    | 'annulation_paiement'
+    | 'annulation_depense'
+    | 'annulation_recette'
+    | 'rectification_cloture';
+  amountDelta: number;
+  reason: string;
+  authorEmail: string;
+  deviceId: string;
+}
+
+export interface CashClosing {
+  id: string;
+  tenantId: string;
+  reference: string;
+  closingDate: string;
+  openingCashBalance: number;
+  cashInflows: number;
+  cashOutflows: number;
+  theoreticalCashBalance: number;
+  countedCashBalance: number;
+  variance: number;
+  varianceJustification?: string;
+  waveTotal: number;
+  orangeTotal: number;
+  mtnTotal: number;
+  transferTotal: number;
+  checkTotal: number;
+  closedBy: string;
+  deviceId: string;
+}
+
+export interface Prospect {
+  id: string;
+  tenantId: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  neighborhood?: string;
+  targetLevel: AcademicLevel;
+  acquisitionChannel: string;
+  stage: ProspectStage;
+  nextFollowUpDate?: string;
+  lossReason?: string;
+  convertedStudentId?: string;
+  notes?: string;
+  deviceId: string;
+}
+
+export interface ProspectFollowUp {
+  id: string;
+  tenantId: string;
+  prospectId: string;
+  contactDate: string;
+  channel: string;
+  summary: string;
+  nextFollowUpDate?: string;
+  createdBy: string;
+  deviceId: string;
+}
+
+export interface AuditLog {
+  id: string;
+  tenantId: string;
+  actionType: string;
+  actorEmail: string;
+  deviceId: string;
+  targetCollection: string;
+  targetId: string;
+  summary: string;
+  details?: string;
+  createdAt?: unknown;
+}
+
+export interface BackupRecord {
+  id: string;
+  tenantId: string;
+  backupDate: string;
+  timestampAbidjan: string;
+  destination: 'google_drive' | 'local_download';
+  driveFileId?: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  recordCount: number;
+  status: 'success' | 'failed';
+  errorMessage?: string;
+  createdBy: string;
+  deviceId: string;
+}
+
+export type OfflineQueueStatus = 'pending_server' | 'syncing' | 'conflict' | 'failed';
+
+export interface OfflineOperation {
+  operationId: string;
+  kind:
+    | 'payment_create'
+    | 'attendance_mark'
+    | 'expense_create'
+    | 'revenue_create'
+    | 'refund_create'
+    | 'student_create'
+    | 'student_update'
+    | 'prospect_create';
+  payload: Record<string, unknown>;
+  createdAtAbidjan: string;
+  status: OfflineQueueStatus;
+  errorMessage?: string;
+  conflictDetails?: string;
+  attempts: number;
+}

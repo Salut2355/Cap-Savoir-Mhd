@@ -1,0 +1,629 @@
+CAHIER DES CHARGES
+CAP SAVOIR MANAGER
+Version autonome, rationalisée et prête à être transmise à Google AI Studio
+Révision du 30 novembre 2026
+
+OBJECTIF PRIORITAIRE
+Construire une application web réellement opérationnelle, protéger les données et les opérations financières, préserver les fonctions utiles de l'application existante et rendre chaque fonctionnalité prévue accessible et vérifiable.
+ 
+INSTRUCTIONS À GOOGLE AI STUDIO
+Tu interviens comme une équipe senior réunissant architecture logicielle, développement full-stack, UX/UI mobile, sécurité, gestion financière et assurance qualité.
+Ta mission est de concevoir, développer, tester et livrer CAP SAVOIR MANAGER à partir du présent cahier des charges. Ce document constitue la spécification fonctionnelle et métier de référence. Le projet doit pouvoir être réalisé intégralement à partir de zéro, sans dépendre d'une application antérieure.
+Règles impératives d'exécution
+•	Commencer par analyser intégralement le présent cahier des charges, en extraire les exigences, les règles métier, les contraintes techniques et les critères d'acceptation. Concevoir ensuite l'architecture, le modèle de données et le plan de réalisation adaptés.
+•	La première phase est strictement en lecture seule : ne modifier aucun fichier, aucune donnée, aucune configuration et aucune migration.
+•	Remettre un rapport d'audit, un inventaire fonctionnel, une analyse des risques, les écarts avec ce cahier et un plan de réalisation priorisé.
+•	Attendre l'accord explicite du propriétaire avant toute modification, suppression, migration, refonte importante ou opération susceptible d'affecter les données.
+•	Après validation du plan, construire l'application par étapes limitées, documentées, testées et vérifiables. Créer une base de code et une structure de données cohérentes avec ce cahier, sans supposer l'existence de composants antérieurs.
+•	Ne jamais déclarer une fonctionnalité terminée sur la seule base de son apparence ou de la présence de son code : elle doit être accessible, reliée aux données et testée.
+•	Ne pas inventer de tarifs, de règles métier, de données réelles, d'identifiants ou de coordonnées. Signaler toute information manquante.
+•	Ne pas introduire de complexité, de dépendances ou de fonctionnalités hors périmètre sans justification et accord.
+1. CONTEXTE ET OBJECTIF
+CAP SAVOIR MANAGER est l'application de gestion d'un centre éducatif situé à Abidjan, en Côte d'Ivoire. Elle doit centraliser les activités administratives, pédagogiques, commerciales et financières du centre.
+•	Application Web progressive (PWA), mobile-first et responsive.
+•	Utilisable sur smartphone, tablette et ordinateur, sans réserver les fonctions essentielles à un écran particulier.
+•	Interface entièrement en français ; devise FCFA/XOF ; fuseau horaire Africa/Abidjan.
+•	Fonctionnement connecté et hors ligne, avec synchronisation fiable au retour du réseau.
+•	Application simple à utiliser au quotidien, rapide, cohérente et maintenable.
+Situation actuelle : le centre est géré par un seul propriétaire/utilisateur. Ne pas construire maintenant une gestion avancée du personnel, des rémunérations ou des tâches d'équipe. Prévoir seulement une architecture qui pourra évoluer plus tard.
+2. PÉRIMÈTRE FONCTIONNEL
+L'application comporte huit espaces principaux. Ils doivent tous être présents, identifiables et utilisables. Les fonctions secondaires peuvent être organisées dans des sous-menus.
+2.1 Accueil / Tableau de bord
+•	Afficher les élèves actifs, leur répartition par niveau et groupe, ainsi que l'occupation des groupes.
+•	Afficher les encaissements réels, impayés, retards, échéances à venir et alertes.
+•	Afficher les indicateurs d'assiduité et les actions rapides utiles.
+•	Calculer les indicateurs exclusivement à partir des données réellement enregistrées ; préciser les périodes utilisées et éviter les confusions entre facturé et encaissé.
+2.2 Élèves
+•	Créer, consulter et modifier une fiche élève ; générer un matricule unique et prévenir les doublons.
+•	Rechercher par nom, matricule, téléphone ou quartier ; filtrer les élèves actifs, archivés et ayant un solde dû.
+•	Archiver et réactiver un élève sans effacer son historique.
+•	Afficher les informations de l'élève et du parent/tuteur, le niveau, le groupe, la date réelle de début des cours, l'historique des groupes, les présences, les échéances, les paiements, les soldes et les justificatifs.
+•	Conserver les anciennes affectations et informations financières même après un changement de groupe ou un archivage.
+2.3 Groupes
+•	Gérer le nom, le niveau, la capacité, la salle, les jours, horaires et élèves affectés.
+•	Permettre d'indiquer un enseignant si cette information est utile, sans développer de gestion du personnel.
+•	Afficher l'effectif et le taux d'occupation.
+•	Conserver l'historique des affectations. Une modification d'horaire ne doit pas réécrire les séances passées.
+•	Groupes initiaux et horaires de référence
+•	L'application doit être initialisée avec les trois groupes suivants et leurs horaires de référence :
+•	G1 : mercredi, samedi et dimanche, de 16 h à 18 h.
+•	G2 : lundi, mercredi et vendredi, de 19 h à 21 h.
+•	G3 : samedi, de 19 h à 21 h.
+•	Ces trois groupes constituent la configuration initiale du centre. Ils doivent être créés automatiquement lors de la première mise en service.
+•	Modification des horaires et conservation de l'historique
+•	Le propriétaire doit pouvoir modifier les jours, les heures, les capacités et les autres paramètres d'un groupe depuis l'espace de gestion des groupes ou les paramètres correspondants, sans intervention sur le code.
+•	Toute modification d'horaire doit :
+•	Être enregistrée avec sa date de prise d'effet ;
+•	Conserver les anciens horaires dans l'historique ;
+•	Ne pas modifier rétroactivement les séances déjà créées ;
+•	Préserver les présences et les informations associées aux anciennes séances ;
+•	Permettre de consulter les horaires applicables à une période passée.
+•	La modification d'un horaire doit donc affecter les séances futures à partir de la date définie, sans altérer les données historiques.
+2.4 Présences
+•	Sélectionner une date et un groupe, afficher les élèves concernés et permettre le pointage individuel ou « tous présents ».
+•	Statuts : Présent, En retard, Absent justifié, Absent non justifié, Non pointé.
+•	Permettre la correction d'un pointage avec conservation de l'historique de la correction.
+•	Permettre le pointage hors ligne et synchroniser les changements sans créer de doublons.
+•	Une absence ne modifie jamais automatiquement les frais de scolarité.
+2.5 Finances
+Séparer clairement les notions et leurs enregistrements :
+•	Tarifs et cycles de facturation
+•	Échéances/factures
+•	Paiements encaissés
+•	Affectations des paiements aux échéances
+•	Crédits élèves et trop-perçus
+•	Remboursements
+•	Dépenses
+•	Autres recettes
+•	Trésorerie et journal des opérations
+Moyens de paiement à proposer : espèces, Wave, Orange Money, MTN Mobile Money, virement et chèque.
+•	Le journal de trésorerie doit distinguer les encaissements initiaux des encaissements complémentaires. Les deux catégories sont intégrées aux encaissements réels et à la trésorerie.
+•	Un paiement complémentaire doit être rattaché à son échéance d'origine et identifié comme tel dans les opérations. Il ne doit pas générer une nouvelle facturation ni être comptabilisé deux fois dans les indicateurs financiers.
+•	Les rapports doivent permettre de retrouver séparément le montant facturé, les encaissements initiaux, les encaissements complémentaires, les remboursements et le montant net réellement encaissé.
+•	Gérer les paiements complets et partiels, l'affectation à une ou plusieurs échéances du même élève, les soldes et les crédits.
+•	Un trop-perçu devient un crédit disponible ; il ne constitue pas un nouvel encaissement au moment de son utilisation.
+•	Un remboursement ne peut pas dépasser les montants réellement encaissés et encore disponibles pour remboursement.
+•	Chaque opération financière doit avoir une référence unique et un historique vérifiable.
+•	Une opération validée ne doit pas être effacée ou modifiée directement : toute correction doit passer par une opération corrective traçable.
+•	Générer des justificatifs imprimables et partageables. Afficher clairement le montant encaissé, l'échéance concernée, le solde restant et la référence.
+2.6 Prospects
+•	Gérer les étapes : Nouveau, Contacté, Séance d'essai, Converti, Sans suite.
+•	Enregistrer les coordonnées, le niveau recherché, le canal d'acquisition, l'historique des contacts, la prochaine relance et le motif de perte.
+•	Prévenir les doublons. Lors de la conversion en élève, conserver le dossier et l'historique du prospect.
+2.7 Rapports
+•	Présenter effectifs, assiduité, occupation des groupes, conversion des prospects, échéances, impayés, encaissements par période et par canal, dépenses, autres recettes et résultat d'exploitation.
+•	Distinguer explicitement montants facturés, chiffre d'affaires, encaissements réels, remboursements, dépenses et trésorerie. Ne pas les additionner ou les nommer comme s'il s'agissait de la même notion.
+•	Permettre les exports élèves, paiements, dépenses, présences et prospects, ainsi qu'une sauvegarde complète distincte.
+2.8 Paramètres
+•	Gérer l'identité du centre, le logo, les coordonnées et les préférences générales.
+•	Gérer les tarifs par niveau, les paramètres de facturation, les délais de retard et de suspension.
+•	Donner accès aux fonctions de sauvegarde, restauration, export et paramètres PWA.
+•	Rendre les tarifs et délais configurables dans l'interface, sans modification du code.
+3. RÈGLES DE FACTURATION ET TARIFS
+3.1 Tarifs initiaux
+Niveau	Tarif mensuel initial
+CP1	5 000 FCFA
+CP2	5 000 FCFA
+CE1	5 000 FCFA
+CE2	5 000 FCFA
+CM1	5 000 FCFA
+CM2	5 000 FCFA
+6e	10 000 FCFA
+5e	10 000 FCFA
+4e	10 000 FCFA
+Ces montants sont les valeurs initiales communiquées, pas des constantes dans le code. Le propriétaire doit pouvoir modifier le tarif de chaque niveau depuis les paramètres. Une modification ne change jamais les échéances déjà générées ; elle s'applique aux prochains cycles concernés.
+3.2 Cycle individuel
+•	Chaque élève dispose de son propre cycle mensuel.
+•	La date de référence est la date réelle de début des cours, distincte de la date d'inscription administrative.
+•	Exemple : début des cours le 15 décembre ; échéance suivante le 15 janvier ; cycle suivant du 15 janvier au 15 février.
+•	La génération des échéances est individuelle, automatique et fondée sur le cycle de chaque élève, jamais sur une date commune arbitraire.
+3.3 Fin de mois
+Conserver l'ancrage du jour initial. Si ce jour n'existe pas dans un mois, utiliser le dernier jour de ce mois, puis retrouver le jour d'ancrage initial dès qu'il existe de nouveau. Exemple : 31 janvier → 28/29 février → 31 mars → 30 avril → 31 mai. Le calcul doit être testé pour les jours 29, 30 et 31 ainsi que les années bissextiles.
+3.4 Création et état des échéances
+•	À la fin de chaque cycle, générer l'échéance suivante, avec le tarif applicable, la période couverte et la date de génération.
+•	Toute échéance nouvellement créée commence au statut « Non payée ».
+•	Une échéance ne devient « Payée » que lorsque son solde restant atteint zéro à la suite de paiements réellement enregistrés et affectés.
+3.5 Retard et suspension
+•	Le point de départ des délais est la date de génération de l'échéance.
+•	Après 5 jours sans règlement intégral : statut « En retard ».
+•	Après 15 jours sans règlement intégral à 00h00 : suspension des cours.
+•	Les seuils de 5 et 15 jours sont tous deux calculés depuis la date de génération, et non en ajoutant 15 jours après le seuil de retard.
+•	La suspension est visible sur la fiche de l'élève et dans les alertes.
+•	Aucune pénalité financière supplémentaire n'est prévue.
+•	Lorsque la dette qui a déclenché la suspension est intégralement réglée, la suspension correspondante est automatiquement levée.
+3.6 Paiements partiels et compléments
+•	Exemple : échéance de 5 000 FCFA, paiement de 3 000 FCFA ; le solde de 2 000 FCFA reste dû sur la même échéance.
+•	Le paiement partiel ne crée pas une nouvelle échéance et ne remet pas les délais à zéro. Les règles de retard et de suspension restent attachées à l'échéance d'origine.
+•	Tout versement ultérieur destiné à solder cette dette est affecté à l'échéance d'origine.
+•	Reçus et comptabilisation des paiements complémentaires
+•	Chaque versement réellement encaissé, qu'il s'agisse d'un paiement initial ou d'un complément, doit générer son propre reçu de paiement.
+•	Chaque reçu doit comporter au minimum une référence unique, la date du versement, le montant reçu, le moyen de paiement, l'identité de l'élève et l'échéance concernée.
+•	Un paiement complémentaire reste rattaché à l'échéance initiale. Il ne crée ni nouvelle échéance ni nouvelle facture. Son reçu justifie uniquement le montant supplémentaire effectivement versé.
+•	Dans la trésorerie, chaque complément doit apparaître comme un encaissement complémentaire, lié à l'échéance d'origine, et non comme une nouvelle facturation.
+•	Le montant réellement reçu doit augmenter les encaissements et la trésorerie à la date effective de réception. Il ne doit cependant pas être comptabilisé une seconde fois comme une nouvelle facturation ou un nouveau chiffre d'affaires facturé.
+•	Le statut de l'échéance passe à « Payée » uniquement lorsque la totalité du montant dû est réglée.
+4. AUTHENTIFICATION ET AUTORISATIONS
+•	Utiliser l'authentification par compte Google. Chaque personne utilise son propre compte ; aucun partage du mot de passe du propriétaire.
+•	La connexion Google vérifie l'identité, mais ne donne pas automatiquement accès à l'application.
+•	Le propriétaire est le seul à pouvoir autoriser un nouvel utilisateur. Aucun compte non autorisé ne doit accéder aux données, même si l'authentification Google est valide.
+•	Le propriétaire doit pouvoir consulter la liste des comptes autorisés et révoquer un accès.
+•	L'autorisation doit être vérifiée côté serveur et dans les règles d'accès aux données, pas uniquement en masquant des écrans dans l'interface.
+•	Pour la version initiale, un seul compte propriétaire est actif. L'architecture peut accueillir plusieurs comptes autorisés ultérieurement.
+•	Le propriétaire doit fournir ou confirmer l'adresse Google du compte principal lors de la configuration ; ne pas inventer cette adresse.
+•	Le verrouillage PIN local, s'il est conservé, n'est qu'un verrouillage de confort et ne remplace jamais l'authentification ni l'autorisation serveur.
+5. ARCHITECTURE, BASE DE DONNÉES ET SYNCHRONISATION
+5.1 Choix technique
+Définir l'architecture à partir des besoins de ce cahier des charges. Comparer les solutions adaptées en justifiant sécurité, coût, fiabilité, maintenance, fonctionnement hors ligne, évolutivité et récupération des données. Firebase/Firestore peut être évalué, mais n'est pas imposé. Ne pas choisir un fournisseur sans présenter ses avantages, limites, coûts récurrents et conséquences sur les données, puis obtenir l'accord du propriétaire.
+5.2 Modèle de données
+Prévoir des entités distinctes et des relations cohérentes pour : centre/paramètres, utilisateurs autorisés, tarifs et historique tarifaire, élèves, parents/tuteurs, groupes, affectations et historique, séances, présences, cycles, échéances, paiements, affectations de paiements, crédits, remboursements, dépenses, autres recettes, prospects, journal des opérations et journal d'audit.
+•	Garantir des identifiants uniques, des validations de montants et dates, des relations référentielles cohérentes et la prévention des doublons.
+•	Utiliser des opérations atomiques pour les transactions financières : une opération ne doit pas être enregistrée partiellement.
+•	Versionner et documenter les migrations de schéma. Prévoir une stratégie de retour arrière lorsque cela est techniquement possible.
+•	Conserver les dates, horodatages et périodes de manière cohérente avec Africa/Abidjan.
+5.3 Synchronisation et hors ligne
+•	Maintenir une base locale permettant de consulter et d'utiliser les fonctions compatibles hors ligne.
+•	Conserver durablement une file d'attente des opérations locales non encore synchronisées.
+•	Synchroniser automatiquement dès que le réseau est disponible, sans action manuelle obligatoire.
+•	Propager les modifications validées aux autres appareils autorisés dans les meilleurs délais ; afficher un état clair : local/en attente, synchronisation en cours, synchronisé ou échec.
+•	Utiliser des identifiants d'opération uniques et un mécanisme d'idempotence afin qu'une même opération rejouée ne crée pas de doublon ni de double paiement.
+•	Détecter les conflits et ne jamais écraser silencieusement une donnée. Prévoir une résolution explicite pour les conflits sensibles.
+•	Une opération financière créée hors ligne doit être clairement indiquée comme en attente de confirmation serveur ; ne pas la présenter comme définitivement synchronisée ou confirmée avant l'accusé de réception du serveur.
+•	En cas d'échec, conserver l'opération et expliquer à l'utilisateur comment son état sera rétabli ; ne pas la supprimer de la file d'attente.
+6. SAUVEGARDES, RESTAURATION ET PORTABILITÉ
+La synchronisation n'est pas une sauvegarde. Une suppression ou une corruption peut être propagée à tous les appareils ; les sauvegardes doivent donc être indépendantes de la base de production.
+6.1 Sauvegardes
+•	Prévoir des sauvegardes automatiques régulières et une sauvegarde manuelle déclenchable par le propriétaire.
+•	Créer une sauvegarde avant les migrations importantes, modifications risquées et restaurations.
+•	Conserver les sauvegardes dans un emplacement distinct de la base de production et récupérable même si l'application ou le fournisseur principal est indisponible.
+•	Définir une fréquence et une durée de conservation réalistes, configurables et documentées. Ne pas promettre une fréquence que le service choisi ne permet pas.
+•	Ne pas supprimer une sauvegarde récente sans vérifier qu'une autre sauvegarde exploitable existe.
+•	Chiffrer les sauvegardes sensibles, contrôler les accès et protéger les clés. Ne jamais inclure de mots de passe, jetons ou secrets d'authentification dans les exports.
+6.2 Contenu
+Une sauvegarde complète doit préserver toutes les données et relations nécessaires à la reconstruction : élèves, tuteurs, groupes, historiques d'affectation, séances, présences, dates de début des cours, cycles, échéances, paiements et affectations, crédits, remboursements, dépenses, autres recettes, prospects et relances, tarifs et historique, paramètres, références de reçus, journaux d'opérations/audit et pièces jointes éventuelles.
+6.3 Restauration
+•	Vérifier l'intégrité et la compatibilité de la sauvegarde avant restauration.
+•	Présenter la date, la version, le contenu et les conséquences de la restauration.
+•	Créer une sauvegarde de sécurité de l'état actuel, puis demander une confirmation explicite.
+•	Restaurer les données et leurs relations, vérifier les totaux et produire un rapport.
+•	Ne jamais annoncer une restauration réussie sans vérification effective. Prévoir si possible une restauration isolée ou une prévisualisation avant remplacement.
+6.4 Exports
+Distinguer les exports CSV (données tabulaires), JSON (données structurées) et la sauvegarde complète (restauration intégrale avec relations et historiques). Un export partiel ne doit jamais être présenté comme une sauvegarde complète. Le propriétaire doit pouvoir récupérer ses données dans un format exploitable et changer de fournisseur sans perdre la maîtrise de ses informations.
+7. SÉCURITÉ, TRAÇABILITÉ ET PROTECTION DES DONNÉES
+•	Appliquer le principe du moindre privilège et contrôler les accès aux données côté serveur.
+•	Protéger les données personnelles et financières en transit et au repos selon les capacités de la solution retenue.
+•	Journaliser les événements sensibles : autorisations/révocations, opérations financières, corrections, restaurations, migrations et actions administratives.
+•	Ne pas supprimer directement les données financières validées. Utiliser des opérations correctives traçables.
+•	Privilégier l'archivage pour les données qui doivent être conservées ; empêcher les suppressions qui briseraient des relations.
+•	Prévoir des contrôles d'intégrité, le suivi des échecs de synchronisation/sauvegarde et des alertes compréhensibles pour le propriétaire.
+8. IDENTITÉ VISUELLE ET EXPÉRIENCE UTILISATEUR
+8. IDENTITÉ VISUELLE ET EXPÉRIENCE UTILISATEUR (UI/UX)
+8.1 Liberté de conception et identité visuelle
+Le logo officiel de CAP SAVOIR sera fourni à Google AI Studio comme référence principale de l'identité du centre.
+À partir de ce logo, Google AI Studio dispose d'une liberté de conception pour proposer et réaliser une identité visuelle professionnelle, moderne, cohérente et adaptée à une application de gestion éducative.
+Aucune palette de couleurs, typographie, disposition, forme de navigation ou direction artistique précise ne lui est imposée à l'avance.
+Voici le logo :  
+Il lui appartient notamment de :
+•	Analyser le logo et en comprendre l'identité visuelle ;
+•	Proposer une palette de couleurs harmonieuse à partir du logo ou compatible avec celui-ci ;
+•	Choisir les typographies, icônes, composants, formes, espacements et styles graphiques ;
+•	Définir une hiérarchie visuelle claire ;
+•	Concevoir une interface cohérente sur l'ensemble des espaces ;
+•	Choisir les effets visuels et animations utiles, sans nuire à la lisibilité ni aux performances.
+Le logo ne constitue pas une condition préalable au démarrage du projet. Son absence temporaire ne doit bloquer ni la conception, ni le développement, ni les tests. Une identité provisoire peut être utilisée et remplacée facilement lorsque le logo est disponible.
+La liberté artistique doit toutefois respecter les exigences fonctionnelles, la lisibilité, l'accessibilité, la simplicité d'utilisation, la protection des données et les performances de l'application.
+8.2 Principes généraux d'expérience utilisateur
+L'application doit offrir une expérience simple, fluide, intuitive et agréable, adaptée à une utilisation quotidienne dans un centre éducatif.
+L'objectif n'est pas seulement d'obtenir une interface esthétique, mais de permettre au propriétaire de réaliser rapidement ses opérations courantes avec un minimum de manipulations.
+L'interface doit notamment :
+•	Privilégier la clarté et la compréhension immédiate ;
+•	Présenter les informations selon leur importance ;
+•	Éviter la surcharge visuelle et les fonctionnalités inutilement compliquées ;
+•	Faciliter l'accès aux actions fréquentes ;
+•	Utiliser des intitulés simples et compréhensibles ;
+•	Conserver une logique de navigation cohérente dans toute l'application ;
+•	Éviter les répétitions inutiles et les écrans surchargés.
+Google AI Studio peut proposer librement l'organisation visuelle des écrans, à condition que toutes les fonctionnalités prévues dans le cahier des charges restent accessibles.
+8.3 Conception mobile-first et responsive
+L'application doit être conçue en priorité pour les smartphones, tout en offrant une expérience adaptée aux tablettes et aux ordinateurs.
+Sur smartphone :
+•	Adapter les écrans aux petites dimensions ;
+•	Privilégier une navigation simple et facilement accessible ;
+•	Prévoir des zones tactiles suffisamment grandes ;
+•	Limiter les formulaires trop longs ;
+•	Éviter les défilements horizontaux généraux ;
+•	Présenter les tableaux complexes sous une forme adaptée aux petits écrans ;
+•	Maintenir les principales actions facilement accessibles.
+Sur tablette et ordinateur, l'interface doit exploiter l'espace disponible sans simplement agrandir la version mobile.
+La navigation peut être organisée librement : barre inférieure, menu latéral ou autre solution pertinente, selon les choix de conception de Google AI Studio.
+8.4 Organisation et cohérence des huit espaces
+Les huit espaces de l'application doivent partager une identité graphique et une logique d'utilisation communes :
+1.	Accueil
+2.	Élèves
+3.	Groupes
+4.	Présences
+5.	Finances
+6.	Prospects
+7.	Rapports
+8.	Paramètres
+Chaque espace doit avoir une présentation adaptée à sa fonction.
+Accueil : présenter les indicateurs essentiels, les alertes prioritaires, les informations importantes et les actions rapides. Éviter les graphiques décoratifs qui n'apportent aucune information utile.
+Élèves : privilégier une liste lisible, une recherche rapide, des filtres simples et des fiches individuelles bien organisées. Les informations administratives, scolaires et financières doivent être faciles à retrouver.
+Groupes : présenter clairement les groupes, leurs horaires, leurs jours de cours, leurs capacités, leurs effectifs et leurs taux d'occupation. Faciliter la modification des paramètres et la consultation de l'historique.
+Présences : rendre le pointage rapide et pratique sur smartphone. Les différents statuts de présence doivent être immédiatement compréhensibles et les actions de correction accessibles aux utilisateurs autorisés.
+Finances : distinguer clairement les tarifs, échéances, paiements, paiements complémentaires, crédits, remboursements, dépenses, autres recettes et trésorerie. Les montants facturés ne doivent jamais être confondus avec les montants réellement encaissés.
+Prospects : faciliter l'enregistrement des contacts, le suivi de leur progression, les relances et leur conversion en élèves.
+Rapports : présenter les résultats sous forme de tableaux, indicateurs et graphiques utiles. Les périodes, filtres et possibilités d'exportation doivent être faciles à comprendre.
+Paramètres : organiser les réglages par catégories clairement identifiées. Les modifications sensibles doivent être expliquées et confirmées.
+8.5 Formulaires et saisie des données
+Les formulaires doivent être simples, structurés et adaptés à l'utilisation sur smartphone.
+Ils doivent notamment :
+•	Regrouper les champs par thème ;
+•	Afficher des libellés explicites ;
+•	Distinguer les champs obligatoires et facultatifs ;
+•	Proposer des valeurs par défaut pertinentes lorsque cela est possible ;
+•	Contrôler les formats et les données saisies ;
+•	Afficher clairement les erreurs et les corrections attendues ;
+•	Éviter les saisies répétitives lorsqu'une information existe déjà ;
+•	Demander confirmation avant les opérations sensibles.
+Les formulaires financiers doivent afficher clairement les montants, les échéances concernées, les soldes et les conséquences de chaque opération avant validation.
+8.6 Listes, tableaux et recherche
+Les listes et tableaux doivent faciliter la consultation et la gestion quotidienne des données.
+Prévoir selon les besoins :
+•	Une recherche accessible ;
+•	Des filtres pertinents ;
+•	Un tri des informations ;
+•	Une pagination ou un chargement progressif lorsque nécessaire ;
+•	Une distinction visuelle claire des statuts ;
+•	Des actions contextuelles adaptées à chaque élément.
+Sur smartphone, les tableaux larges doivent être adaptés sous forme de fiches, de lignes simplifiées ou d'une autre présentation mobile appropriée.
+8.7 États et retours d'information
+L'application doit informer clairement l'utilisateur de ce qui se passe après chaque action.
+Prévoir notamment des états explicites pour :
+•	Le chargement des données ;
+•	La réussite d'une opération ;
+•	Les erreurs et échecs ;
+•	Les champs invalides ;
+•	Les listes vides ;
+•	Les accès refusés ;
+•	Les opérations en attente ;
+•	La synchronisation en cours ;
+•	La synchronisation réussie ;
+•	Les opérations qui nécessitent une confirmation serveur.
+Les messages doivent être compréhensibles et indiquer, lorsque cela est possible, l'action à effectuer pour résoudre le problème.
+Une opération financière non confirmée par le serveur ne doit jamais être présentée comme définitivement validée.
+8.8 Cohérence, accessibilité et qualité visuelle
+Tous les espaces doivent utiliser des composants graphiques cohérents : boutons, formulaires, menus, tableaux, fenêtres de confirmation, messages, indicateurs et statuts.
+Les couleurs ne doivent pas être le seul moyen de distinguer les informations : associer les couleurs à des libellés ou des icônes compréhensibles.
+Prévoir :
+•	Des contrastes suffisants ;
+•	Des textes lisibles ;
+•	Des icônes compréhensibles ;
+•	Des interactions prévisibles ;
+•	Une navigation clavier adaptée sur ordinateur ;
+•	Des confirmations avant les opérations sensibles ;
+•	Une présentation cohérente sur les différents appareils.
+8.9 Liberté d'amélioration et validation de l'interface
+Google AI Studio est libre de proposer une meilleure organisation des écrans, une navigation différente, des composants plus adaptés et toute amélioration visuelle ou ergonomique pertinente.
+Il ne doit pas être obligé de reproduire une maquette ou un style prédéfini si une solution plus efficace permet de mieux répondre aux besoins du centre.
+Cette liberté ne l'autorise toutefois pas à supprimer, masquer ou simplifier au point de les rendre inutilisables les fonctionnalités métier prévues dans le cahier des charges.
+L'interface finale doit être évaluée sur trois critères essentiels :
+1.	La facilité d'utilisation au quotidien.
+2.	La clarté et la rapidité d'accès aux informations.
+3.	La cohérence visuelle et fonctionnelle de l'ensemble de l'application.
+Instruction particulière concernant la direction artistique :
+1.	Je fournis le logo officiel de CAP SAVOIR comme référence de marque. Tu disposes d'une carte blanche pour concevoir l'identité visuelle et l'expérience utilisateur de CAP SAVOIR MANAGER.
+2.	Je ne t'impose aucune palette de couleurs, aucun style graphique, aucune maquette et aucune organisation précise des écrans. Analyse le logo et prends toi-même les décisions de conception nécessaires pour produire une application professionnelle, moderne, élégante, cohérente et réellement agréable à utiliser.
+3.	Tu es libre de proposer une direction artistique originale et de choisir les meilleures solutions UX/UI. Tes choix doivent être guidés par la qualité du produit, les usages réels du centre et les exigences fonctionnelles de ce cahier des charges.
+4.	Ne confonds pas liberté de conception et liberté de supprimer des fonctionnalités : toutes les exigences métier, financières, de sécurité et de protection des données restent obligatoires.
+5.	Le design ne doit pas prendre le dessus sur l'utilisation
+9. PARAMÈTRES RÉGIONAUX
+•	Langue : français ; pays : Côte d'Ivoire ; devise : FCFA/XOF ; fuseau horaire : Africa/Abidjan.
+•	Adapter l'affichage des dates et montants à l'usage local.
+•	Tester les changements de mois, les années bissextiles et les fins de mois.
+•	Ne pas dépendre de l'heure locale de l'appareil pour calculer les échéances si cela peut provoquer des décalages ; définir une référence temporelle cohérente.
+10. INITIALISATION ET MISE EN SERVICE
+•	•   Préparer une installation neuve avec une base de données vide, structurée et cohérente avec le modèle défini dans ce cahier.
+•	•   Mettre en place un parcours de première configuration : identité du centre, compte propriétaire, paramètres régionaux, tarifs initiaux et groupes.
+•	•   Ne créer aucune donnée réelle fictive. Les données de démonstration, si elles sont utiles aux tests, doivent être clairement identifiées et supprimables avant la mise en service.
+•	•   Permettre au propriétaire d'importer ultérieurement des données depuis des fichiers standards, si cette fonction est développée et validée ; cet import ne doit pas être nécessaire au fonctionnement de l'application.
+•	•   Vérifier l'intégrité de l'installation neuve, les autorisations, les sauvegardes et les scénarios métier avant toute utilisation réelle.
+11. EXIGENCES COMPLÉMENTAIRES DE GESTION ET DE FIABILITÉ
+•	1. Gestion avancée des reçus et des paiements
+•	Chaque paiement réellement encaissé possède une référence unique.
+•	Un reçu annulé ne peut jamais être réattribué à un autre paiement.
+•	Toute réimpression doit être identifiée comme duplicata et ne doit pas créer un nouvel encaissement.
+•	Toute correction, annulation ou opération de remboursement doit être historisée avec sa date, son auteur et son motif.
+•	Conserver les références des transactions externes lorsqu'elles sont disponibles.
+•	Un remboursement doit être lié au paiement initial et disposer de son propre justificatif.
+•	Lorsqu'un paiement concerne plusieurs échéances, permettre au propriétaire de sélectionner les échéances auxquelles il souhaite affecter les sommes reçues.
+•	Prévenir les doubles enregistrements d'une même transaction.
+•	2. Contrôle et rapprochement de trésorerie
+•	Prévoir un suivi permettant de contrôler les montants réellement disponibles.
+•	Le système doit distinguer :
+•	Le solde initial.
+•	Les encaissements en espèces.
+•	Les encaissements par mobile money et virement.
+•	Les sorties d'argent.
+•	Les dépenses enregistrées et effectivement payées.
+•	Le solde théorique.
+•	Le solde réellement compté.
+•	Les éventuels écarts de caisse et leurs justifications.
+•	Conserver l'historique des clôtures et rapprochements. Une clôture validée ne doit pas être modifiée silencieusement.
+•	3. Protection des données personnelles
+•	Collecter uniquement les informations nécessaires au fonctionnement du centre.
+•	Restreindre l'accès aux informations personnelles et financières aux personnes autorisées.
+•	Protéger les données stockées sur les appareils et les échanges avec le serveur.
+•	Prévoir la révocation des appareils et sessions compromis.
+•	Définir une politique de conservation et d'archivage des données.
+•	Ne jamais utiliser les données réelles des élèves dans les environnements de démonstration ou de test.
+•	Documenter les mesures de sécurité et les obligations applicables en matière de protection des données personnelles en Côte d'Ivoire.
+•	4. Gestion des séances exceptionnelles
+•	Permettre au propriétaire de gérer les séances annulées, reportées ou exceptionnellement déplacées.
+•	Chaque séance doit conserver son statut et son historique. Une séance annulée ne doit pas être comptabilisée comme une séance réalisée dans les rapports d'assiduité.
+•	Les modifications exceptionnelles ne doivent pas altérer les anciennes présences ni les horaires historiques des groupes.
+•	5. Cycle de vie des élèves
+•	Distinguer clairement l'inscription, l'activité, la suspension, la pause éventuelle, le départ et l'archivage d'un élève.
+•	Lorsqu'un élève quitte le centre :
+•	Conserver sa fiche et son historique.
+•	Conserver ses paiements, reçus, échéances, dettes et présences.
+•	Enregistrer la date effective de départ.
+•	Empêcher la génération de nouvelles échéances après la date de clôture applicable.
+•	Permettre la consultation de son dossier archivé.
+•	L'archivage ne doit jamais effacer les données financières ou historiques.
+•	6. Récupération du compte propriétaire et gestion des appareils
+•	Prévoir une procédure sécurisée en cas de perte d'accès au compte propriétaire.
+•	Permettre au propriétaire de consulter les appareils et sessions autorisés, de révoquer un accès et de protéger les données après la perte ou le vol d'un appareil.
+•	Aucune procédure de récupération ne doit permettre de contourner les contrôles d'autorisation.
+•	7. Règles de suspension liées aux dettes multiples
+•	Lorsque plusieurs échéances impayées peuvent justifier une suspension, l'application doit identifier toutes les dettes concernées.
+•	La suspension ne doit être levée que lorsque les conditions de régularisation de l'ensemble des dettes qui la justifient sont satisfaites.
+•	Les seuils de retard et de suspension doivent être appliqués de manière cohérente, y compris lorsqu'un paiement intervient exactement à la limite d'un délai.
+•	8. Continuité de service et mises à jour
+•	Toute mise à jour doit préserver les données, les relations, les historiques et les opérations financières.
+•	Avant toute migration importante :
+•	Effectuer une sauvegarde vérifiable.
+•	Contrôler la compatibilité des données.
+•	Tester la migration dans un environnement distinct.
+•	Prévoir une procédure de récupération en cas d'échec.
+•	Vérifier le fonctionnement des principales fonctionnalités après mise à jour.
+•	Aucune mise à jour ne doit être considérée comme réussie sans vérification.
+•	11. EXIGENCES COMPLÉMENTAIRES DE GESTION ET DE FIABILITÉ
+•	11.1 Gestion avancée des reçus et des paiements
+•	Chaque paiement réellement encaissé possède une référence unique.
+•	Chaque versement, initial ou complémentaire, génère son propre reçu.
+•	Un reçu annulé ne peut jamais être réattribué à un autre paiement.
+•	Toute réimpression doit être identifiée comme duplicata et ne doit pas créer un nouvel encaissement.
+•	Toute correction, annulation ou opération de remboursement doit être historisée avec sa date, son auteur et son motif.
+•	Conserver les références des transactions externes lorsqu'elles sont disponibles : Wave, Orange Money, MTN Mobile Money ou banque.
+•	Un remboursement doit être lié au paiement initial et disposer de son propre justificatif.
+•	Lorsqu'un paiement concerne plusieurs échéances, le propriétaire choisit lui-même les échéances auxquelles il souhaite affecter les sommes reçues.
+•	L'application doit afficher les échéances sélectionnées, les montants affectés et les soldes restants avant validation.
+•	Le système doit empêcher qu'un montant soit affecté deux fois ou dépasse le montant disponible.
+•	Prévenir les doubles enregistrements d'une même transaction.
+•	Les paiements complémentaires restent rattachés à leur échéance d'origine. Ils constituent de nouveaux encaissements, mais ne créent ni nouvelle échéance ni nouvelle facturation.
+•	11.2 Contrôle et rapprochement de trésorerie
+•	L'application doit intégrer un véritable système de suivi et de clôture de caisse permettant de comparer les montants théoriques aux montants réellement disponibles.
+•	Le système doit distinguer :
+•	Le solde initial de caisse.
+•	Les encaissements en espèces.
+•	Les encaissements par mobile money.
+•	Les encaissements par virement et autres moyens de paiement.
+•	Les sorties d'argent.
+•	Les dépenses enregistrées et effectivement payées.
+•	Le solde théorique calculé automatiquement.
+•	Le solde réellement compté.
+•	Les éventuels écarts de caisse et leurs justifications.
+•	Clôture de caisse
+•	Le propriétaire doit pouvoir effectuer une clôture de caisse, notamment à la fin de chaque journée d'activité.
+•	La clôture doit permettre :
+•	De consulter les entrées et sorties de la période.
+•	De connaître le solde théorique.
+•	De saisir le montant réellement compté en espèces.
+•	De comparer le montant réel au montant théorique.
+•	De constater un éventuel excédent ou déficit.
+•	D'ajouter une explication en cas d'écart.
+•	De valider et conserver la clôture.
+•	Chaque clôture validée doit conserver sa date, son auteur, les montants concernés et les éventuelles justifications.
+•	Une clôture validée ne doit pas pouvoir être modifiée ou supprimée silencieusement. Toute correction doit passer par une opération corrective traçable.
+•	Les encaissements par mobile money, virement et autres moyens de paiement doivent être suivis séparément des espèces. Ils ne doivent pas être confondus avec le montant physique présent en caisse.
+•	Le système doit permettre de consulter l'historique des clôtures et des rapprochements.
+•	11.3 Protection des données personnelles
+•	Collecter uniquement les informations nécessaires au fonctionnement du centre.
+•	Restreindre l'accès aux informations personnelles et financières aux personnes autorisées.
+•	Protéger les données stockées sur les appareils et les échanges avec le serveur.
+•	Prévoir la révocation des appareils et sessions compromis.
+•	Définir une politique de conservation et d'archivage des données.
+•	Ne jamais utiliser les données réelles des élèves dans les environnements de démonstration ou de test.
+•	Documenter les mesures de sécurité et les obligations applicables en matière de protection des données personnelles en Côte d'Ivoire.
+•	La perte ou le vol d'un appareil ne doit pas permettre à une personne non autorisée d'accéder aux données du centre.
+•	11.4 Gestion des séances exceptionnelles
+•	L'application doit permettre au propriétaire de gérer les situations qui modifient exceptionnellement le calendrier habituel des groupes.
+•	Les opérations suivantes doivent être possibles :
+•	Annuler une séance prévue.
+•	Reporter une séance à une autre date.
+•	Déplacer exceptionnellement une séance.
+•	Modifier temporairement son horaire ou son lieu.
+•	Enregistrer une fermeture exceptionnelle du centre.
+•	Chaque séance doit conserver son statut et son historique.
+•	Prévoir au minimum les statuts suivants :
+•	Prévue.
+•	Réalisée.
+•	Annulée.
+•	Reportée.
+•	Une séance reportée doit pouvoir être associée à sa nouvelle date afin de conserver la traçabilité du changement.
+•	Une séance annulée ne doit pas être comptabilisée comme une séance réalisée dans les rapports d'assiduité.
+•	Les modifications exceptionnelles ne doivent pas altérer les anciennes présences ni les horaires historiques des groupes.
+•	Les changements doivent être historisés avec leur date, leur motif et l'utilisateur qui les a effectués.
+•	11.5 Cycle de vie des élèves et arrêt de la facturation
+•	L'application doit distinguer clairement les différentes situations d'un élève :
+•	Préinscrit.
+•	Inscrit.
+•	Actif.
+•	Suspendu pour impayé.
+•	En pause, si cette situation est utilisée.
+•	Parti ou désinscrit.
+•	Archivé.
+•	Lorsqu'un élève quitte le centre, le propriétaire doit pouvoir enregistrer sa date effective de départ.
+•	À partir de cette date :
+•	Aucune nouvelle échéance ne doit être générée après la date effective de départ.
+•	Aucun prorata ne doit être calculé pour une période incomplète.
+•	Les échéances déjà générées avant le départ restent conservées et consultables.
+•	Les dettes existantes restent dues et doivent pouvoir être suivies.
+•	Les paiements, reçus, présences et historiques restent accessibles.
+•	Le dossier de l'élève peut être archivé sans supprimer ses données.
+•	L'arrêt de la facturation ne doit pas effacer les obligations financières déjà enregistrées.
+•	L'application doit empêcher toute génération automatique d'échéance après le départ effectif de l'élève.
+•	11.6 Récupération du compte propriétaire et gestion des appareils
+•	Prévoir une procédure sécurisée en cas de perte d'accès au compte propriétaire.
+•	Permettre au propriétaire :
+•	De consulter les appareils et sessions autorisés.
+•	De révoquer un appareil ou une session.
+•	De protéger les données après la perte ou le vol d'un appareil.
+•	De suivre les accès et les révocations.
+•	Aucune procédure de récupération ne doit permettre de contourner les contrôles d'autorisation.
+•	La révocation d'un appareil doit empêcher ses prochaines tentatives d'accès aux données protégées.
+•	11.7 Règles de suspension liées aux dettes multiples
+•	Lorsqu'un élève possède plusieurs échéances impayées, l'application doit identifier les dettes qui justifient sa suspension.
+•	La suspension ne doit pas être levée simplement parce qu'une seule des dettes a été réglée.
+•	Elle doit rester active tant que l'ensemble des dettes qui justifient cette suspension n'a pas été intégralement régularisé.
+•	Chaque échéance doit conserver son propre historique de paiement, son solde et son statut.
+•	Les seuils de retard et de suspension doivent être appliqués de manière cohérente, y compris lorsqu'un paiement intervient exactement à la limite d'un délai.
+•	L'application doit recalculer automatiquement la situation de l'élève après chaque paiement confirmé et mettre à jour son statut de suspension selon les règles définies.
+•	Aucune dette ne doit être effacée ou considérée comme réglée sans encaissement confirmé ou opération corrective autorisée et tracée.
+•	11.8 Continuité de service et mises à jour
+•	Toute mise à jour doit préserver les données, les relations, les historiques et les opérations financières.
+•	Avant toute migration importante :
+•	Effectuer une sauvegarde vérifiable.
+•	Contrôler la compatibilité des données.
+•	Tester la migration dans un environnement distinct.
+•	Prévoir une procédure de récupération en cas d'échec.
+•	Vérifier le fonctionnement des principales fonctionnalités après mise à jour.
+•	Les mises à jour doivent être testées avant leur déploiement.
+•	Une mise à jour ne doit pas rendre les anciennes sauvegardes inutilisables sans procédure de conversion adaptée.
+•	Aucune mise à jour ne doit être considérée comme réussie sans vérification.
+12. MÉTHODE DE TRAVAIL ET AUTORISATIONS
+Phase 1 — Analyse du cahier et conception (sans développement)
+•	Analyser toutes les exigences du présent cahier ; identifier les parcours utilisateurs, règles métier, contraintes, dépendances techniques et critères d'acceptation.
+•	Établir une cartographie fonctionnelle cible des huit espaces et préciser, pour chacun, les écrans, actions, données, validations et états attendus.
+•	Identifier les ambiguïtés, contradictions éventuelles, risques fonctionnels, financiers, techniques et de sécurité dans la spécification.
+•	Définir l'architecture cible, le modèle de données, les mécanismes de sécurité, la synchronisation, les sauvegardes et la stratégie de tests en réponse à chaque exigence.
+•	Ne pas commencer le développement pendant cette phase. Présenter les choix structurants et signaler les seules décisions réellement nécessaires au propriétaire.
+Livrables de la phase 1
+•	Document de conception présentant les exigences comprises, les choix proposés et leurs justifications.
+•	Architecture cible, schéma de données et description des principaux flux.
+•	Matrice de couverture reliant chaque exigence aux modules, écrans, données et tests prévus.
+•	Liste des risques classés par gravité et probabilité.
+•	Plan de réalisation priorisé, avec dépendances, risques, critères de validation et stratégie de mise en service.
+•	Plan détaillé de développement, stratégie de sauvegarde et procédure de mise en service initiale.
+•	Liste des questions qui nécessitent une décision du propriétaire.
+ARRÊT OBLIGATOIRE : attendre l'accord explicite du propriétaire sur la conception et le plan avant de commencer le développement.
+Phase 2 — Implémentation autorisée
+•	Traiter les priorités dans un ordre maîtrisé : sécurité et données, règles financières, fonctions métier, synchronisation/sauvegardes, ergonomie et finitions.
+•	Faire des changements limités, documentés et réversibles ; éviter les refontes globales non nécessaires.
+•	Après chaque étape, exécuter les tests concernés et présenter les résultats.
+•	Ne jamais remplacer une fonction existante sans vérifier que son équivalent couvre les mêmes cas d'usage et règles métier.
+Phase 3 — Validation et livraison
+•	Exécuter la suite de tests, les scénarios réels de sauvegarde/restauration et les tests multi-appareils/hors ligne.
+•	Vérifier les parcours complets sur smartphone et ordinateur.
+•	Remettre la matrice de conformité finale, les limites restantes et les instructions d'exploitation.
+•	Ne pas déclarer le projet livré si des fonctions critiques sont simulées, inaccessibles, non testées ou si les données ne sont pas protégées.
+12. TESTS ET CRITÈRES D'ACCEPTATION
+Tests fonctionnels et métier
+•	Création, modification, recherche, archivage et réactivation d'élèves ; prévention des doublons et unicité des matricules.
+•	Affectation aux groupes, changement de groupe et conservation de l'historique.
+•	Pointage, correction, statuts de présence et fonctionnement hors ligne.
+•	Gestion des prospects et conversion en élève sans perte d'historique.
+•	Exactitude des indicateurs du tableau de bord et des rapports.
+Tests financiers obligatoires
+•	Paiement intégral ; paiement partiel ; complément sur ancienne échéance.
+•	Paiement affecté à plusieurs échéances du même élève, si autorisé par l'interface.
+•	Trop-perçu transformé en crédit puis utilisé ; remboursement dans la limite des fonds disponibles.
+•	Paiement après retard ; paiement après suspension ; levée automatique de la suspension après règlement de la dette déclenchante.
+•	Modification de tarif sans changement des échéances déjà créées.
+•	Génération de cycles individuels et calculs des 29, 30 et 31 du mois, y compris année bissextile.
+•	Vérification des totaux : montants facturés, encaissés, remboursés, dépenses, crédits et trésorerie.
+Tests techniques et sécurité
+•	Connexion Google et refus d'un compte non autorisé ; révocation d'un compte autorisé.
+•	Contrôle serveur des autorisations, et non simple contrôle visuel.
+•	Synchronisation entre appareils, coupure réseau, reprise, idempotence et prévention des doubles opérations.
+•	Sauvegarde complète, restauration réelle, sauvegarde corrompue, récupération après suppression accidentelle.
+•	Migrations, intégrité référentielle, journalisation, contrôle des accès et absence de secrets dans les exports.
+•	Compatibilité smartphone, tablette et ordinateur ; PWA et installation.
+Tests des groupes et des horaires
+•	Vérifier la création initiale des groupes G1, G2 et G3 avec leurs jours et horaires exacts.
+•	Vérifier la modification des jours et horaires depuis la gestion des groupes.
+•	Vérifier qu'une modification ne change pas les anciennes séances.
+•	Vérifier que les présences historiques restent consultables après une modification d'horaire.
+•	Vérifier que les nouveaux horaires s'appliquent uniquement à partir de leur date de prise d'effet.
+Tests des paiements complémentaires
+•	Vérifier qu'un paiement initial génère un reçu individuel.
+•	Vérifier qu'un paiement complémentaire génère également son propre reçu.
+•	Vérifier que le complément reste rattaché à l'échéance d'origine.
+•	Vérifier qu'aucune nouvelle échéance ni facture n'est créée.
+•	Vérifier que le complément apparaît comme encaissement complémentaire dans la trésorerie.
+•	Vérifier que le montant réellement encaissé augmente la trésorerie.
+•	Vérifier que les rapports ne comptabilisent pas deux fois la facturation.
+•	Vérifier que chaque reçu permet de retrouver le versement correspondant.
+Tests complémentaires obligatoires
+Tests Paiements et affectations
+•	Vérifier que le propriétaire peut choisir les échéances auxquelles affecter un paiement.
+•	Vérifier qu'un même montant ne peut pas être affecté deux fois.
+•	Vérifier qu'un paiement complémentaire génère un reçu distinct sans créer une nouvelle facturation.
+•	Vérifier qu'une réimpression de reçu ne crée aucun nouvel encaissement.
+•	Vérifier qu'une annulation ou correction conserve une trace.
+Tests Caisse et trésorerie
+•	Vérifier le calcul du solde théorique.
+•	Vérifier la saisie du montant réellement compté.
+•	Vérifier la détection d'un excédent ou d'un déficit.
+•	Vérifier l'enregistrement d'une justification.
+•	Vérifier qu'une clôture validée ne peut pas être modifiée silencieusement.
+•	Vérifier que les espèces sont distinguées des paiements électroniques.
+Tests Séances exceptionnelles
+•	Vérifier l'annulation d'une séance.
+•	Vérifier le report d'une séance.
+•	Vérifier le déplacement exceptionnel d'un cours.
+•	Vérifier que les anciennes séances et présences ne sont pas modifiées.
+•	Vérifier que les rapports distinguent les séances prévues, réalisées, annulées et reportées.
+Tests Départ d'un élève
+•	Vérifier l'enregistrement de la date effective de départ.
+•	Vérifier qu'aucune nouvelle échéance n'est générée après cette date.
+•	Vérifier qu'aucun prorata n'est calculé.
+•	Vérifier que les échéances antérieures, les dettes, les paiements et les reçus restent consultables.
+•	Vérifier que l'archivage ne supprime pas l'historique.
+Tests Suspensions et dettes multiples
+•	Vérifier qu'un élève ayant plusieurs échéances impayées reste suspendu lorsqu'une seule dette est réglée.
+•	Vérifier que la suspension est levée lorsque toutes les dettes qui la justifient sont intégralement régularisées.
+•	Vérifier que les statuts sont recalculés après confirmation d'un paiement.
+Tests Sécurité et continuité
+•	Vérifier la révocation d'un appareil.
+•	Vérifier qu'un appareil révoqué ne peut plus accéder aux données protégées.
+•	Vérifier qu'une mise à jour préserve les données et les historiques.
+•	Vérifier la restauration d'une sauvegarde après une migration.
+
+Tests Critère de validation
+Une fonction est « Testée et validée » uniquement si le scénario de test correspondant a été exécuté et réussi. Les fonctions non testées, bloquées ou partiellement réalisées doivent être signalées comme telles.
+13. MATRICE DE CONFORMITÉ ET LIVRABLES
+Fournir une matrice couvrant chaque exigence, avec au minimum les colonnes suivantes :
+•	Identifiant de l'exigence et section source
+•	Fonctionnalité concernée et emplacement précis dans l'application
+•	État : Non commencé / En cours / Implémenté non testé / Testé et validé / Bloqué ou non conforme
+•	Test effectué et résultat/preuve
+•	Limite, dépendance ou décision en attente
+Livrables finaux attendus : application complète et fonctionnelle, code source complet du nouveau projet, schéma de données, architecture retenue et justification, scripts de création du schéma, documentation de sauvegarde/restauration/synchronisation, résultats des tests, matrice de conformité et guide d'utilisation du propriétaire.
+
+14. ÉLÉMENTS À NE PAS INVENTER — DÉCISIONS À FAIRE VALIDER APRÈS TA REFLEXION
+Si l'un de ces points devient nécessaire à l'implémentation et n'est pas déterminé par les éléments fournis, le signaler dans le rapport d'audit et demander une décision avant de coder la règle concernée.
+•	Adresse Google exacte du compte propriétaire à inscrire dans la liste d'autorisation.
+•	Choix final du fournisseur et de l'architecture de données après comparaison documentée des options et de leurs coûts.
+•	Fréquence, durée de conservation et emplacement des sauvegardes selon les possibilités et coûts du fournisseur.
+•	Règle précise de calcul du passage à « En retard » et à « Suspension » autour de l'heure de génération : le cahier fixe les seuils à 5 et 15 jours depuis la génération, mais ne définit pas une heure de bascule ni le traitement d'un paiement enregistré exactement à la limite.
+•	Comportement si plusieurs échéances impayées peuvent simultanément justifier une suspension : la levée doit tenir compte de toutes les dettes qui maintiennent effectivement la suspension.
+•	Format exact du justificatif de chaque versement complémentaire : aucun nouveau reçu d'échéance ne doit être créé, mais chaque mouvement encaissé doit rester traçable et justifiable.
+•	Éventuelles règles de prorata, inscription ou frais exceptionnels : aucun tarif de ce type n'est confirmé dans le présent cahier.
+15. PRINCIPES FINAUX ET PRIORITÉS
+1.	Priorité 1 : intégrité, sécurité et récupération des données.
+2.	Priorité 2 : exactitude des échéances, paiements, soldes, crédits, remboursements et rapports.
+3.	Priorité 3 : fonctionnement métier, synchronisation et usage hors ligne.
+4.	Priorité 4 : simplicité, accessibilité et qualité de l'expérience utilisateur.
+5.	Priorité 5 : évolutivité et fonctionnalités secondaires.
+Le résultat attendu est une application CAP SAVOIR MANAGER fiable, sécurisée, simple, professionnelle et réellement utilisable au quotidien. Aucune fonctionnalité ne doit être seulement promise, simulée ou cachée dans le code : elle doit être accessible, opérationnelle, reliée aux données et vérifiable.

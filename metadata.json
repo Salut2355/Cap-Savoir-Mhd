@@ -1,0 +1,6 @@
+{
+  "name": "CAP SAVOIR MANAGER",
+  "description": "Application Web progressive de gestion administrative, pédagogique, commerciale et financière du centre éducatif CAP SAVOIR à Abidjan (FCFA/XOF).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

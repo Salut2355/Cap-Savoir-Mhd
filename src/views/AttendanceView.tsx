@@ -1,0 +1,264 @@
+import React, { useMemo, useState } from 'react';
+import { CheckCheck, Clock, History } from 'lucide-react';
+import { useCapSavoir } from '../context/CapSavoirContext';
+import { formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import type { AttendanceStatus } from '../types/domain';
+
+const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
+  { value: 'present', label: 'Présent', activeCls: 'bg-emerald-700 text-white border-emerald-700' },
+  { value: 'en_retard', label: 'Retard', activeCls: 'bg-amber-600 text-white border-amber-600' },
+  { value: 'absent_justifie', label: 'Abs. just.', activeCls: 'bg-blue-700 text-white border-blue-700' },
+  { value: 'absent_non_justifie', label: 'Abs. injust.', activeCls: 'bg-red-700 text-white border-red-700' },
+];
+
+export const AttendanceView: React.FC = () => {
+  const {
+    groups,
+    students,
+    sessions,
+    attendances,
+    attendanceCorrections,
+    ensureSessionsForRange,
+    markAttendance,
+    markAllPresentForSession,
+  } = useCapSavoir();
+
+  const today = getCurrentAbidjanDate();
+  const activeGroups = useMemo(
+    () => groups.filter((g) => !g.isArchived).sort((a, b) => a.code.localeCompare(b.code)),
+    [groups]
+  );
+
+  const [selectedDate, setSelectedDate] = useState(today);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(activeGroups[0]?.id || '');
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
+
+  const currentGroupId = selectedGroupId || activeGroups[0]?.id || '';
+  const groupSessionsOnDate = sessions.filter(
+    (s) => s.groupId === currentGroupId && s.date === selectedDate
+  );
+  const activeSession = groupSessionsOnDate[0] || null;
+
+  const groupStudents = useMemo(
+    () =>
+      students
+        .filter(
+          (s) =>
+            s.groupId === currentGroupId &&
+            s.status !== 'preinscrit' &&
+            s.status !== 'parti' &&
+            s.status !== 'archive'
+        )
+        .sort((a, b) => a.lastName.localeCompare(b.lastName)),
+    [students, currentGroupId]
+  );
+
+  const handleEnsureSessionForDate = async () => {
+    setCreatingSession(true);
+    try {
+      const created = await ensureSessionsForRange(selectedDate, selectedDate);
+      if (created === 0) {
+        setFeedback(
+          'Aucune séance régulière prévue à cette date pour ce groupe selon son horaire. Vous pouvez planifier une séance exceptionnelle dans Groupes.'
+        );
+      } else {
+        setFeedback('Séance créée selon l’horaire du groupe.');
+      }
+    } finally {
+      setCreatingSession(false);
+    }
+  };
+
+  const handleMarkOne = async (studentId: string, status: AttendanceStatus) => {
+    if (!activeSession) return;
+    const res = await markAttendance({
+      sessionId: activeSession.id,
+      groupId: activeSession.groupId,
+      studentId,
+      date: selectedDate,
+      status,
+    });
+    if (res.queuedOffline) {
+      setFeedback('Pointage enregistré hors ligne (en attente de confirmation serveur).');
+    }
+  };
+
+  const handleMarkAll = async () => {
+    if (!activeSession) return;
+    const res = await markAllPresentForSession(activeSession);
+    setFeedback(
+      `${res.count} élève(s) marqué(s) présent(s)${res.queuedOffline ? ' (file hors ligne)' : ''}.`
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-[#0B254E]">Présences</h1>
+          <p className="text-xs text-slate-500">
+            Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
+          </p>
+        </div>
+        {activeSession && activeSession.status !== 'annulee' && groupStudents.length > 0 && (
+          <button
+            type="button"
+            onClick={handleMarkAll}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+          >
+            <CheckCheck className="w-4 h-4" />
+            Tous présents ({groupStudents.length})
+          </button>
+        )}
+      </div>
+
+      {/* Selector Bar */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Date (Abidjan)</label>
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => {
+              setSelectedDate(e.target.value);
+              setFeedback(null);
+            }}
+            className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Groupe</label>
+          <select
+            value={currentGroupId}
+            onChange={(e) => {
+              setSelectedGroupId(e.target.value);
+              setFeedback(null);
+            }}
+            className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
+          >
+            {activeGroups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.code} — {g.name} ({g.startTime}–{g.endTime})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-800">
+          {feedback}
+        </div>
+      )}
+
+      {!activeSession ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+          <p className="text-sm text-slate-700 font-medium">
+            Aucune séance initialisée pour ce groupe le {formatDateFr(selectedDate)}.
+          </p>
+          <button
+            type="button"
+            disabled={creatingSession}
+            onClick={handleEnsureSessionForDate}
+            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#0B254E] px-5 text-xs font-semibold text-white cursor-pointer"
+          >
+            {creatingSession ? 'Vérification...' : 'Charger / créer la séance du jour'}
+          </button>
+        </div>
+      ) : activeSession.status === 'annulee' ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-sm text-amber-950">
+          Cette séance du {formatDateFr(selectedDate)} a été <strong>annulée</strong> ({activeSession.reason || 'Fermeture'}). Elle est automatiquement exclue des taux de présence.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100">
+          {groupStudents.length === 0 ? (
+            <p className="p-6 text-center text-sm text-slate-500">
+              Aucun élève actif inscrit dans ce groupe.
+            </p>
+          ) : (
+            groupStudents.map((stu) => {
+              const record = attendances.find(
+                (a) => a.sessionId === activeSession.id && a.studentId === stu.id
+              );
+              const currentStatus = record?.status || 'non_pointe';
+              return (
+                <div
+                  key={stu.id}
+                  className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-slate-900">
+                        {stu.lastName.toUpperCase()} {stu.firstName}
+                      </span>
+                      {stu.status === 'suspendu' && (
+                        <span className="text-[11px] font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded">
+                          Suspendu (impayé)
+                        </span>
+                      )}
+                      {record?.pendingServer && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded">
+                          <Clock className="w-3 h-3" /> En attente serveur
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                      {stu.matricule} · {stu.level}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:flex gap-1.5">
+                    {ATTENDANCE_OPTIONS.map((opt) => {
+                      const active = currentStatus === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => handleMarkOne(stu.id, opt.value)}
+                          className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                            active
+                              ? opt.activeCls
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Recent Attendance Corrections */}
+      {attendanceCorrections.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <History className="w-4 h-4 text-[#0B254E]" />
+            <h2 className="text-sm font-bold text-[#0B254E]">
+              Historique des corrections de pointage
+            </h2>
+          </div>
+          <div className="space-y-2 text-xs">
+            {attendanceCorrections.slice(0, 8).map((c) => {
+              const stu = students.find((s) => s.id === c.studentId);
+              return (
+                <div key={c.id} className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-2">
+                  <span>
+                    <strong>{stu ? `${stu.firstName} ${stu.lastName}` : c.studentId}</strong> :{' '}
+                    {c.previousStatus} → {c.newStatus} ({c.reason})
+                  </span>
+                  <span className="text-slate-400">{c.correctedBy}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,3935 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleAuthProvider,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from '../lib/firebase';
+import {
+  disableLocalPin,
+  enqueueOfflineOperation,
+  getOrCreateLocalDeviceId,
+  getPinConfig,
+  listOfflineOperations,
+  purgeLocalVaultOnRevocation,
+  removeOfflineOperation,
+  setLocalPin,
+  verifyAndUnlockPin,
+  type PinConfigRecord,
+} from '../lib/offlineStore';
+import {
+  authorizeGoogleDriveForBackups,
+  clearCachedDriveToken,
+  createSignedBackupEnvelope,
+  downloadDriveBackup,
+  getCachedDriveToken,
+  listDriveBackups,
+  triggerFileDownload,
+  uploadBackupToGoogleDrive,
+  verifyBackupEnvelopeIntegrity,
+  type BackupEnvelope,
+  type DriveBackupFileMeta,
+} from '../lib/driveBackup';
+import {
+  getCurrentAbidjanDate,
+  getCurrentAbidjanDateTime,
+} from '../engine/abidjanDate';
+import {
+  computeMissingCyclesForStudent,
+  evaluateStudentDebtStanding,
+  INITIAL_TUITION_RATES,
+} from '../engine/billingEngine';
+import {
+  buildValidatedPaymentPlan,
+  getMaxRefundableAmount,
+  type AllocationSelection,
+} from '../engine/financeEngine';
+import { INITIAL_GROUPS_SEED, resolveScheduleForDate } from '../engine/groupEngine';
+import type {
+  AcademicLevel,
+  AttendanceCorrection,
+  AttendanceRecord,
+  AttendanceStatus,
+  AuditLog,
+  AuthorizedUser,
+  BackupRecord,
+  CashClosing,
+  CenterSettings,
+  CourseSession,
+  DeviceRecord,
+  Expense,
+  FinancialAdjustment,
+  Group,
+  GroupAssignment,
+  GroupScheduleHistory,
+  Invoice,
+  OfflineOperation,
+  OtherRevenue,
+  Payment,
+  PaymentAllocation,
+  PaymentMethod,
+  Prospect,
+  ProspectFollowUp,
+  ProspectStage,
+  RateHistory,
+  Refund,
+  SecurityPolicy,
+  SessionStatus,
+  Student,
+  StudentCredit,
+  StudentStatus,
+  TuitionRate,
+} from '../types/domain';
+import { ACADEMIC_LEVELS } from '../types/domain';
+
+const TENANT_ID = 'cap_savoir';
+const OWNER_EMAIL = 'mb853724@gmail.com';
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+function makeId(prefix: string): string {
+  const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  return `${prefix}_${rand}`;
+}
+
+function normalizeName(firstName: string, lastName: string): string {
+  return `${firstName} ${lastName}`
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizePhone(phone?: string): string {
+  return (phone || '').replace(/\D+/g, '');
+}
+
+function defaultDeviceLabel(): string {
+  const ua = navigator.userAgent;
+  if (/android/i.test(ua)) return 'Android CAP SAVOIR';
+  if (/iphone|ipad/i.test(ua)) return 'iPhone / iPad CAP SAVOIR';
+  if (/mac/i.test(ua)) return 'Mac CAP SAVOIR';
+  if (/windows/i.test(ua)) return 'PC Windows CAP SAVOIR';
+  return 'Navigateur CAP SAVOIR';
+}
+
+export interface RestoreComparisonSummary {
+  envelope: BackupEnvelope;
+  preRestoreBackupId?: string;
+  insertedCount: number;
+  updatedCount: number;
+  skippedImmutableCount: number;
+  totalStudentsAfter: number;
+  totalPaymentsCashAfter: number;
+}
+
+export interface CapSavoirContextValue {
+  // Auth & Security state
+  user: User | null;
+  authLoading: boolean;
+  authError: string | null;
+  accessDeniedReason: string | null;
+  deviceId: string | null;
+  deviceSessionToken: string | null;
+  deviceRevoked: boolean;
+  isOnline: boolean;
+  firestoreReady: boolean;
+
+  // PIN comfort lock
+  pinConfig: PinConfigRecord | null;
+  isPinLocked: boolean;
+  unlockWithPin: (pin: string) => Promise<boolean>;
+  configurePin: (pin: string, autoLockMinutes?: number) => Promise<void>;
+  removePin: () => Promise<void>;
+  lockAppNow: () => void;
+
+  // Actions Auth & Security
+  signInWithGoogle: () => Promise<void>;
+  signOutUser: () => Promise<void>;
+  enrollCurrentDevice: (customLabel?: string) => Promise<void>;
+  revokeDevice: (targetDeviceId: string) => Promise<void>;
+  cutAllSessionsGlobally: () => Promise<void>;
+  addAuthorizedUser: (email: string, displayName: string, role: 'owner' | 'staff') => Promise<void>;
+  toggleAuthorizedUserStatus: (email: string, nextStatus: 'active' | 'revoked') => Promise<void>;
+
+  // Core data
+  centerSettings: CenterSettings | null;
+  securityPolicy: SecurityPolicy | null;
+  authorizedUsers: AuthorizedUser[];
+  devices: DeviceRecord[];
+  tuitionRates: TuitionRate[];
+  rateHistory: RateHistory[];
+  students: Student[];
+  groups: Group[];
+  groupScheduleHistory: GroupScheduleHistory[];
+  groupAssignments: GroupAssignment[];
+  sessions: CourseSession[];
+  attendances: AttendanceRecord[];
+  attendanceCorrections: AttendanceCorrection[];
+  invoices: Invoice[];
+  payments: Payment[];
+  paymentAllocations: PaymentAllocation[];
+  studentCredits: StudentCredit[];
+  refunds: Refund[];
+  expenses: Expense[];
+  otherRevenues: OtherRevenue[];
+  financialAdjustments: FinancialAdjustment[];
+  cashClosings: CashClosing[];
+  prospects: Prospect[];
+  prospectFollowUps: ProspectFollowUp[];
+  auditLogs: AuditLog[];
+  backupRecords: BackupRecord[];
+
+  // Offline Queue & Sync
+  offlineQueue: OfflineOperation[];
+  isSyncingQueue: boolean;
+  pendingServerIds: Set<string>;
+  syncOfflineQueue: () => Promise<void>;
+  discardOfflineOperation: (operationId: string) => Promise<void>;
+  resolveConflictWithOverwrite: (operationId: string) => Promise<void>;
+
+  // Setup & Settings
+  completeInitialSetup: (input: {
+    centerName: string;
+    tagline?: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    lateDays: number;
+    suspensionDays: number;
+  }) => Promise<void>;
+  updateCenterSettings: (input: Partial<CenterSettings>) => Promise<void>;
+  updateTuitionRate: (input: {
+    level: AcademicLevel;
+    newAmount: number;
+    effectiveFromDate: string;
+    reason?: string;
+  }) => Promise<void>;
+
+  // Students
+  createStudent: (input: {
+    firstName: string;
+    lastName: string;
+    level: AcademicLevel;
+    groupId: string;
+    status: StudentStatus;
+    enrollmentDate: string;
+    courseStartDate: string;
+    guardianName: string;
+    guardianPhone: string;
+    guardianRelation?: string;
+    guardianEmail?: string;
+    neighborhood?: string;
+    phone?: string;
+    sourceProspectId?: string;
+    notes?: string;
+    forceAllowDuplicate?: boolean;
+  }) => Promise<Student>;
+  updateStudent: (
+    studentId: string,
+    updates: Partial<Student>,
+    groupTransferReason?: string
+  ) => Promise<void>;
+  recordStudentDeparture: (input: {
+    studentId: string;
+    effectiveDepartureDate: string;
+    departureReason: string;
+  }) => Promise<void>;
+  toggleStudentArchive: (studentId: string, archive: boolean) => Promise<void>;
+
+  // Billing Cycles
+  runBillingGenerationForAll: () => Promise<number>;
+
+  // Groups & Sessions
+  createGroup: (input: {
+    code: string;
+    name: string;
+    levels: AcademicLevel[];
+    capacity: number;
+    room?: string;
+    teacherName?: string;
+    activeDays: number[];
+    startTime: string;
+    endTime: string;
+    effectiveFromDate: string;
+  }) => Promise<Group>;
+  updateGroupSchedule: (input: {
+    groupId: string;
+    name?: string;
+    levels?: AcademicLevel[];
+    capacity: number;
+    room?: string;
+    teacherName?: string;
+    activeDays: number[];
+    startTime: string;
+    endTime: string;
+    effectiveFromDate: string;
+    reason: string;
+  }) => Promise<void>;
+  ensureSessionsForRange: (dateStart: string, dateEnd: string) => Promise<number>;
+  updateSessionStatus: (input: {
+    sessionId: string;
+    status: SessionStatus;
+    rescheduledToDate?: string;
+    newStartTime?: string;
+    newEndTime?: string;
+    newRoom?: string;
+    reason: string;
+  }) => Promise<void>;
+  recordCenterClosure: (input: { date: string; reason: string }) => Promise<number>;
+
+  // Attendance
+  markAttendance: (input: {
+    sessionId: string;
+    groupId: string;
+    studentId: string;
+    date: string;
+    status: AttendanceStatus;
+    note?: string;
+    correctionReason?: string;
+  }) => Promise<{ queuedOffline: boolean }>;
+  markAllPresentForSession: (session: CourseSession) => Promise<{ count: number; queuedOffline: boolean }>;
+
+  // Finances
+  recordPayment: (input: {
+    studentId: string;
+    cashReceived: number;
+    creditToUse: number;
+    allocations: AllocationSelection[];
+    method: PaymentMethod;
+    externalRef?: string;
+    paymentDate: string;
+    notes?: string;
+  }) => Promise<{ payment: Payment; queuedOffline: boolean }>;
+  incrementPaymentPrintCount: (paymentId: string) => Promise<void>;
+  recordRefund: (input: {
+    paymentId: string;
+    amount: number;
+    method: PaymentMethod;
+    externalRef?: string;
+    reason: string;
+    refundDate: string;
+  }) => Promise<Refund>;
+  recordExpense: (input: {
+    category: string;
+    description: string;
+    amount: number;
+    method: PaymentMethod;
+    expenseDate: string;
+  }) => Promise<{ expense: Expense; queuedOffline: boolean }>;
+  recordOtherRevenue: (input: {
+    category: string;
+    description: string;
+    amount: number;
+    method: PaymentMethod;
+    revenueDate: string;
+  }) => Promise<{ revenue: OtherRevenue; queuedOffline: boolean }>;
+  createFinancialAdjustment: (input: {
+    targetCollection: 'payments' | 'expenses' | 'otherRevenues';
+    targetId: string;
+    reason: string;
+  }) => Promise<void>;
+  createCashClosing: (input: {
+    closingDate: string;
+    openingCashBalance: number;
+    cashInflows: number;
+    cashOutflows: number;
+    theoreticalCashBalance: number;
+    countedCashBalance: number;
+    varianceJustification?: string;
+    waveTotal: number;
+    orangeTotal: number;
+    mtnTotal: number;
+    transferTotal: number;
+    checkTotal: number;
+  }) => Promise<CashClosing>;
+
+  // Prospects
+  createProspect: (input: {
+    firstName: string;
+    lastName: string;
+    phone: string;
+    neighborhood?: string;
+    targetLevel: AcademicLevel;
+    acquisitionChannel: string;
+    nextFollowUpDate?: string;
+    notes?: string;
+    forceAllowDuplicate?: boolean;
+  }) => Promise<Prospect>;
+  updateProspectStage: (input: {
+    prospectId: string;
+    stage: ProspectStage;
+    lossReason?: string;
+    nextFollowUpDate?: string;
+  }) => Promise<void>;
+  addProspectFollowUp: (input: {
+    prospectId: string;
+    contactDate: string;
+    channel: string;
+    summary: string;
+    nextFollowUpDate?: string;
+  }) => Promise<void>;
+  convertProspectToStudent: (input: {
+    prospectId: string;
+    groupId: string;
+    enrollmentDate: string;
+    courseStartDate: string;
+    guardianName: string;
+    guardianPhone: string;
+    guardianRelation?: string;
+    status: StudentStatus;
+  }) => Promise<Student>;
+
+  // Backups & Restore
+  driveTokenActive: boolean;
+  driveBackups: DriveBackupFileMeta[];
+  backupInProgress: boolean;
+  backupAlertMessage: string | null;
+  connectDriveAndRefresh: () => Promise<void>;
+  runManualDriveBackup: () => Promise<BackupRecord>;
+  downloadFullJsonBackup: () => Promise<void>;
+  previewRestoreFromJson: (rawJson: string) => Promise<BackupEnvelope>;
+  previewRestoreFromDriveFile: (fileId: string) => Promise<BackupEnvelope>;
+  executeVerifiedRestore: (envelope: BackupEnvelope) => Promise<RestoreComparisonSummary>;
+}
+
+const CapSavoirContext = createContext<CapSavoirContextValue | null>(null);
+
+export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [accessDeniedReason, setAccessDeniedReason] = useState<string | null>(null);
+
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [deviceSessionToken, setDeviceSessionToken] = useState<string | null>(null);
+  const [deviceRevoked, setDeviceRevoked] = useState(false);
+
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [firestoreReady, setFirestoreReady] = useState(false);
+
+  // PIN lock state
+  const [pinConfig, setPinConfig] = useState<PinConfigRecord | null>(null);
+  const [isPinLocked, setIsPinLocked] = useState(false);
+  const [pinCryptoKey, setPinCryptoKey] = useState<CryptoKey | null>(null);
+
+  // Collections state
+  const [centerSettings, setCenterSettings] = useState<CenterSettings | null>(null);
+  const [securityPolicy, setSecurityPolicy] = useState<SecurityPolicy | null>(null);
+  const [authorizedUsers, setAuthorizedUsers] = useState<AuthorizedUser[]>([]);
+  const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [tuitionRates, setTuitionRates] = useState<TuitionRate[]>([]);
+  const [rateHistory, setRateHistory] = useState<RateHistory[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupScheduleHistory, setGroupScheduleHistory] = useState<GroupScheduleHistory[]>([]);
+  const [groupAssignments, setGroupAssignments] = useState<GroupAssignment[]>([]);
+  const [sessions, setSessions] = useState<CourseSession[]>([]);
+  const [attendances, setAttendances] = useState<AttendanceRecord[]>([]);
+  const [attendanceCorrections, setAttendanceCorrections] = useState<AttendanceCorrection[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [paymentAllocations, setPaymentAllocations] = useState<PaymentAllocation[]>([]);
+  const [studentCredits, setStudentCredits] = useState<StudentCredit[]>([]);
+  const [refunds, setRefunds] = useState<Refund[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [otherRevenues, setOtherRevenues] = useState<OtherRevenue[]>([]);
+  const [financialAdjustments, setFinancialAdjustments] = useState<FinancialAdjustment[]>([]);
+  const [cashClosings, setCashClosings] = useState<CashClosing[]>([]);
+  const [prospects, setProspects] = useState<Prospect[]>([]);
+  const [prospectFollowUps, setProspectFollowUps] = useState<ProspectFollowUp[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [backupRecords, setBackupRecords] = useState<BackupRecord[]>([]);
+
+  // Offline Queue & Pending Server IDs
+  const [offlineQueue, setOfflineQueue] = useState<OfflineOperation[]>([]);
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const [pendingServerIds, setPendingServerIds] = useState<Set<string>>(new Set());
+
+  // Drive backup state
+  const [driveTokenActive, setDriveTokenActive] = useState<boolean>(!!getCachedDriveToken());
+  const [driveBackups, setDriveBackups] = useState<DriveBackupFileMeta[]>([]);
+  const [backupInProgress, setBackupInProgress] = useState(false);
+  const autoBackupAttemptedTodayRef = useRef<string | null>(null);
+  const initialBootstrapDoneRef = useRef<boolean>(false);
+  const enrollInFlightRef = useRef<Promise<void> | null>(null);
+  const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
+  const devicesRef = useRef<DeviceRecord[]>([]);
+  const securityPolicyRef = useRef<SecurityPolicy | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    devicesRef.current = devices;
+  }, [devices]);
+
+  useEffect(() => {
+    securityPolicyRef.current = securityPolicy;
+  }, [securityPolicy]);
+
+  // Online/Offline listener
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Load deviceId & PIN config
+  useEffect(() => {
+    (async () => {
+      const id = await getOrCreateLocalDeviceId();
+      setDeviceId(id);
+      const cfg = await getPinConfig();
+      setPinConfig(cfg);
+      if (cfg?.enabled) {
+        setIsPinLocked(true);
+      }
+      const ops = await listOfflineOperations(null);
+      setOfflineQueue(ops);
+    })();
+  }, []);
+
+  // Inactivity timer for PIN comfort lock
+  useEffect(() => {
+    if (!pinConfig?.enabled || isPinLocked) return;
+    const lockMs = Math.max(1, pinConfig.autoLockMinutes || 5) * 60_000;
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener('pointerdown', markActivity, { passive: true });
+    window.addEventListener('keydown', markActivity, { passive: true });
+    const interval = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= lockMs) {
+        setIsPinLocked(true);
+        setPinCryptoKey(null);
+      }
+    }, 15_000);
+    return () => {
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+      window.clearInterval(interval);
+    };
+  }, [pinConfig, isPinLocked]);
+
+  // Helper to reload offline queue
+  const refreshOfflineQueue = useCallback(async (key?: CryptoKey | null) => {
+    const list = await listOfflineOperations(key ?? pinCryptoKey);
+    setOfflineQueue(list);
+  }, [pinCryptoKey]);
+
+  // PIN methods
+  const unlockWithPin = useCallback(
+    async (pin: string): Promise<boolean> => {
+      const key = await verifyAndUnlockPin(pin);
+      if (!key) return false;
+      setPinCryptoKey(key);
+      setIsPinLocked(false);
+      lastActivityRef.current = Date.now();
+      await refreshOfflineQueue(key);
+      return true;
+    },
+    [refreshOfflineQueue]
+  );
+
+  const configurePin = useCallback(async (pin: string, autoLockMinutes: number = 5) => {
+    const key = await setLocalPin(pin, autoLockMinutes);
+    const cfg = await getPinConfig();
+    setPinConfig(cfg);
+    setPinCryptoKey(key);
+    setIsPinLocked(false);
+    lastActivityRef.current = Date.now();
+  }, []);
+
+  const removePin = useCallback(async () => {
+    await disableLocalPin();
+    setPinConfig(null);
+    setPinCryptoKey(null);
+    setIsPinLocked(false);
+  }, []);
+
+  const lockAppNow = useCallback(() => {
+    if (pinConfig?.enabled) {
+      setIsPinLocked(true);
+      setPinCryptoKey(null);
+    }
+  }, [pinConfig]);
+
+  // Helper: write audit log safely
+  const writeAuditLog = useCallback(
+    async (params: {
+      actionType: string;
+      targetCollection: string;
+      targetId: string;
+      summary: string;
+      details?: string;
+    }) => {
+      if (!user?.email || !deviceId) return;
+      const logId = makeId('log');
+      const payload = stripUndefined({
+        tenantId: TENANT_ID,
+        actionType: params.actionType,
+        actorEmail: user.email.toLowerCase(),
+        deviceId,
+        targetCollection: params.targetCollection,
+        targetId: params.targetId,
+        summary: params.summary.slice(0, 235),
+        details: params.details ? params.details.slice(0, 790) : undefined,
+        createdAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'auditLogs', logId), payload);
+    },
+    [user, deviceId]
+  );
+
+  // Express Server Enrollment (dédupliqué pour éviter toute course critique entre useEffect et bootstrap)
+  const enrollCurrentDevice = useCallback(
+    async (customLabel?: string) => {
+      if (!user || !deviceId) return;
+      if (enrollInFlightRef.current && !customLabel) {
+        return enrollInFlightRef.current;
+      }
+
+      const task = (async () => {
+        const idToken = await user.getIdToken();
+        const revokedIds = devicesRef.current
+          .filter((d) => d.status === 'revoked')
+          .map((d) => d.deviceId);
+        const minAuthTime = securityPolicyRef.current?.minAuthTimeSeconds || 0;
+
+        const res = await fetch('/api/auth/device/enroll', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            deviceId,
+            label: customLabel || defaultDeviceLabel(),
+            minAuthTimeSeconds: minAuthTime,
+            revokedDeviceIds: revokedIds,
+          }),
+        });
+
+        if (res.status === 403) {
+          const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+          if (body.code === 'DEVICE_REVOKED') {
+            setDeviceRevoked(true);
+            await purgeLocalVaultOnRevocation();
+            clearCachedDriveToken();
+            await signOut(auth);
+            return;
+          }
+          throw new Error(body.error || 'Accès appareil refusé.');
+        }
+
+        if (res.status === 401) {
+          const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+          if (body.code === 'SESSION_CUTOFF') {
+            setAccessDeniedReason(body.error || 'Session coupée par le propriétaire.');
+            await signOut(auth);
+            return;
+          }
+          throw new Error(body.error || 'Session invalide.');
+        }
+
+        if (!res.ok) {
+          throw new Error('Erreur lors de l’enrôlement serveur de l’appareil.');
+        }
+
+        const data = (await res.json()) as {
+          deviceId: string;
+          sessionEpoch: number;
+          deviceSessionToken: string;
+        };
+        setDeviceSessionToken(data.deviceSessionToken);
+
+        // Register / update in Firestore devices/{deviceId} BEFORE any tenant data writes
+        const deviceRef = doc(db, 'devices', deviceId);
+        const nowAbidjan = getCurrentAbidjanDateTime();
+        let existingSnap;
+        try {
+          existingSnap = await getDoc(deviceRef);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
+        }
+
+        if (!existingSnap.exists()) {
+          try {
+            await setDoc(
+              deviceRef,
+              stripUndefined({
+                tenantId: TENANT_ID,
+                deviceId,
+                label: customLabel || defaultDeviceLabel(),
+                userAgent: navigator.userAgent.slice(0, 280),
+                ownerUid: user.uid,
+                ownerEmail: user.email!.toLowerCase(),
+                status: 'active',
+                sessionEpoch: data.sessionEpoch || 1,
+                lastSeenAt: nowAbidjan,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, `devices/${deviceId}`);
+          }
+        } else {
+          const prev = existingSnap.data() as DeviceRecord;
+          if (prev.status === 'revoked') {
+            setDeviceRevoked(true);
+            await purgeLocalVaultOnRevocation();
+            clearCachedDriveToken();
+            await signOut(auth);
+            return;
+          }
+          try {
+            await updateDoc(
+              deviceRef,
+              stripUndefined({
+                label: customLabel || prev.label,
+                lastSeenAt: nowAbidjan,
+                updatedAt: serverTimestamp(),
+              })
+            );
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `devices/${deviceId}`);
+          }
+        }
+      })();
+
+      enrollInFlightRef.current = task;
+      try {
+        await task;
+      } finally {
+        if (enrollInFlightRef.current === task) {
+          enrollInFlightRef.current = null;
+        }
+      }
+    },
+    [user, deviceId]
+  );
+
+  // Express Gate helper before critical server writes
+  const verifyExpressGate = useCallback(async (): Promise<void> => {
+    if (!user || !deviceSessionToken) return;
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/operations/authorize', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+        'X-Device-Session': deviceSessionToken,
+      },
+      body: JSON.stringify({ deviceId }),
+    });
+    if (res.status === 403 || res.status === 401) {
+      const err = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+      if (err.code === 'DEVICE_REVOKED') {
+        setDeviceRevoked(true);
+        await purgeLocalVaultOnRevocation();
+        clearCachedDriveToken();
+        await signOut(auth);
+      }
+      throw new Error(err.error || 'Autorisation serveur refusée.');
+    }
+    if (!res.ok) {
+      throw new Error('Serveur de contrôle inaccessible.');
+    }
+  }, [user, deviceSessionToken, deviceId]);
+
+  // Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      setAuthError(null);
+      if (!firebaseUser) {
+        setUser(null);
+        setDeviceSessionToken(null);
+        setFirestoreReady(false);
+        setAuthLoading(false);
+        return;
+      }
+
+      const email = (firebaseUser.email || '').toLowerCase();
+      if (!firebaseUser.emailVerified) {
+        setAccessDeniedReason('Votre adresse Google doit être vérifiée pour accéder à CAP SAVOIR MANAGER.');
+        await signOut(auth);
+        setAuthLoading(false);
+        return;
+      }
+
+      // Check Firestore whitelist if not primary owner
+      if (email !== OWNER_EMAIL) {
+        try {
+          const authUserSnap = await getDoc(doc(db, 'authorizedUsers', email));
+          if (!authUserSnap.exists() || (authUserSnap.data() as AuthorizedUser).status !== 'active') {
+            setAccessDeniedReason(
+              `Accès refusé : le compte ${email} n'est pas autorisé par le propriétaire (${OWNER_EMAIL}).`
+            );
+            await signOut(auth);
+            setAuthLoading(false);
+            return;
+          }
+        } catch {
+          setAccessDeniedReason(`Accès refusé : compte non autorisé (${email}).`);
+          await signOut(auth);
+          setAuthLoading(false);
+          return;
+        }
+      }
+
+      // Check minAuthTime cutoff
+      try {
+        const secSnap = await getDoc(doc(db, 'settings', 'security'));
+        if (secSnap.exists()) {
+          const pol = secSnap.data() as SecurityPolicy;
+          const tokenRes = await firebaseUser.getIdTokenResult();
+          const authTimeSec = Math.floor(new Date(tokenRes.authTime).getTime() / 1000);
+          if (authTimeSec < pol.minAuthTimeSeconds) {
+            setAccessDeniedReason(
+              'Votre session a été coupée suite à une révocation d’urgence. Veuillez vous reconnecter avec Google.'
+            );
+            await signOut(auth);
+            setAuthLoading(false);
+            return;
+          }
+        }
+      } catch {
+        // Offline or security doc not yet seeded
+      }
+
+      setAccessDeniedReason(null);
+      setUser(firebaseUser);
+      await testFirestoreConnection();
+      setFirestoreReady(true);
+      setAuthLoading(false);
+    });
+    return () => unsub();
+  }, []);
+
+  // Enroll device automatically once user + deviceId ready & online
+  useEffect(() => {
+    if (!user || !deviceId || !isOnline || deviceRevoked) return;
+    if (deviceSessionToken) return;
+    enrollCurrentDevice().catch((err) => {
+      console.error('Device enrollment error:', err);
+    });
+  }, [user, deviceId, isOnline, deviceRevoked, deviceSessionToken, enrollCurrentDevice]);
+
+  // First-run automatic seed of SecurityPolicy, Owner AuthorizedUser, G1/G2/G3, TuitionRates (when clean DB)
+  const ensureInitialBootstrap = useCallback(
+    async (options?: { throwOnError?: boolean }) => {
+      if (!user || !deviceId) return;
+      if (initialBootstrapDoneRef.current) return;
+      if (bootstrapInFlightRef.current) {
+        return bootstrapInFlightRef.current;
+      }
+
+      const email = (user.email || '').toLowerCase();
+      if (email !== OWNER_EMAIL) return;
+
+      const task = (async () => {
+        // 1. Ensure device doc exists FIRST (required by isActiveDevice() in rules)
+        await enrollCurrentDevice();
+        const deviceSnap = await getDoc(doc(db, 'devices', deviceId));
+        if (!deviceSnap.exists()) {
+          throw new Error("L'enregistrement de cet appareil dans Firestore n'a pas pu être confirmé.");
+        }
+        if ((deviceSnap.data() as DeviceRecord).status === 'revoked') {
+          setDeviceRevoked(true);
+          await purgeLocalVaultOnRevocation();
+          await signOut(auth);
+          throw new Error('Cet appareil est révoqué.');
+        }
+
+        const today = getCurrentAbidjanDate();
+
+        // 2. Security Policy
+        const secRef = doc(db, 'settings', 'security');
+        if (!(await getDoc(secRef)).exists()) {
+          await setDoc(secRef, {
+            tenantId: TENANT_ID,
+            ownerEmail: OWNER_EMAIL,
+            minAuthTimeSeconds: 0,
+            updatedBy: email,
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // 3. Owner AuthorizedUser
+        const ownerRef = doc(db, 'authorizedUsers', OWNER_EMAIL);
+        if (!(await getDoc(ownerRef)).exists()) {
+          await setDoc(ownerRef, {
+            tenantId: TENANT_ID,
+            email: OWNER_EMAIL,
+            displayName: user.displayName || 'Propriétaire CAP SAVOIR',
+            role: 'owner',
+            status: 'active',
+            addedBy: OWNER_EMAIL,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // 4. Seed initial 9 TuitionRates if missing
+        for (const lvl of ACADEMIC_LEVELS) {
+          const rateId = `rate_${lvl}`;
+          const rateRef = doc(db, 'tuitionRates', rateId);
+          if (!(await getDoc(rateRef)).exists()) {
+            await setDoc(rateRef, {
+              tenantId: TENANT_ID,
+              level: lvl,
+              monthlyAmount: INITIAL_TUITION_RATES[lvl],
+              effectiveFromDate: today,
+              updatedBy: email,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        // 5. Seed G1, G2, G3 + initial groupScheduleHistory if missing
+        for (const seed of INITIAL_GROUPS_SEED) {
+          const grpRef = doc(db, 'groups', seed.id);
+          if (!(await getDoc(grpRef)).exists()) {
+            await setDoc(grpRef, {
+              tenantId: TENANT_ID,
+              code: seed.code,
+              name: seed.name,
+              levels: seed.levels,
+              capacity: seed.capacity,
+              room: seed.room,
+              activeDays: seed.activeDays,
+              startTime: seed.startTime,
+              endTime: seed.endTime,
+              effectiveFromDate: today,
+              isArchived: false,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            await setDoc(doc(db, 'groupScheduleHistory', `gsh_init_${seed.code}`), {
+              tenantId: TENANT_ID,
+              groupId: seed.id,
+              groupCode: seed.code,
+              days: seed.activeDays,
+              startTime: seed.startTime,
+              endTime: seed.endTime,
+              capacity: seed.capacity,
+              room: seed.room,
+              effectiveFromDate: today,
+              reason: 'Configuration initiale automatique CAP SAVOIR',
+              changedBy: email,
+              deviceId,
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+
+        initialBootstrapDoneRef.current = true;
+      })();
+
+      bootstrapInFlightRef.current = task;
+      try {
+        await task;
+      } catch (err) {
+        initialBootstrapDoneRef.current = false;
+        console.error('Initial bootstrap warning:', err);
+        if (options?.throwOnError) {
+          throw err;
+        }
+      } finally {
+        if (bootstrapInFlightRef.current === task) {
+          bootstrapInFlightRef.current = null;
+        }
+      }
+    },
+    [user, deviceId, enrollCurrentDevice]
+  );
+
+  useEffect(() => {
+    if (user && deviceId && firestoreReady && isOnline) {
+      ensureInitialBootstrap();
+    }
+  }, [user, deviceId, firestoreReady, isOnline, ensureInitialBootstrap]);
+
+  // Firestore real-time subscriptions (strictly filtered by tenantId == 'cap_savoir')
+  useEffect(() => {
+    if (!user || !firestoreReady) return;
+
+    const unsubs: Unsubscribe[] = [];
+    const pendingByCollection = new Map<string, Set<string>>();
+
+    const recomputePending = () => {
+      const merged = new Set<string>();
+      for (const s of pendingByCollection.values()) {
+        for (const id of s) merged.add(id);
+      }
+      setPendingServerIds(merged);
+    };
+
+    const subscribeCol = <T extends { id: string }>(
+      colName: string,
+      setter: React.Dispatch<React.SetStateAction<T[]>>
+    ) => {
+      const q = query(collection(db, colName), where('tenantId', '==', TENANT_ID));
+      const u = onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snap) => {
+          const items: T[] = [];
+          const colPending = new Set<string>();
+          snap.forEach((d) => {
+            if (d.metadata.hasPendingWrites) {
+              colPending.add(d.id);
+            }
+            items.push({ ...(d.data() as T), id: d.id });
+          });
+          pendingByCollection.set(colName, colPending);
+          recomputePending();
+          setter(items);
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, colName);
+        }
+      );
+      unsubs.push(u);
+    };
+
+    // Singletons
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'center'),
+        (snap) => {
+          setCenterSettings(snap.exists() ? ({ ...(snap.data() as CenterSettings), id: snap.id }) : null);
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'settings/center')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'security'),
+        (snap) => {
+          setSecurityPolicy(snap.exists() ? ({ ...(snap.data() as SecurityPolicy), id: snap.id }) : null);
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'settings/security')
+      )
+    );
+
+    subscribeCol<AuthorizedUser>('authorizedUsers', setAuthorizedUsers);
+    subscribeCol<DeviceRecord>('devices', setDevices);
+    subscribeCol<TuitionRate>('tuitionRates', setTuitionRates);
+    subscribeCol<RateHistory>('rateHistory', setRateHistory);
+    subscribeCol<Student>('students', setStudents);
+    subscribeCol<Group>('groups', setGroups);
+    subscribeCol<GroupScheduleHistory>('groupScheduleHistory', setGroupScheduleHistory);
+    subscribeCol<GroupAssignment>('groupAssignments', setGroupAssignments);
+    subscribeCol<CourseSession>('sessions', setSessions);
+    subscribeCol<AttendanceRecord>('attendances', setAttendances);
+    subscribeCol<AttendanceCorrection>('attendanceCorrections', setAttendanceCorrections);
+    subscribeCol<Invoice>('invoices', setInvoices);
+    subscribeCol<Payment>('payments', setPayments);
+    subscribeCol<PaymentAllocation>('paymentAllocations', setPaymentAllocations);
+    subscribeCol<StudentCredit>('studentCredits', setStudentCredits);
+    subscribeCol<Refund>('refunds', setRefunds);
+    subscribeCol<Expense>('expenses', setExpenses);
+    subscribeCol<OtherRevenue>('otherRevenues', setOtherRevenues);
+    subscribeCol<FinancialAdjustment>('financialAdjustments', setFinancialAdjustments);
+    subscribeCol<CashClosing>('cashClosings', setCashClosings);
+    subscribeCol<Prospect>('prospects', setProspects);
+    subscribeCol<ProspectFollowUp>('prospectFollowUps', setProspectFollowUps);
+    subscribeCol<AuditLog>('auditLogs', setAuditLogs);
+    subscribeCol<BackupRecord>('backupRecords', setBackupRecords);
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [user, firestoreReady]);
+
+  // Monitor devices collection for real-time revocation of CURRENT device
+  useEffect(() => {
+    if (!deviceId || devices.length === 0) return;
+    const current = devices.find((d) => d.deviceId === deviceId);
+    if (current && current.status === 'revoked') {
+      setDeviceRevoked(true);
+      purgeLocalVaultOnRevocation()
+        .then(() => {
+          clearCachedDriveToken();
+          return signOut(auth);
+        })
+        .catch(() => {});
+    }
+  }, [deviceId, devices]);
+
+  // Monitor authorizedUsers whitelist & sync to Express
+  useEffect(() => {
+    if (!user || !deviceSessionToken || authorizedUsers.length === 0) return;
+    const activeEmails = authorizedUsers.filter((u) => u.status === 'active').map((u) => u.email);
+    user
+      .getIdToken()
+      .then((idToken) =>
+        fetch('/api/auth/users/sync-whitelist', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+            'X-Device-Session': deviceSessionToken,
+          },
+          body: JSON.stringify({ activeEmails }),
+        })
+      )
+      .catch(() => {});
+  }, [user, deviceSessionToken, authorizedUsers]);
+
+  // Google Sign-In / Sign-Out
+  const signInWithGoogle = useCallback(async () => {
+    setAuthError(null);
+    setAccessDeniedReason(null);
+    setDeviceRevoked(false);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Échec de connexion Google.';
+      setAuthError(msg);
+      throw err;
+    }
+  }, []);
+
+  const signOutUser = useCallback(async () => {
+    clearCachedDriveToken();
+    setDriveTokenActive(false);
+    setDeviceSessionToken(null);
+    await signOut(auth);
+  }, []);
+
+  // Revoke another (or current) device
+  const revokeDevice = useCallback(
+    async (targetDeviceId: string) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const nowAbidjan = getCurrentAbidjanDateTime();
+      if (deviceSessionToken && isOnline) {
+        const idToken = await user.getIdToken();
+        await fetch('/api/auth/device/revoke', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+            'X-Device-Session': deviceSessionToken,
+          },
+          body: JSON.stringify({ targetDeviceId }),
+        });
+      }
+      const targetDoc = devices.find((d) => d.deviceId === targetDeviceId);
+      await updateDoc(doc(db, 'devices', targetDeviceId), {
+        status: 'revoked',
+        sessionEpoch: (targetDoc?.sessionEpoch || 1) + 1,
+        revokedAt: nowAbidjan,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog({
+        actionType: 'REVOKE_DEVICE',
+        targetCollection: 'devices',
+        targetId: targetDeviceId,
+        summary: `Révocation de l’appareil ${targetDoc?.label || targetDeviceId}`,
+      });
+    },
+    [user, deviceId, deviceSessionToken, isOnline, devices, writeAuditLog]
+  );
+
+  // Global emergency cut of all sessions
+  const cutAllSessionsGlobally = useCallback(async () => {
+    if (!user || !deviceId) throw new Error('Non authentifié.');
+    const tokenRes = await user.getIdTokenResult();
+    const cutoffSeconds = Math.floor(new Date(tokenRes.authTime).getTime() / 1000) + 1;
+    await updateDoc(doc(db, 'settings', 'security'), {
+      minAuthTimeSeconds: cutoffSeconds,
+      updatedBy: user.email!.toLowerCase(),
+      deviceId,
+      updatedAt: serverTimestamp(),
+    });
+    if (deviceSessionToken && isOnline) {
+      const idToken = await user.getIdToken();
+      await fetch('/api/auth/device/cut-all-sessions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+          'X-Device-Session': deviceSessionToken,
+        },
+      }).catch(() => {});
+    }
+    await writeAuditLog({
+      actionType: 'CUT_ALL_SESSIONS',
+      targetCollection: 'settings',
+      targetId: 'security',
+      summary: 'Coupure globale de toutes les sessions actives (récupération perte/vol)',
+    });
+  }, [user, deviceId, deviceSessionToken, isOnline, writeAuditLog]);
+
+  // Authorized users management
+  const addAuthorizedUser = useCallback(
+    async (emailInput: string, displayName: string, role: 'owner' | 'staff') => {
+      if (!user) throw new Error('Non authentifié.');
+      const email = emailInput.trim().toLowerCase();
+      if (!email || !email.includes('@')) throw new Error('Adresse e-mail Google invalide.');
+      await setDoc(doc(db, 'authorizedUsers', email), {
+        tenantId: TENANT_ID,
+        email,
+        displayName: displayName.trim() || email,
+        role,
+        status: 'active',
+        addedBy: user.email!.toLowerCase(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog({
+        actionType: 'ADD_AUTHORIZED_USER',
+        targetCollection: 'authorizedUsers',
+        targetId: email,
+        summary: `Autorisation du compte ${email} (${role})`,
+      });
+    },
+    [user, writeAuditLog]
+  );
+
+  const toggleAuthorizedUserStatus = useCallback(
+    async (emailInput: string, nextStatus: 'active' | 'revoked') => {
+      if (!user) throw new Error('Non authentifié.');
+      const email = emailInput.trim().toLowerCase();
+      if (email === OWNER_EMAIL && nextStatus === 'revoked') {
+        throw new Error('Le compte propriétaire principal ne peut jamais être révoqué.');
+      }
+      await updateDoc(doc(db, 'authorizedUsers', email), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog({
+        actionType: nextStatus === 'revoked' ? 'REVOKE_USER' : 'ACTIVATE_USER',
+        targetCollection: 'authorizedUsers',
+        targetId: email,
+        summary: `Changement statut compte ${email} -> ${nextStatus}`,
+      });
+    },
+    [user, writeAuditLog]
+  );
+
+  // Initial setup & Center Settings
+  const completeInitialSetup = useCallback(
+    async (input: {
+      centerName: string;
+      tagline?: string;
+      address?: string;
+      phone?: string;
+      email?: string;
+      lateDays: number;
+      suspensionDays: number;
+    }) => {
+      if (!user || !deviceId) throw new Error('Appareil non prêt.');
+      await ensureInitialBootstrap({ throwOnError: true });
+
+      const centerRef = doc(db, 'settings', 'center');
+      const existingSnap = await getDoc(centerRef);
+      const baseFields = stripUndefined({
+        tenantId: TENANT_ID,
+        centerName: input.centerName.trim() || 'CAP SAVOIR',
+        tagline: input.tagline?.trim() || 'COURS À DOMICILE SUR MESURE',
+        address: input.address?.trim() || undefined,
+        phone: input.phone?.trim() || undefined,
+        email: input.email?.trim() || undefined,
+        timezone: 'Africa/Abidjan',
+        currency: 'XOF',
+        lateDays: input.lateDays,
+        suspensionDays: input.suspensionDays,
+        schemaVersion: 1,
+        initialSetupDone: true,
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        if (!existingSnap.exists()) {
+          await setDoc(centerRef, {
+            ...baseFields,
+            createdAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(centerRef, baseFields);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'settings/center');
+      }
+
+      await writeAuditLog({
+        actionType: 'INITIAL_SETUP',
+        targetCollection: 'settings',
+        targetId: 'center',
+        summary: `Mise en service initiale du centre ${input.centerName}`,
+      });
+    },
+    [user, deviceId, ensureInitialBootstrap, writeAuditLog]
+  );
+
+  const updateCenterSettings = useCallback(
+    async (input: Partial<CenterSettings>) => {
+      if (!user || !deviceId || !centerSettings) throw new Error('Paramètres non initialisés.');
+      await updateDoc(
+        doc(db, 'settings', 'center'),
+        stripUndefined({
+          ...centerSettings,
+          ...input,
+          id: undefined,
+          tenantId: TENANT_ID,
+          timezone: 'Africa/Abidjan',
+          currency: 'XOF',
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await writeAuditLog({
+        actionType: 'UPDATE_CENTER_SETTINGS',
+        targetCollection: 'settings',
+        targetId: 'center',
+        summary: 'Mise à jour des paramètres du centre',
+      });
+    },
+    [user, deviceId, centerSettings, writeAuditLog]
+  );
+
+  const updateTuitionRate = useCallback(
+    async (input: {
+      level: AcademicLevel;
+      newAmount: number;
+      effectiveFromDate: string;
+      reason?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (input.newAmount <= 0) throw new Error('Le tarif mensuel doit être positif.');
+      const rateId = `rate_${input.level}`;
+      const existing = tuitionRates.find((r) => r.level === input.level);
+      const previousAmount = existing ? existing.monthlyAmount : INITIAL_TUITION_RATES[input.level];
+
+      const batch = writeBatch(db);
+      const rateRef = doc(db, 'tuitionRates', rateId);
+      if (existing) {
+        batch.update(rateRef, {
+          monthlyAmount: input.newAmount,
+          effectiveFromDate: input.effectiveFromDate,
+          updatedBy: user.email!.toLowerCase(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(rateRef, {
+          tenantId: TENANT_ID,
+          level: input.level,
+          monthlyAmount: input.newAmount,
+          effectiveFromDate: input.effectiveFromDate,
+          updatedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const histId = makeId('rhist');
+      batch.set(
+        doc(db, 'rateHistory', histId),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          level: input.level,
+          previousAmount,
+          newAmount: input.newAmount,
+          effectiveFromDate: input.effectiveFromDate,
+          reason: input.reason?.trim() || undefined,
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+
+      await writeAuditLog({
+        actionType: 'UPDATE_TUITION_RATE',
+        targetCollection: 'tuitionRates',
+        targetId: rateId,
+        summary: `Tarif ${input.level} : ${previousAmount} -> ${input.newAmount} FCFA (effet ${input.effectiveFromDate})`,
+      });
+    },
+    [user, deviceId, tuitionRates, writeAuditLog]
+  );
+
+  // Sync student suspension status automatically against J+15 Abidjan rules
+  const syncStudentStandingFromInvoices = useCallback(
+    async (student: Student, latestInvoices: Invoice[]) => {
+      if (!deviceId) return;
+      if (
+        student.status === 'preinscrit' ||
+        student.status === 'parti' ||
+        student.status === 'archive' ||
+        student.status === 'en_pause'
+      ) {
+        return;
+      }
+      const today = getCurrentAbidjanDate();
+      const lateDays = centerSettings?.lateDays || 5;
+      const suspensionDays = centerSettings?.suspensionDays || 15;
+      const standing = evaluateStudentDebtStanding(
+        latestInvoices.filter((i) => i.studentId === student.id),
+        today,
+        lateDays,
+        suspensionDays
+      );
+
+      if (standing.shouldBeSuspended && student.status !== 'suspendu') {
+        await updateDoc(doc(db, 'students', student.id), {
+          status: 'suspendu',
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (!standing.shouldBeSuspended && student.status === 'suspendu') {
+        await updateDoc(doc(db, 'students', student.id), {
+          status: 'actif',
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    },
+    [deviceId, centerSettings]
+  );
+
+  // Billing generation for a single student or all students
+  const runBillingGenerationForStudentList = useCallback(
+    async (targetStudents: Student[], currentInvoices: Invoice[]): Promise<number> => {
+      if (!deviceId || !user) return 0;
+      const today = getCurrentAbidjanDate();
+      let generatedCount = 0;
+
+      for (const st of targetStudents) {
+        const drafts = computeMissingCyclesForStudent(
+          st,
+          currentInvoices,
+          tuitionRates,
+          rateHistory,
+          today
+        );
+        if (drafts.length > 0) {
+          const batch = writeBatch(db);
+          const createdForStudent: Invoice[] = [];
+          for (const draft of drafts) {
+            const invId = `inv_${st.id}_${draft.cycleStartDate.replace(/-/g, '')}`;
+            const seq = currentInvoices.length + generatedCount + 1;
+            const invoiceNumber = `ECH-${today.slice(0, 4)}-${String(seq).padStart(4, '0')}`;
+            const invObj: Invoice = {
+              id: invId,
+              tenantId: TENANT_ID,
+              invoiceNumber,
+              studentId: st.id,
+              levelAtGeneration: draft.levelAtGeneration,
+              cycleStartDate: draft.cycleStartDate,
+              cycleEndDate: draft.cycleEndDate,
+              generatedDate: draft.generatedDate,
+              anchorDay: draft.anchorDay,
+              amountDue: draft.amountDue,
+              amountPaid: 0,
+              remainingAmount: draft.amountDue,
+              status: 'non_payee',
+              deviceId,
+            };
+            batch.set(doc(db, 'invoices', invId), {
+              ...stripUndefined(invObj as unknown as Record<string, unknown>),
+              id: undefined,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            createdForStudent.push(invObj);
+            generatedCount += 1;
+          }
+          await batch.commit();
+          await syncStudentStandingFromInvoices(st, [...currentInvoices, ...createdForStudent]);
+        } else {
+          await syncStudentStandingFromInvoices(st, currentInvoices);
+        }
+      }
+      return generatedCount;
+    },
+    [deviceId, user, tuitionRates, rateHistory, syncStudentStandingFromInvoices]
+  );
+
+  const runBillingGenerationForAll = useCallback(async (): Promise<number> => {
+    return runBillingGenerationForStudentList(students, invoices);
+  }, [runBillingGenerationForStudentList, students, invoices]);
+
+  // Auto-run billing check once per Abidjan date when online & center initialized
+  const lastBillingRunDateRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user || !deviceId || !centerSettings?.initialSetupDone || !isOnline) return;
+    const today = getCurrentAbidjanDate();
+    if (lastBillingRunDateRef.current === today || students.length === 0) return;
+    lastBillingRunDateRef.current = today;
+    runBillingGenerationForStudentList(students, invoices).catch((err) => {
+      console.error('Billing generation warning:', err);
+    });
+  }, [user, deviceId, centerSettings, isOnline, students, invoices, runBillingGenerationForStudentList]);
+
+  // Create Student
+  const createStudent = useCallback(
+    async (input: {
+      firstName: string;
+      lastName: string;
+      level: AcademicLevel;
+      groupId: string;
+      status: StudentStatus;
+      enrollmentDate: string;
+      courseStartDate: string;
+      guardianName: string;
+      guardianPhone: string;
+      guardianRelation?: string;
+      guardianEmail?: string;
+      neighborhood?: string;
+      phone?: string;
+      sourceProspectId?: string;
+      notes?: string;
+      forceAllowDuplicate?: boolean;
+    }): Promise<Student> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const normName = normalizeName(input.firstName, input.lastName);
+      const normGuardianPhone = normalizePhone(input.guardianPhone);
+
+      if (!input.forceAllowDuplicate) {
+        const dup = students.find(
+          (s) =>
+            s.fullNameNormalized === normName &&
+            normalizePhone(s.guardianPhone) === normGuardianPhone
+        );
+        if (dup) {
+          throw new Error(
+            `Doublon détecté : ${dup.firstName} ${dup.lastName} (${dup.matricule}) existe déjà avec ce numéro tuteur.`
+          );
+        }
+      }
+
+      const year = input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+      const existingYearNums = students
+        .map((s) => {
+          const m = new RegExp(`^CS-${year}-(\\d+)$`).exec(s.matricule);
+          return m ? Number(m[1]) : 0;
+        })
+        .filter((n) => n > 0);
+      const nextNum = (existingYearNums.length > 0 ? Math.max(...existingYearNums) : 0) + 1;
+      const matricule = `CS-${year}-${String(nextNum).padStart(3, '0')}`;
+      const studentId = makeId('stu');
+
+      const studentObj: Student = {
+        id: studentId,
+        tenantId: TENANT_ID,
+        matricule,
+        firstName: input.firstName.trim(),
+        lastName: input.lastName.trim(),
+        fullNameNormalized: normName,
+        neighborhood: input.neighborhood?.trim() || undefined,
+        phone: input.phone?.trim() || undefined,
+        level: input.level,
+        status: input.status,
+        groupId: input.groupId,
+        enrollmentDate: input.enrollmentDate,
+        courseStartDate: input.courseStartDate,
+        guardianName: input.guardianName.trim(),
+        guardianPhone: input.guardianPhone.trim(),
+        guardianRelation: input.guardianRelation?.trim() || undefined,
+        guardianEmail: input.guardianEmail?.trim() || undefined,
+        sourceProspectId: input.sourceProspectId,
+        notes: input.notes?.trim() || undefined,
+        deviceId,
+      };
+
+      const batch = writeBatch(db);
+      const firestoreStudentData = stripUndefined({
+        ...studentObj,
+        id: undefined,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'students', studentId), firestoreStudentData);
+
+      if (input.groupId) {
+        const grp = groups.find((g) => g.id === input.groupId);
+        const assignId = makeId('ga');
+        batch.set(doc(db, 'groupAssignments', assignId), {
+          tenantId: TENANT_ID,
+          studentId,
+          groupId: input.groupId,
+          groupCode: grp?.code || input.groupId,
+          startDate: input.courseStartDate,
+          reason: 'Affectation initiale à l’inscription',
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+
+      await writeAuditLog({
+        actionType: 'CREATE_STUDENT',
+        targetCollection: 'students',
+        targetId: studentId,
+        summary: `Inscription élève ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
+      });
+
+      // Immediately generate any due cycle up to today Abidjan
+      await runBillingGenerationForStudentList([studentObj], invoices);
+      return studentObj;
+    },
+    [user, deviceId, students, groups, invoices, writeAuditLog, runBillingGenerationForStudentList]
+  );
+
+  const updateStudent = useCallback(
+    async (studentId: string, updates: Partial<Student>, groupTransferReason?: string) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const current = students.find((s) => s.id === studentId);
+      if (!current) throw new Error('Élève introuvable.');
+
+      const merged: Student = {
+        ...current,
+        ...updates,
+        fullNameNormalized: normalizeName(
+          updates.firstName ?? current.firstName,
+          updates.lastName ?? current.lastName
+        ),
+        deviceId,
+      };
+
+      const batch = writeBatch(db);
+      batch.update(
+        doc(db, 'students', studentId),
+        stripUndefined({
+          ...merged,
+          id: undefined,
+          matricule: current.matricule,
+          tenantId: TENANT_ID,
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      // Handle group transfer preserving history
+      if (updates.groupId && updates.groupId !== current.groupId) {
+        const today = getCurrentAbidjanDate();
+        const openAssignments = groupAssignments.filter(
+          (a) => a.studentId === studentId && !a.endDate
+        );
+        for (const openA of openAssignments) {
+          batch.update(doc(db, 'groupAssignments', openA.id), {
+            endDate: today,
+            reason: groupTransferReason || 'Changement de groupe',
+            changedBy: user.email!.toLowerCase(),
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const nextGrp = groups.find((g) => g.id === updates.groupId);
+        const newAssignId = makeId('ga');
+        batch.set(doc(db, 'groupAssignments', newAssignId), {
+          tenantId: TENANT_ID,
+          studentId,
+          groupId: updates.groupId,
+          groupCode: nextGrp?.code || updates.groupId,
+          startDate: today,
+          reason: groupTransferReason || 'Changement de groupe',
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'UPDATE_STUDENT',
+        targetCollection: 'students',
+        targetId: studentId,
+        summary: `Modification dossier élève ${merged.firstName} ${merged.lastName} (${merged.matricule})`,
+      });
+    },
+    [user, deviceId, students, groupAssignments, groups, writeAuditLog]
+  );
+
+  const recordStudentDeparture = useCallback(
+    async (input: {
+      studentId: string;
+      effectiveDepartureDate: string;
+      departureReason: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const current = students.find((s) => s.id === input.studentId);
+      if (!current) throw new Error('Élève introuvable.');
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'students', input.studentId), {
+        status: 'parti',
+        effectiveDepartureDate: input.effectiveDepartureDate,
+        departureReason: input.departureReason.trim() || 'Départ déclaré',
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+
+      const openAssignments = groupAssignments.filter(
+        (a) => a.studentId === input.studentId && !a.endDate
+      );
+      for (const openA of openAssignments) {
+        batch.update(doc(db, 'groupAssignments', openA.id), {
+          endDate: input.effectiveDepartureDate,
+          reason: `Départ effectif : ${input.departureReason.trim()}`,
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'STUDENT_DEPARTURE',
+        targetCollection: 'students',
+        targetId: input.studentId,
+        summary: `Départ effectif ${current.firstName} ${current.lastName} au ${input.effectiveDepartureDate} (sans prorata, dettes conservées)`,
+      });
+    },
+    [user, deviceId, students, groupAssignments, writeAuditLog]
+  );
+
+  const toggleStudentArchive = useCallback(
+    async (studentId: string, archive: boolean) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const current = students.find((s) => s.id === studentId);
+      if (!current) throw new Error('Élève introuvable.');
+
+      if (archive) {
+        await updateDoc(doc(db, 'students', studentId), {
+          preArchiveStatus: current.status,
+          status: 'archive',
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(doc(db, 'students', studentId), {
+          status: current.preArchiveStatus || 'actif',
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await writeAuditLog({
+        actionType: archive ? 'ARCHIVE_STUDENT' : 'RESTORE_STUDENT',
+        targetCollection: 'students',
+        targetId: studentId,
+        summary: `${archive ? 'Archivage' : 'Réactivation'} de ${current.firstName} ${current.lastName}`,
+      });
+    },
+    [user, deviceId, students, writeAuditLog]
+  );
+
+  // Groups & Schedule History
+  const createGroup = useCallback(
+    async (input: {
+      code: string;
+      name: string;
+      levels: AcademicLevel[];
+      capacity: number;
+      room?: string;
+      teacherName?: string;
+      activeDays: number[];
+      startTime: string;
+      endTime: string;
+      effectiveFromDate: string;
+    }): Promise<Group> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const cleanCode = input.code.trim().toUpperCase();
+      if (groups.some((g) => g.code.toUpperCase() === cleanCode)) {
+        throw new Error(`Le code de groupe ${cleanCode} existe déjà.`);
+      }
+      const groupId = `group_${cleanCode}_${makeId('g').slice(-6)}`;
+      const grp: Group = {
+        id: groupId,
+        tenantId: TENANT_ID,
+        code: cleanCode,
+        name: input.name.trim(),
+        levels: input.levels,
+        capacity: input.capacity,
+        room: input.room?.trim() || undefined,
+        teacherName: input.teacherName?.trim() || undefined,
+        activeDays: input.activeDays,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        effectiveFromDate: input.effectiveFromDate,
+        isArchived: false,
+        deviceId,
+      };
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'groups', groupId),
+        stripUndefined({
+          ...grp,
+          id: undefined,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      batch.set(
+        doc(db, 'groupScheduleHistory', makeId('gsh')),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          groupId,
+          groupCode: cleanCode,
+          days: input.activeDays,
+          startTime: input.startTime,
+          endTime: input.endTime,
+          capacity: input.capacity,
+          room: input.room?.trim() || undefined,
+          effectiveFromDate: input.effectiveFromDate,
+          reason: 'Création du groupe',
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'CREATE_GROUP',
+        targetCollection: 'groups',
+        targetId: groupId,
+        summary: `Création groupe ${cleanCode} (${input.name})`,
+      });
+      return grp;
+    },
+    [user, deviceId, groups, writeAuditLog]
+  );
+
+  const updateGroupSchedule = useCallback(
+    async (input: {
+      groupId: string;
+      name?: string;
+      levels?: AcademicLevel[];
+      capacity: number;
+      room?: string;
+      teacherName?: string;
+      activeDays: number[];
+      startTime: string;
+      endTime: string;
+      effectiveFromDate: string;
+      reason: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const existing = groups.find((g) => g.id === input.groupId);
+      if (!existing) throw new Error('Groupe introuvable.');
+
+      const batch = writeBatch(db);
+      batch.update(
+        doc(db, 'groups', input.groupId),
+        stripUndefined({
+          name: input.name?.trim() || existing.name,
+          levels: input.levels && input.levels.length > 0 ? input.levels : existing.levels,
+          capacity: input.capacity,
+          room: input.room?.trim() || undefined,
+          teacherName: input.teacherName?.trim() || undefined,
+          activeDays: input.activeDays,
+          startTime: input.startTime,
+          endTime: input.endTime,
+          effectiveFromDate: input.effectiveFromDate,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      batch.set(
+        doc(db, 'groupScheduleHistory', makeId('gsh')),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          groupId: input.groupId,
+          groupCode: existing.code,
+          days: input.activeDays,
+          startTime: input.startTime,
+          endTime: input.endTime,
+          capacity: input.capacity,
+          room: input.room?.trim() || undefined,
+          effectiveFromDate: input.effectiveFromDate,
+          reason: input.reason.trim() || 'Modification d’horaire',
+          changedBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'UPDATE_GROUP_SCHEDULE',
+        targetCollection: 'groups',
+        targetId: input.groupId,
+        summary: `Nouvel horaire ${existing.code} à effet du ${input.effectiveFromDate} (séances passées préservées)`,
+      });
+    },
+    [user, deviceId, groups, writeAuditLog]
+  );
+
+  const ensureSessionsForRange = useCallback(
+    async (dateStart: string, dateEnd: string): Promise<number> => {
+      if (!user || !deviceId) return 0;
+      const activeGroups = groups.filter((g) => !g.isArchived);
+      if (activeGroups.length === 0) return 0;
+
+      const existingKeys = new Set(sessions.map((s) => `${s.groupId}_${s.date}`));
+      let created = 0;
+      const batch = writeBatch(db);
+
+      const startMs = Date.parse(`${dateStart}T00:00:00Z`);
+      const endMs = Date.parse(`${dateEnd}T00:00:00Z`);
+      for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
+        const d = new Date(ms);
+        const isoDate = d.toISOString().slice(0, 10);
+        const dow = d.getUTCDay();
+
+        for (const grp of activeGroups) {
+          const sched = resolveScheduleForDate(grp, groupScheduleHistory, isoDate);
+          if (!sched.days.includes(dow)) continue;
+          const key = `${grp.id}_${isoDate}`;
+          if (existingKeys.has(key)) continue;
+
+          const sessionId = `sess_${grp.id}_${isoDate.replace(/-/g, '')}`;
+          batch.set(
+            doc(db, 'sessions', sessionId),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              groupId: grp.id,
+              groupCode: grp.code,
+              date: isoDate,
+              startTime: sched.startTime,
+              endTime: sched.endTime,
+              room: sched.room,
+              status: 'prevue',
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          existingKeys.add(key);
+          created += 1;
+        }
+      }
+
+      if (created > 0) {
+        await batch.commit();
+      }
+      return created;
+    },
+    [user, deviceId, groups, sessions, groupScheduleHistory]
+  );
+
+  const updateSessionStatus = useCallback(
+    async (input: {
+      sessionId: string;
+      status: SessionStatus;
+      rescheduledToDate?: string;
+      newStartTime?: string;
+      newEndTime?: string;
+      newRoom?: string;
+      reason: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const sess = sessions.find((s) => s.id === input.sessionId);
+      if (!sess) throw new Error('Séance introuvable.');
+
+      const batch = writeBatch(db);
+      batch.update(
+        doc(db, 'sessions', input.sessionId),
+        stripUndefined({
+          status: input.status,
+          rescheduledToDate: input.rescheduledToDate || undefined,
+          startTime: input.newStartTime || sess.startTime,
+          endTime: input.newEndTime || sess.endTime,
+          room: input.newRoom || sess.room,
+          reason: input.reason.trim(),
+          modifiedBy: user.email!.toLowerCase(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      // If postponed to another date, create replacement session
+      if (input.status === 'reportee' && input.rescheduledToDate) {
+        const repId = `sess_rep_${sess.groupId}_${input.rescheduledToDate.replace(/-/g, '')}`;
+        batch.set(
+          doc(db, 'sessions', repId),
+          stripUndefined({
+            tenantId: TENANT_ID,
+            groupId: sess.groupId,
+            groupCode: sess.groupCode,
+            date: input.rescheduledToDate,
+            startTime: input.newStartTime || sess.startTime,
+            endTime: input.newEndTime || sess.endTime,
+            room: input.newRoom || sess.room,
+            status: 'prevue',
+            rescheduledFromSessionId: sess.id,
+            reason: `Report du ${sess.date} : ${input.reason.trim()}`,
+            modifiedBy: user.email!.toLowerCase(),
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'UPDATE_SESSION_STATUS',
+        targetCollection: 'sessions',
+        targetId: input.sessionId,
+        summary: `Séance ${sess.groupCode} (${sess.date}) -> ${input.status} (${input.reason})`,
+      });
+    },
+    [user, deviceId, sessions, writeAuditLog]
+  );
+
+  const recordCenterClosure = useCallback(
+    async (input: { date: string; reason: string }): Promise<number> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureSessionsForRange(input.date, input.date);
+      const daySessions = sessions.filter((s) => s.date === input.date && s.status !== 'annulee');
+      const batch = writeBatch(db);
+      for (const s of daySessions) {
+        batch.update(doc(db, 'sessions', s.id), {
+          status: 'annulee',
+          isCenterClosure: true,
+          reason: `Fermeture centre : ${input.reason.trim()}`,
+          modifiedBy: user.email!.toLowerCase(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (daySessions.length > 0) {
+        await batch.commit();
+      }
+      await writeAuditLog({
+        actionType: 'CENTER_CLOSURE',
+        targetCollection: 'sessions',
+        targetId: input.date,
+        summary: `Fermeture exceptionnelle du ${input.date} (${daySessions.length} séances annulées) : ${input.reason}`,
+      });
+      return daySessions.length;
+    },
+    [user, deviceId, ensureSessionsForRange, sessions, writeAuditLog]
+  );
+
+  // Execute a single payment atomically against Firestore (idempotent via operations/{operationId})
+  const executePaymentTransaction = useCallback(
+    async (payload: {
+      operationId: string;
+      paymentId: string;
+      receiptNumber: string;
+      studentId: string;
+      cashReceived: number;
+      creditToUse: number;
+      allocations: AllocationSelection[];
+      method: PaymentMethod;
+      externalRef?: string;
+      paymentDate: string;
+      paymentDateTimeAbidjan: string;
+      notes?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      await verifyExpressGate();
+
+      const opRef = doc(db, 'operations', payload.operationId);
+      const createdPayment = await runTransaction(db, async (tx) => {
+        const existingOp = await tx.get(opRef);
+        if (existingOp.exists()) {
+          const existingPaySnap = await tx.get(doc(db, 'payments', payload.paymentId));
+          if (existingPaySnap.exists()) {
+            return { ...(existingPaySnap.data() as Payment), id: existingPaySnap.id };
+          }
+          throw new Error('Opération déjà enregistrée côté serveur.');
+        }
+
+        // Read fresh invoices & credits inside transaction
+        const freshInvoices: Invoice[] = [];
+        for (const alloc of payload.allocations) {
+          const invSnap = await tx.get(doc(db, 'invoices', alloc.invoiceId));
+          if (!invSnap.exists()) throw new Error(`Échéance introuvable : ${alloc.invoiceId}`);
+          freshInvoices.push({ ...(invSnap.data() as Invoice), id: invSnap.id });
+        }
+
+        const studentCreditsCandidates = studentCredits.filter(
+          (c) => c.studentId === payload.studentId && c.status === 'disponible' && c.remainingAmount > 0
+        );
+        const freshCredits: StudentCredit[] = [];
+        for (const c of studentCreditsCandidates) {
+          const cSnap = await tx.get(doc(db, 'studentCredits', c.id));
+          if (cSnap.exists()) {
+            freshCredits.push({ ...(cSnap.data() as StudentCredit), id: cSnap.id });
+          }
+        }
+
+        const plan = buildValidatedPaymentPlan({
+          studentId: payload.studentId,
+          studentInvoices: freshInvoices,
+          availableCredits: freshCredits,
+          cashReceived: payload.cashReceived,
+          creditToUse: payload.creditToUse,
+          allocations: payload.allocations,
+        });
+
+        const payDoc: Payment = {
+          id: payload.paymentId,
+          tenantId: TENANT_ID,
+          receiptNumber: payload.receiptNumber,
+          studentId: payload.studentId,
+          paymentType: plan.paymentType,
+          primaryInvoiceId: plan.primaryInvoiceId,
+          amountCashReceived: plan.cashReceived,
+          creditApplied: plan.creditApplied,
+          totalSettled: plan.totalSettled,
+          overpaymentCreditGenerated: plan.overpaymentCreditGenerated,
+          refundedAmount: 0,
+          method: payload.method,
+          externalRef: payload.externalRef?.trim() || undefined,
+          paymentDate: payload.paymentDate,
+          paymentDateTimeAbidjan: payload.paymentDateTimeAbidjan,
+          printCount: 1,
+          status: 'valide',
+          notes: payload.notes?.trim() || undefined,
+          operationId: payload.operationId,
+          deviceId,
+          createdBy: user.email!.toLowerCase(),
+        };
+
+        tx.set(
+          doc(db, 'payments', payload.paymentId),
+          stripUndefined({
+            ...payDoc,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        for (const alloc of plan.normalizedAllocations) {
+          tx.update(doc(db, 'invoices', alloc.invoiceId), {
+            amountPaid: alloc.newPaid,
+            remainingAmount: alloc.newRemaining,
+            status: alloc.newStatus,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          const allocId = makeId('pal');
+          tx.set(doc(db, 'paymentAllocations', allocId), {
+            tenantId: TENANT_ID,
+            paymentId: payload.paymentId,
+            invoiceId: alloc.invoiceId,
+            studentId: payload.studentId,
+            amountAllocated: alloc.amountAllocated,
+            allocationSource: 'payment',
+            deviceId,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        for (const ded of plan.creditDeductions) {
+          tx.update(doc(db, 'studentCredits', ded.creditId), {
+            remainingAmount: ded.newRemaining,
+            status: ded.newStatus,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (plan.overpaymentCreditGenerated > 0) {
+          const credId = makeId('cred');
+          tx.set(doc(db, 'studentCredits', credId), {
+            tenantId: TENANT_ID,
+            studentId: payload.studentId,
+            sourcePaymentId: payload.paymentId,
+            initialAmount: plan.overpaymentCreditGenerated,
+            remainingAmount: plan.overpaymentCreditGenerated,
+            status: 'disponible',
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(opRef, {
+          tenantId: TENANT_ID,
+          operationId: payload.operationId,
+          operationType: 'payment_create',
+          targetCollection: 'payments',
+          targetId: payload.paymentId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: payload.paymentDateTimeAbidjan,
+          createdAt: serverTimestamp(),
+        });
+
+        return payDoc;
+      });
+
+      const stu = students.find((s) => s.id === payload.studentId);
+      if (stu) {
+        const updatedInvs = invoices.map((inv) => {
+          const match = payload.allocations.find((a) => a.invoiceId === inv.id);
+          if (!match) return inv;
+          const nextPaid = inv.amountPaid + match.amount;
+          const nextRem = inv.amountDue - nextPaid;
+          return {
+            ...inv,
+            amountPaid: nextPaid,
+            remainingAmount: nextRem,
+            status: (nextRem === 0 ? 'payee' : 'partielle') as Invoice['status'],
+          };
+        });
+        await syncStudentStandingFromInvoices(stu, updatedInvs);
+      }
+
+      await writeAuditLog({
+        actionType: 'CREATE_PAYMENT',
+        targetCollection: 'payments',
+        targetId: payload.paymentId,
+        summary: `Encaissement ${payload.receiptNumber} (${payload.cashReceived} FCFA) pour ${stu ? `${stu.firstName} ${stu.lastName}` : payload.studentId}`,
+      });
+
+      return createdPayment;
+    },
+    [
+      user,
+      deviceId,
+      verifyExpressGate,
+      studentCredits,
+      students,
+      invoices,
+      syncStudentStandingFromInvoices,
+      writeAuditLog,
+    ]
+  );
+
+  // Execute attendance mark atomically with version conflict check
+  const executeAttendanceTransaction = useCallback(
+    async (payload: {
+      operationId: string;
+      attendanceId: string;
+      sessionId: string;
+      groupId: string;
+      studentId: string;
+      date: string;
+      status: AttendanceStatus;
+      expectedVersion: number;
+      note?: string;
+      correctionReason?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const opRef = doc(db, 'operations', payload.operationId);
+      const attRef = doc(db, 'attendances', payload.attendanceId);
+
+      await runTransaction(db, async (tx) => {
+        const existingOp = await tx.get(opRef);
+        if (existingOp.exists()) return;
+
+        const existingAttSnap = await tx.get(attRef);
+        if (!existingAttSnap.exists()) {
+          tx.set(
+            attRef,
+            stripUndefined({
+              tenantId: TENANT_ID,
+              sessionId: payload.sessionId,
+              groupId: payload.groupId,
+              studentId: payload.studentId,
+              date: payload.date,
+              status: payload.status,
+              note: payload.note?.trim() || undefined,
+              version: 1,
+              operationId: payload.operationId,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        } else {
+          const prev = existingAttSnap.data() as AttendanceRecord;
+          if (payload.expectedVersion > 0 && prev.version !== payload.expectedVersion) {
+            throw new Error(
+              `CONFLICT:Présence modifiée entre-temps sur un autre appareil (version serveur ${prev.version}, attendue ${payload.expectedVersion}).`
+            );
+          }
+          const nextVersion = prev.version + 1;
+          tx.update(
+            attRef,
+            stripUndefined({
+              status: payload.status,
+              note: payload.note?.trim() || undefined,
+              version: nextVersion,
+              operationId: payload.operationId,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            })
+          );
+          if (prev.status !== payload.status) {
+            tx.set(doc(db, 'attendanceCorrections', makeId('attc')), {
+              tenantId: TENANT_ID,
+              attendanceId: payload.attendanceId,
+              sessionId: payload.sessionId,
+              studentId: payload.studentId,
+              previousStatus: prev.status,
+              newStatus: payload.status,
+              reason: payload.correctionReason?.trim() || 'Correction de pointage',
+              correctedBy: user.email!.toLowerCase(),
+              deviceId,
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+
+        // Also mark session as 'realisee' if currently 'prevue'
+        const sessRef = doc(db, 'sessions', payload.sessionId);
+        const sessSnap = await tx.get(sessRef);
+        if (sessSnap.exists() && (sessSnap.data() as CourseSession).status === 'prevue') {
+          tx.update(sessRef, {
+            status: 'realisee',
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(opRef, {
+          tenantId: TENANT_ID,
+          operationId: payload.operationId,
+          operationType: 'attendance_mark',
+          targetCollection: 'attendances',
+          targetId: payload.attendanceId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: getCurrentAbidjanDateTime(),
+          createdAt: serverTimestamp(),
+        });
+      });
+    },
+    [user, deviceId]
+  );
+
+  // Sync offline queue sequentially when back online
+  const syncOfflineQueue = useCallback(async () => {
+    if (!user || !deviceId || !isOnline || isSyncingQueue) return;
+    const ops = await listOfflineOperations(pinCryptoKey);
+    if (ops.length === 0) return;
+
+    setIsSyncingQueue(true);
+    try {
+      for (const op of ops) {
+        if (op.status === 'conflict') continue;
+        try {
+          if (op.kind === 'payment_create') {
+            await executePaymentTransaction(
+              op.payload as Parameters<typeof executePaymentTransaction>[0]
+            );
+          } else if (op.kind === 'attendance_mark') {
+            await executeAttendanceTransaction(
+              op.payload as Parameters<typeof executeAttendanceTransaction>[0]
+            );
+          } else if (op.kind === 'expense_create') {
+            await verifyExpressGate();
+            const p = op.payload as unknown as Expense & { id: string };
+            await runTransaction(db, async (tx) => {
+              const opRef = doc(db, 'operations', op.operationId);
+              if ((await tx.get(opRef)).exists()) return;
+              tx.set(
+                doc(db, 'expenses', p.id),
+                stripUndefined({
+                  ...p,
+                  id: undefined,
+                  pendingServer: undefined,
+                  deviceId,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+              tx.set(opRef, {
+                tenantId: TENANT_ID,
+                operationId: op.operationId,
+                operationType: 'expense_create',
+                targetCollection: 'expenses',
+                targetId: p.id,
+                deviceId,
+                actorUid: user.uid,
+                clientTimestamp: op.createdAtAbidjan,
+                createdAt: serverTimestamp(),
+              });
+            });
+          } else if (op.kind === 'revenue_create') {
+            await verifyExpressGate();
+            const p = op.payload as unknown as OtherRevenue & { id: string };
+            await runTransaction(db, async (tx) => {
+              const opRef = doc(db, 'operations', op.operationId);
+              if ((await tx.get(opRef)).exists()) return;
+              tx.set(
+                doc(db, 'otherRevenues', p.id),
+                stripUndefined({
+                  ...p,
+                  id: undefined,
+                  pendingServer: undefined,
+                  deviceId,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+              tx.set(opRef, {
+                tenantId: TENANT_ID,
+                operationId: op.operationId,
+                operationType: 'revenue_create',
+                targetCollection: 'otherRevenues',
+                targetId: p.id,
+                deviceId,
+                actorUid: user.uid,
+                clientTimestamp: op.createdAtAbidjan,
+                createdAt: serverTimestamp(),
+              });
+            });
+          }
+          await removeOfflineOperation(op.operationId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isConflict =
+            msg.startsWith('CONFLICT:') ||
+            msg.includes('soldée') ||
+            msg.includes('dépasse le solde');
+          await enqueueOfflineOperation(
+            {
+              ...op,
+              status: isConflict ? 'conflict' : 'failed',
+              errorMessage: msg.replace(/^CONFLICT:/, ''),
+              conflictDetails: isConflict ? msg.replace(/^CONFLICT:/, '') : undefined,
+              attempts: op.attempts + 1,
+            },
+            pinCryptoKey
+          );
+        }
+      }
+      await refreshOfflineQueue();
+    } finally {
+      setIsSyncingQueue(false);
+    }
+  }, [
+    user,
+    deviceId,
+    isOnline,
+    isSyncingQueue,
+    pinCryptoKey,
+    executePaymentTransaction,
+    executeAttendanceTransaction,
+    verifyExpressGate,
+    refreshOfflineQueue,
+  ]);
+
+  useEffect(() => {
+    if (isOnline && user && deviceSessionToken && !isPinLocked) {
+      syncOfflineQueue().catch(() => {});
+    }
+  }, [isOnline, user, deviceSessionToken, isPinLocked, syncOfflineQueue]);
+
+  const discardOfflineOperation = useCallback(
+    async (operationId: string) => {
+      await removeOfflineOperation(operationId);
+      await refreshOfflineQueue();
+    },
+    [refreshOfflineQueue]
+  );
+
+  const resolveConflictWithOverwrite = useCallback(
+    async (operationId: string) => {
+      const ops = await listOfflineOperations(pinCryptoKey);
+      const target = ops.find((o) => o.operationId === operationId);
+      if (!target) return;
+      if (target.kind === 'attendance_mark') {
+        const p = target.payload as {
+          attendanceId: string;
+          status: AttendanceStatus;
+          note?: string;
+        };
+        const current = attendances.find((a) => a.id === p.attendanceId);
+        await enqueueOfflineOperation(
+          {
+            ...target,
+            status: 'pending_server',
+            errorMessage: undefined,
+            conflictDetails: undefined,
+            payload: {
+              ...target.payload,
+              expectedVersion: current ? current.version : 0,
+              correctionReason: 'Résolution manuelle de conflit hors ligne',
+            },
+          },
+          pinCryptoKey
+        );
+        await refreshOfflineQueue();
+        await syncOfflineQueue();
+      }
+    },
+    [pinCryptoKey, attendances, refreshOfflineQueue, syncOfflineQueue]
+  );
+
+  // Attendance Actions
+  const markAttendance = useCallback(
+    async (input: {
+      sessionId: string;
+      groupId: string;
+      studentId: string;
+      date: string;
+      status: AttendanceStatus;
+      note?: string;
+      correctionReason?: string;
+    }): Promise<{ queuedOffline: boolean }> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const attendanceId = `att_${input.sessionId}_${input.studentId}`;
+      const existing = attendances.find((a) => a.id === attendanceId);
+      const operationId = makeId('opatt');
+      const payload = {
+        operationId,
+        attendanceId,
+        sessionId: input.sessionId,
+        groupId: input.groupId,
+        studentId: input.studentId,
+        date: input.date,
+        status: input.status,
+        expectedVersion: existing ? existing.version : 0,
+        note: input.note,
+        correctionReason: input.correctionReason,
+      };
+
+      if (!isOnline) {
+        await enqueueOfflineOperation(
+          {
+            operationId,
+            kind: 'attendance_mark',
+            payload,
+            createdAtAbidjan: getCurrentAbidjanDateTime(),
+            status: 'pending_server',
+            attempts: 0,
+          },
+          pinCryptoKey
+        );
+        await refreshOfflineQueue();
+        return { queuedOffline: true };
+      }
+
+      await executeAttendanceTransaction(payload);
+      return { queuedOffline: false };
+    },
+    [
+      user,
+      deviceId,
+      attendances,
+      isOnline,
+      pinCryptoKey,
+      refreshOfflineQueue,
+      executeAttendanceTransaction,
+    ]
+  );
+
+  const markAllPresentForSession = useCallback(
+    async (session: CourseSession): Promise<{ count: number; queuedOffline: boolean }> => {
+      const eligibleStudents = students.filter(
+        (s) =>
+          s.groupId === session.groupId &&
+          s.status !== 'preinscrit' &&
+          s.status !== 'parti' &&
+          s.status !== 'archive'
+      );
+      let queuedAny = false;
+      for (const stu of eligibleStudents) {
+        const res = await markAttendance({
+          sessionId: session.id,
+          groupId: session.groupId,
+          studentId: stu.id,
+          date: session.date,
+          status: 'present',
+        });
+        if (res.queuedOffline) queuedAny = true;
+      }
+      return { count: eligibleStudents.length, queuedOffline: queuedAny };
+    },
+    [students, markAttendance]
+  );
+
+  // Payments, Refunds, Expenses, Other Revenues, Adjustments, Cash Closings
+  const recordPayment = useCallback(
+    async (input: {
+      studentId: string;
+      cashReceived: number;
+      creditToUse: number;
+      allocations: AllocationSelection[];
+      method: PaymentMethod;
+      externalRef?: string;
+      paymentDate: string;
+      notes?: string;
+    }): Promise<{ payment: Payment; queuedOffline: boolean }> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+
+      // Pre-validate locally first (prevents invalid offline queueing)
+      const studentInvoices = invoices.filter((i) => i.studentId === input.studentId);
+      const studentCreds = studentCredits.filter((c) => c.studentId === input.studentId);
+      const previewPlan = buildValidatedPaymentPlan({
+        studentId: input.studentId,
+        studentInvoices,
+        availableCredits: studentCreds,
+        cashReceived: input.cashReceived,
+        creditToUse: input.creditToUse,
+        allocations: input.allocations,
+      });
+
+      const operationId = makeId('oppay');
+      const paymentId = makeId('pay');
+      const year = input.paymentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+      const seq = payments.length + offlineQueue.filter((o) => o.kind === 'payment_create').length + 1;
+      const receiptNumber = `REC-${year}-${String(seq).padStart(4, '0')}`;
+      const paymentDateTimeAbidjan = getCurrentAbidjanDateTime();
+
+      const txPayload = {
+        operationId,
+        paymentId,
+        receiptNumber,
+        studentId: input.studentId,
+        cashReceived: input.cashReceived,
+        creditToUse: input.creditToUse,
+        allocations: input.allocations,
+        method: input.method,
+        externalRef: input.externalRef,
+        paymentDate: input.paymentDate,
+        paymentDateTimeAbidjan,
+        notes: input.notes,
+      };
+
+      const provisionalPayment: Payment = {
+        id: paymentId,
+        tenantId: TENANT_ID,
+        receiptNumber,
+        studentId: input.studentId,
+        paymentType: previewPlan.paymentType,
+        primaryInvoiceId: previewPlan.primaryInvoiceId,
+        amountCashReceived: previewPlan.cashReceived,
+        creditApplied: previewPlan.creditApplied,
+        totalSettled: previewPlan.totalSettled,
+        overpaymentCreditGenerated: previewPlan.overpaymentCreditGenerated,
+        refundedAmount: 0,
+        method: input.method,
+        externalRef: input.externalRef?.trim() || undefined,
+        paymentDate: input.paymentDate,
+        paymentDateTimeAbidjan,
+        printCount: 1,
+        status: 'valide',
+        notes: input.notes?.trim() || undefined,
+        operationId,
+        deviceId,
+        createdBy: user.email!.toLowerCase(),
+        pendingServer: true,
+      };
+
+      if (!isOnline) {
+        await enqueueOfflineOperation(
+          {
+            operationId,
+            kind: 'payment_create',
+            payload: txPayload,
+            createdAtAbidjan: paymentDateTimeAbidjan,
+            status: 'pending_server',
+            attempts: 0,
+          },
+          pinCryptoKey
+        );
+        await refreshOfflineQueue();
+        return { payment: provisionalPayment, queuedOffline: true };
+      }
+
+      const confirmed = await executePaymentTransaction(txPayload);
+      return { payment: confirmed, queuedOffline: false };
+    },
+    [
+      user,
+      deviceId,
+      invoices,
+      studentCredits,
+      payments.length,
+      offlineQueue,
+      isOnline,
+      pinCryptoKey,
+      refreshOfflineQueue,
+      executePaymentTransaction,
+    ]
+  );
+
+  const incrementPaymentPrintCount = useCallback(
+    async (paymentId: string) => {
+      if (!user || !deviceId) return;
+      const p = payments.find((item) => item.id === paymentId);
+      if (!p) return;
+      await updateDoc(doc(db, 'payments', paymentId), {
+        printCount: p.printCount + 1,
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [user, deviceId, payments]
+  );
+
+  const recordRefund = useCallback(
+    async (input: {
+      paymentId: string;
+      amount: number;
+      method: PaymentMethod;
+      externalRef?: string;
+      reason: string;
+      refundDate: string;
+    }): Promise<Refund> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      await verifyExpressGate();
+
+      const targetPayment = payments.find((p) => p.id === input.paymentId);
+      if (!targetPayment) throw new Error('Paiement source introuvable.');
+      const maxRefundable = getMaxRefundableAmount(targetPayment, refunds);
+      if (input.amount <= 0 || input.amount > maxRefundable) {
+        throw new Error(
+          `Montant remboursable invalide : maximum autorisé ${maxRefundable.toLocaleString('fr-FR')} FCFA.`
+        );
+      }
+
+      const refundId = makeId('ref');
+      const operationId = makeId('opref');
+      const year = input.refundDate.slice(0, 4);
+      const refundReceiptNumber = `RMB-${year}-${String(refunds.length + 1).padStart(4, '0')}`;
+
+      const refObj: Refund = {
+        id: refundId,
+        tenantId: TENANT_ID,
+        refundReceiptNumber,
+        studentId: targetPayment.studentId,
+        paymentId: targetPayment.id,
+        amount: input.amount,
+        method: input.method,
+        externalRef: input.externalRef?.trim() || undefined,
+        reason: input.reason.trim(),
+        refundDate: input.refundDate,
+        operationId,
+        deviceId,
+        createdBy: user.email!.toLowerCase(),
+      };
+
+      await runTransaction(db, async (tx) => {
+        const payRef = doc(db, 'payments', targetPayment.id);
+        const paySnap = await tx.get(payRef);
+        if (!paySnap.exists()) throw new Error('Paiement introuvable.');
+        const freshPay = paySnap.data() as Payment;
+        if (freshPay.refundedAmount + input.amount > freshPay.amountCashReceived) {
+          throw new Error('Dépassement du montant net encaissé.');
+        }
+
+        tx.update(payRef, {
+          refundedAmount: freshPay.refundedAmount + input.amount,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(
+          doc(db, 'refunds', refundId),
+          stripUndefined({
+            ...refObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+          })
+        );
+
+        tx.set(doc(db, 'operations', operationId), {
+          tenantId: TENANT_ID,
+          operationId,
+          operationType: 'refund_create',
+          targetCollection: 'refunds',
+          targetId: refundId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: getCurrentAbidjanDateTime(),
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      await writeAuditLog({
+        actionType: 'CREATE_REFUND',
+        targetCollection: 'refunds',
+        targetId: refundId,
+        summary: `Remboursement ${refundReceiptNumber} de ${input.amount} FCFA sur ${targetPayment.receiptNumber}`,
+      });
+
+      return refObj;
+    },
+    [user, deviceId, verifyExpressGate, payments, refunds, writeAuditLog]
+  );
+
+  const recordExpense = useCallback(
+    async (input: {
+      category: string;
+      description: string;
+      amount: number;
+      method: PaymentMethod;
+      expenseDate: string;
+    }): Promise<{ expense: Expense; queuedOffline: boolean }> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (input.amount <= 0) throw new Error('Le montant de la dépense doit être supérieur à 0 FCFA.');
+
+      const expenseId = makeId('exp');
+      const operationId = makeId('opexp');
+      const reference = `DEP-${input.expenseDate.slice(0, 4)}-${String(expenses.length + 1).padStart(4, '0')}`;
+      const expObj: Expense = {
+        id: expenseId,
+        tenantId: TENANT_ID,
+        reference,
+        category: input.category.trim(),
+        description: input.description.trim(),
+        amount: input.amount,
+        method: input.method,
+        expenseDate: input.expenseDate,
+        status: 'validee',
+        operationId,
+        deviceId,
+        createdBy: user.email!.toLowerCase(),
+      };
+
+      if (!isOnline) {
+        await enqueueOfflineOperation(
+          {
+            operationId,
+            kind: 'expense_create',
+            payload: expObj as unknown as Record<string, unknown>,
+            createdAtAbidjan: getCurrentAbidjanDateTime(),
+            status: 'pending_server',
+            attempts: 0,
+          },
+          pinCryptoKey
+        );
+        await refreshOfflineQueue();
+        return { expense: { ...expObj, pendingServer: true }, queuedOffline: true };
+      }
+
+      await verifyExpressGate();
+      await runTransaction(db, async (tx) => {
+        tx.set(
+          doc(db, 'expenses', expenseId),
+          stripUndefined({
+            ...expObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        tx.set(doc(db, 'operations', operationId), {
+          tenantId: TENANT_ID,
+          operationId,
+          operationType: 'expense_create',
+          targetCollection: 'expenses',
+          targetId: expenseId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: getCurrentAbidjanDateTime(),
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      await writeAuditLog({
+        actionType: 'CREATE_EXPENSE',
+        targetCollection: 'expenses',
+        targetId: expenseId,
+        summary: `Dépense ${reference} (${input.amount} FCFA) : ${input.category}`,
+      });
+
+      return { expense: expObj, queuedOffline: false };
+    },
+    [
+      user,
+      deviceId,
+      expenses.length,
+      isOnline,
+      pinCryptoKey,
+      refreshOfflineQueue,
+      verifyExpressGate,
+      writeAuditLog,
+    ]
+  );
+
+  const recordOtherRevenue = useCallback(
+    async (input: {
+      category: string;
+      description: string;
+      amount: number;
+      method: PaymentMethod;
+      revenueDate: string;
+    }): Promise<{ revenue: OtherRevenue; queuedOffline: boolean }> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (input.amount <= 0) throw new Error('Le montant de la recette doit être supérieur à 0 FCFA.');
+
+      const revenueId = makeId('rev');
+      const operationId = makeId('oprev');
+      const reference = `REC-AUT-${input.revenueDate.slice(0, 4)}-${String(otherRevenues.length + 1).padStart(4, '0')}`;
+      const revObj: OtherRevenue = {
+        id: revenueId,
+        tenantId: TENANT_ID,
+        reference,
+        category: input.category.trim(),
+        description: input.description.trim(),
+        amount: input.amount,
+        method: input.method,
+        revenueDate: input.revenueDate,
+        status: 'validee',
+        operationId,
+        deviceId,
+        createdBy: user.email!.toLowerCase(),
+      };
+
+      if (!isOnline) {
+        await enqueueOfflineOperation(
+          {
+            operationId,
+            kind: 'revenue_create',
+            payload: revObj as unknown as Record<string, unknown>,
+            createdAtAbidjan: getCurrentAbidjanDateTime(),
+            status: 'pending_server',
+            attempts: 0,
+          },
+          pinCryptoKey
+        );
+        await refreshOfflineQueue();
+        return { revenue: { ...revObj, pendingServer: true }, queuedOffline: true };
+      }
+
+      await verifyExpressGate();
+      await runTransaction(db, async (tx) => {
+        tx.set(
+          doc(db, 'otherRevenues', revenueId),
+          stripUndefined({
+            ...revObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        tx.set(doc(db, 'operations', operationId), {
+          tenantId: TENANT_ID,
+          operationId,
+          operationType: 'revenue_create',
+          targetCollection: 'otherRevenues',
+          targetId: revenueId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: getCurrentAbidjanDateTime(),
+          createdAt: serverTimestamp(),
+        });
+      });
+
+      await writeAuditLog({
+        actionType: 'CREATE_OTHER_REVENUE',
+        targetCollection: 'otherRevenues',
+        targetId: revenueId,
+        summary: `Autre recette ${reference} (${input.amount} FCFA) : ${input.category}`,
+      });
+
+      return { revenue: revObj, queuedOffline: false };
+    },
+    [
+      user,
+      deviceId,
+      otherRevenues.length,
+      isOnline,
+      pinCryptoKey,
+      refreshOfflineQueue,
+      verifyExpressGate,
+      writeAuditLog,
+    ]
+  );
+
+  const createFinancialAdjustment = useCallback(
+    async (input: {
+      targetCollection: 'payments' | 'expenses' | 'otherRevenues';
+      targetId: string;
+      reason: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (!input.reason.trim()) throw new Error('Le motif de l’écriture corrective est obligatoire.');
+      await verifyExpressGate();
+
+      const adjustmentId = makeId('adj');
+      const reference = `CORR-${getCurrentAbidjanDate().slice(0, 4)}-${String(financialAdjustments.length + 1).padStart(4, '0')}`;
+
+      let adjustmentType: FinancialAdjustment['adjustmentType'] = 'annulation_depense';
+      let amountDelta = 0;
+
+      if (input.targetCollection === 'expenses') {
+        const exp = expenses.find((e) => e.id === input.targetId);
+        if (!exp || exp.status === 'annulee') throw new Error('Dépense introuvable ou déjà annulée.');
+        adjustmentType = 'annulation_depense';
+        amountDelta = exp.amount;
+      } else if (input.targetCollection === 'otherRevenues') {
+        const rev = otherRevenues.find((r) => r.id === input.targetId);
+        if (!rev || rev.status === 'annulee') throw new Error('Recette introuvable ou déjà annulée.');
+        adjustmentType = 'annulation_recette';
+        amountDelta = -rev.amount;
+      } else if (input.targetCollection === 'payments') {
+        const pay = payments.find((p) => p.id === input.targetId);
+        if (!pay || pay.status === 'annule') throw new Error('Paiement introuvable ou déjà annulé.');
+        adjustmentType = 'annulation_paiement';
+        amountDelta = -pay.amountCashReceived;
+      }
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'financialAdjustments', adjustmentId), {
+        tenantId: TENANT_ID,
+        reference,
+        targetCollection: input.targetCollection,
+        targetId: input.targetId,
+        adjustmentType,
+        amountDelta,
+        reason: input.reason.trim(),
+        authorEmail: user.email!.toLowerCase(),
+        deviceId,
+        createdAt: serverTimestamp(),
+      });
+
+      if (input.targetCollection === 'payments') {
+        batch.update(doc(db, 'payments', input.targetId), {
+          status: 'annule',
+          correctionRefId: adjustmentId,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+        // Reverse invoice allocations linked to this payment
+        const linkedAllocs = paymentAllocations.filter((a) => a.paymentId === input.targetId);
+        for (const alloc of linkedAllocs) {
+          const inv = invoices.find((i) => i.id === alloc.invoiceId);
+          if (inv) {
+            const newPaid = Math.max(0, inv.amountPaid - alloc.amountAllocated);
+            const newRem = inv.amountDue - newPaid;
+            batch.update(doc(db, 'invoices', inv.id), {
+              amountPaid: newPaid,
+              remainingAmount: newRem,
+              status: newPaid === 0 ? 'non_payee' : 'partielle',
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } else {
+        batch.update(doc(db, input.targetCollection, input.targetId), {
+          status: 'annulee',
+          correctionRefId: adjustmentId,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog({
+        actionType: 'FINANCIAL_ADJUSTMENT',
+        targetCollection: input.targetCollection,
+        targetId: input.targetId,
+        summary: `Écriture corrective ${reference} : ${input.reason}`,
+      });
+    },
+    [
+      user,
+      deviceId,
+      verifyExpressGate,
+      financialAdjustments.length,
+      expenses,
+      otherRevenues,
+      payments,
+      paymentAllocations,
+      invoices,
+      writeAuditLog,
+    ]
+  );
+
+  const createCashClosing = useCallback(
+    async (input: {
+      closingDate: string;
+      openingCashBalance: number;
+      cashInflows: number;
+      cashOutflows: number;
+      theoreticalCashBalance: number;
+      countedCashBalance: number;
+      varianceJustification?: string;
+      waveTotal: number;
+      orangeTotal: number;
+      mtnTotal: number;
+      transferTotal: number;
+      checkTotal: number;
+    }): Promise<CashClosing> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      await verifyExpressGate();
+
+      const variance = input.countedCashBalance - input.theoreticalCashBalance;
+      if (variance !== 0 && !input.varianceJustification?.trim()) {
+        throw new Error(
+          'Un écart de caisse existe : la justification écrite est obligatoire avant clôture.'
+        );
+      }
+
+      const closingId = makeId('clot');
+      const reference = `CLOT-${input.closingDate.replace(/-/g, '')}-${String(cashClosings.length + 1).padStart(2, '0')}`;
+
+      const closingObj: CashClosing = {
+        id: closingId,
+        tenantId: TENANT_ID,
+        reference,
+        closingDate: input.closingDate,
+        openingCashBalance: input.openingCashBalance,
+        cashInflows: input.cashInflows,
+        cashOutflows: input.cashOutflows,
+        theoreticalCashBalance: input.theoreticalCashBalance,
+        countedCashBalance: input.countedCashBalance,
+        variance,
+        varianceJustification:
+          variance !== 0 ? input.varianceJustification!.trim() : undefined,
+        waveTotal: input.waveTotal,
+        orangeTotal: input.orangeTotal,
+        mtnTotal: input.mtnTotal,
+        transferTotal: input.transferTotal,
+        checkTotal: input.checkTotal,
+        closedBy: user.email!.toLowerCase(),
+        deviceId,
+      };
+
+      await setDoc(
+        doc(db, 'cashClosings', closingId),
+        stripUndefined({
+          ...closingObj,
+          id: undefined,
+          createdAt: serverTimestamp(),
+        })
+      );
+
+      await writeAuditLog({
+        actionType: 'CASH_CLOSING',
+        targetCollection: 'cashClosings',
+        targetId: closingId,
+        summary: `Clôture de caisse ${reference} — Compté ${input.countedCashBalance} FCFA (écart ${variance} FCFA)`,
+      });
+
+      return closingObj;
+    },
+    [user, deviceId, verifyExpressGate, cashClosings.length, writeAuditLog]
+  );
+
+  // Prospects
+  const createProspect = useCallback(
+    async (input: {
+      firstName: string;
+      lastName: string;
+      phone: string;
+      neighborhood?: string;
+      targetLevel: AcademicLevel;
+      acquisitionChannel: string;
+      nextFollowUpDate?: string;
+      notes?: string;
+      forceAllowDuplicate?: boolean;
+    }): Promise<Prospect> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const cleanPhone = normalizePhone(input.phone);
+      const normName = normalizeName(input.firstName, input.lastName);
+
+      if (!input.forceAllowDuplicate) {
+        const dupProspect = prospects.find(
+          (p) => normalizePhone(p.phone) === cleanPhone && normalizeName(p.firstName, p.lastName) === normName
+        );
+        if (dupProspect) {
+          throw new Error(
+            `Prospect déjà enregistré : ${dupProspect.firstName} ${dupProspect.lastName} (${dupProspect.phone}).`
+          );
+        }
+        const dupStudent = students.find(
+          (s) => normalizePhone(s.guardianPhone) === cleanPhone && s.fullNameNormalized === normName
+        );
+        if (dupStudent) {
+          throw new Error(
+            `Cet élève est déjà inscrit sous le matricule ${dupStudent.matricule}.`
+          );
+        }
+      }
+
+      const prospectId = makeId('pros');
+      const pros: Prospect = {
+        id: prospectId,
+        tenantId: TENANT_ID,
+        firstName: input.firstName.trim(),
+        lastName: input.lastName.trim(),
+        phone: input.phone.trim(),
+        neighborhood: input.neighborhood?.trim() || undefined,
+        targetLevel: input.targetLevel,
+        acquisitionChannel: input.acquisitionChannel.trim(),
+        stage: 'nouveau',
+        nextFollowUpDate: input.nextFollowUpDate || undefined,
+        notes: input.notes?.trim() || undefined,
+        deviceId,
+      };
+
+      await setDoc(
+        doc(db, 'prospects', prospectId),
+        stripUndefined({
+          ...pros,
+          id: undefined,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      await writeAuditLog({
+        actionType: 'CREATE_PROSPECT',
+        targetCollection: 'prospects',
+        targetId: prospectId,
+        summary: `Nouveau prospect ${pros.firstName} ${pros.lastName} (${pros.targetLevel})`,
+      });
+      return pros;
+    },
+    [user, deviceId, prospects, students, writeAuditLog]
+  );
+
+  const updateProspectStage = useCallback(
+    async (input: {
+      prospectId: string;
+      stage: ProspectStage;
+      lossReason?: string;
+      nextFollowUpDate?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const existing = prospects.find((p) => p.id === input.prospectId);
+      if (!existing) throw new Error('Prospect introuvable.');
+      await updateDoc(
+        doc(db, 'prospects', input.prospectId),
+        stripUndefined({
+          stage: input.stage,
+          lossReason: input.lossReason?.trim() || existing.lossReason,
+          nextFollowUpDate: input.nextFollowUpDate || existing.nextFollowUpDate,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    },
+    [user, deviceId, prospects]
+  );
+
+  const addProspectFollowUp = useCallback(
+    async (input: {
+      prospectId: string;
+      contactDate: string;
+      channel: string;
+      summary: string;
+      nextFollowUpDate?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const existing = prospects.find((p) => p.id === input.prospectId);
+      if (!existing) throw new Error('Prospect introuvable.');
+
+      const batch = writeBatch(db);
+      const fuId = makeId('pfu');
+      batch.set(
+        doc(db, 'prospectFollowUps', fuId),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          prospectId: input.prospectId,
+          contactDate: input.contactDate,
+          channel: input.channel.trim(),
+          summary: input.summary.trim(),
+          nextFollowUpDate: input.nextFollowUpDate || undefined,
+          createdBy: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+
+      batch.update(
+        doc(db, 'prospects', input.prospectId),
+        stripUndefined({
+          stage: existing.stage === 'nouveau' ? 'contacte' : existing.stage,
+          nextFollowUpDate: input.nextFollowUpDate || existing.nextFollowUpDate,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+    },
+    [user, deviceId, prospects]
+  );
+
+  const convertProspectToStudent = useCallback(
+    async (input: {
+      prospectId: string;
+      groupId: string;
+      enrollmentDate: string;
+      courseStartDate: string;
+      guardianName: string;
+      guardianPhone: string;
+      guardianRelation?: string;
+      status: StudentStatus;
+    }): Promise<Student> => {
+      const pros = prospects.find((p) => p.id === input.prospectId);
+      if (!pros) throw new Error('Prospect introuvable.');
+      if (pros.stage === 'converti' && pros.convertedStudentId) {
+        throw new Error('Ce prospect a déjà été converti en élève.');
+      }
+
+      const student = await createStudent({
+        firstName: pros.firstName,
+        lastName: pros.lastName,
+        level: pros.targetLevel,
+        groupId: input.groupId,
+        status: input.status,
+        enrollmentDate: input.enrollmentDate,
+        courseStartDate: input.courseStartDate,
+        guardianName: input.guardianName,
+        guardianPhone: input.guardianPhone || pros.phone,
+        guardianRelation: input.guardianRelation,
+        neighborhood: pros.neighborhood,
+        phone: pros.phone,
+        sourceProspectId: pros.id,
+        notes: pros.notes,
+        forceAllowDuplicate: true,
+      });
+
+      await updateDoc(doc(db, 'prospects', pros.id), {
+        stage: 'converti',
+        convertedStudentId: student.id,
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+
+      return student;
+    },
+    [prospects, createStudent, deviceId]
+  );
+
+  // Google Drive Backup & Verified Restore
+  const buildAllCollectionsPayload = useCallback((): Record<string, Array<Record<string, unknown>>> => {
+    const cleanList = <T extends object>(arr: T[]) =>
+      arr.map((item) => ({ ...item } as Record<string, unknown>));
+
+    return {
+      centerSettings: centerSettings ? [{ ...centerSettings }] : [],
+      authorizedUsers: cleanList(authorizedUsers),
+      devices: cleanList(devices),
+      tuitionRates: cleanList(tuitionRates),
+      rateHistory: cleanList(rateHistory),
+      students: cleanList(students),
+      groups: cleanList(groups),
+      groupScheduleHistory: cleanList(groupScheduleHistory),
+      groupAssignments: cleanList(groupAssignments),
+      sessions: cleanList(sessions),
+      attendances: cleanList(attendances),
+      attendanceCorrections: cleanList(attendanceCorrections),
+      invoices: cleanList(invoices),
+      payments: cleanList(payments),
+      paymentAllocations: cleanList(paymentAllocations),
+      studentCredits: cleanList(studentCredits),
+      refunds: cleanList(refunds),
+      expenses: cleanList(expenses),
+      otherRevenues: cleanList(otherRevenues),
+      financialAdjustments: cleanList(financialAdjustments),
+      cashClosings: cleanList(cashClosings),
+      prospects: cleanList(prospects),
+      prospectFollowUps: cleanList(prospectFollowUps),
+    };
+  }, [
+    centerSettings,
+    authorizedUsers,
+    devices,
+    tuitionRates,
+    rateHistory,
+    students,
+    groups,
+    groupScheduleHistory,
+    groupAssignments,
+    sessions,
+    attendances,
+    attendanceCorrections,
+    invoices,
+    payments,
+    paymentAllocations,
+    studentCredits,
+    refunds,
+    expenses,
+    otherRevenues,
+    financialAdjustments,
+    cashClosings,
+    prospects,
+    prospectFollowUps,
+  ]);
+
+  const executeDriveBackupWithToken = useCallback(
+    async (token: string): Promise<BackupRecord> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      setBackupInProgress(true);
+      const today = getCurrentAbidjanDate();
+      const nowAbidjan = getCurrentAbidjanDateTime();
+      try {
+        const envelope = await createSignedBackupEnvelope(buildAllCollectionsPayload());
+        const uploaded = await uploadBackupToGoogleDrive(token, envelope, 30);
+
+        const recId = makeId('bkp');
+        const record: BackupRecord = {
+          id: recId,
+          tenantId: TENANT_ID,
+          backupDate: today,
+          timestampAbidjan: nowAbidjan,
+          destination: 'google_drive',
+          driveFileId: uploaded.driveFileId,
+          fileName: uploaded.fileName,
+          sha256: envelope.sha256,
+          sizeBytes: uploaded.sizeBytes,
+          recordCount: envelope.recordCount,
+          status: 'success',
+          createdBy: user.email!.toLowerCase(),
+          deviceId,
+        };
+
+        await setDoc(
+          doc(db, 'backupRecords', recId),
+          stripUndefined({
+            ...record,
+            id: undefined,
+            createdAt: serverTimestamp(),
+          })
+        );
+
+        if (centerSettings) {
+          await updateDoc(doc(db, 'settings', 'center'), {
+            lastSuccessfulBackupAt: nowAbidjan,
+            lastSuccessfulBackupDate: today,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const list = await listDriveBackups(token);
+        setDriveBackups(list);
+        setDriveTokenActive(true);
+        return record;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg === 'DRIVE_TOKEN_EXPIRED') {
+          setDriveTokenActive(false);
+        }
+        const failId = makeId('bkpf');
+        await setDoc(
+          doc(db, 'backupRecords', failId),
+          stripUndefined({
+            tenantId: TENANT_ID,
+            backupDate: today,
+            timestampAbidjan: nowAbidjan,
+            destination: 'google_drive',
+            fileName: `echec_${today}.json`,
+            sha256: '',
+            sizeBytes: 0,
+            recordCount: 0,
+            status: 'failed',
+            errorMessage: msg.slice(0, 280),
+            createdBy: user.email!.toLowerCase(),
+            deviceId,
+            createdAt: serverTimestamp(),
+          })
+        ).catch(() => {});
+        throw err;
+      } finally {
+        setBackupInProgress(false);
+      }
+    },
+    [user, deviceId, buildAllCollectionsPayload, centerSettings]
+  );
+
+  const connectDriveAndRefresh = useCallback(async () => {
+    const token = await authorizeGoogleDriveForBackups();
+    setDriveTokenActive(true);
+    const list = await listDriveBackups(token);
+    setDriveBackups(list);
+  }, []);
+
+  const runManualDriveBackup = useCallback(async (): Promise<BackupRecord> => {
+    let token = getCachedDriveToken();
+    if (!token) {
+      token = await authorizeGoogleDriveForBackups();
+      setDriveTokenActive(true);
+    }
+    return executeDriveBackupWithToken(token);
+  }, [executeDriveBackupWithToken]);
+
+  const downloadFullJsonBackup = useCallback(async () => {
+    if (!user || !deviceId) throw new Error('Non authentifié.');
+    const envelope = await createSignedBackupEnvelope(buildAllCollectionsPayload());
+    const fileName = `cap_savoir_export_complet_${envelope.backupDate}.json`;
+    triggerFileDownload(fileName, JSON.stringify(envelope, null, 2), 'application/json');
+
+    const recId = makeId('bkpl');
+    await setDoc(
+      doc(db, 'backupRecords', recId),
+      stripUndefined({
+        tenantId: TENANT_ID,
+        backupDate: envelope.backupDate,
+        timestampAbidjan: envelope.exportedAtAbidjan,
+        destination: 'local_download',
+        fileName,
+        sha256: envelope.sha256,
+        sizeBytes: JSON.stringify(envelope).length,
+        recordCount: envelope.recordCount,
+        status: 'success',
+        createdBy: user.email!.toLowerCase(),
+        deviceId,
+        createdAt: serverTimestamp(),
+      })
+    );
+  }, [user, deviceId, buildAllCollectionsPayload]);
+
+  // Automatic daily Drive backup on first connected opening if Drive session token is active
+  useEffect(() => {
+    if (!user || !deviceId || !isOnline || !centerSettings?.initialSetupDone) return;
+    const today = getCurrentAbidjanDate();
+    if (centerSettings.lastSuccessfulBackupDate === today) return;
+    if (autoBackupAttemptedTodayRef.current === today) return;
+    const token = getCachedDriveToken();
+    if (!token) return;
+
+    autoBackupAttemptedTodayRef.current = today;
+    executeDriveBackupWithToken(token).catch(() => {});
+  }, [user, deviceId, isOnline, centerSettings, executeDriveBackupWithToken]);
+
+  const backupAlertMessage = useMemo(() => {
+    if (!centerSettings?.initialSetupDone) return null;
+    const today = getCurrentAbidjanDate();
+    const recentFailed = [...backupRecords]
+      .sort((a, b) => b.timestampAbidjan.localeCompare(a.timestampAbidjan))
+      .find((b) => b.backupDate === today && b.status === 'failed');
+    if (recentFailed) {
+      return `Échec de la dernière sauvegarde Google Drive (${recentFailed.errorMessage || 'vérifiez la connexion'}).`;
+    }
+    if (!centerSettings.lastSuccessfulBackupDate) {
+      return 'Aucune sauvegarde Google Drive indépendante effectuée pour le moment. Connectez Google Drive dans Paramètres.';
+    }
+    if (centerSettings.lastSuccessfulBackupDate < today) {
+      return `Sauvegarde quotidienne non encore réalisée aujourd’hui (${today}). Dernière sauvegarde : ${centerSettings.lastSuccessfulBackupAt || centerSettings.lastSuccessfulBackupDate}.`;
+    }
+    return null;
+  }, [centerSettings, backupRecords]);
+
+  const previewRestoreFromJson = useCallback(async (rawJson: string): Promise<BackupEnvelope> => {
+    return verifyBackupEnvelopeIntegrity(rawJson);
+  }, []);
+
+  const previewRestoreFromDriveFile = useCallback(async (fileId: string): Promise<BackupEnvelope> => {
+    let token = getCachedDriveToken();
+    if (!token) {
+      token = await authorizeGoogleDriveForBackups();
+      setDriveTokenActive(true);
+    }
+    const raw = await downloadDriveBackup(token, fileId);
+    return verifyBackupEnvelopeIntegrity(raw);
+  }, []);
+
+  // Verified restore: safety backup first, immutable collections skip existing, mutable docs restored
+  const executeVerifiedRestore = useCallback(
+    async (envelope: BackupEnvelope): Promise<RestoreComparisonSummary> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+
+      // 1. Pre-restore safety snapshot (local download or Drive if active)
+      const safetyEnvelope = await createSignedBackupEnvelope(buildAllCollectionsPayload());
+      let preRestoreBackupId: string | undefined;
+      const token = getCachedDriveToken();
+      if (token) {
+        try {
+          const uploaded = await uploadBackupToGoogleDrive(token, safetyEnvelope, 30);
+          preRestoreBackupId = uploaded.driveFileId;
+        } catch {
+          triggerFileDownload(
+            `cap_savoir_avant_restauration_${safetyEnvelope.backupDate}.json`,
+            JSON.stringify(safetyEnvelope, null, 2),
+            'application/json'
+          );
+        }
+      } else {
+        triggerFileDownload(
+          `cap_savoir_avant_restauration_${safetyEnvelope.backupDate}.json`,
+          JSON.stringify(safetyEnvelope, null, 2),
+          'application/json'
+        );
+      }
+
+      const immutableCollections = new Set([
+        'rateHistory',
+        'groupScheduleHistory',
+        'attendanceCorrections',
+        'paymentAllocations',
+        'refunds',
+        'financialAdjustments',
+        'cashClosings',
+        'prospectFollowUps',
+      ]);
+
+      const mutableCollectionsMap: Record<string, string> = {
+        tuitionRates: 'tuitionRates',
+        students: 'students',
+        groups: 'groups',
+        groupAssignments: 'groupAssignments',
+        sessions: 'sessions',
+        attendances: 'attendances',
+        invoices: 'invoices',
+        payments: 'payments',
+        studentCredits: 'studentCredits',
+        expenses: 'expenses',
+        otherRevenues: 'otherRevenues',
+        prospects: 'prospects',
+      };
+
+      let insertedCount = 0;
+      let updatedCount = 0;
+      let skippedImmutableCount = 0;
+
+      // Restore center settings if present
+      const csList = envelope.data.centerSettings || [];
+      if (csList.length > 0) {
+        const cs = csList[0];
+        const csRef = doc(db, 'settings', 'center');
+        const csSnap = await getDoc(csRef);
+        const csPayload = stripUndefined({
+          ...cs,
+          id: undefined,
+          tenantId: TENANT_ID,
+          deviceId,
+          createdAt: csSnap.exists() ? csSnap.data().createdAt : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        if (!csSnap.exists()) {
+          await setDoc(csRef, csPayload);
+        } else {
+          await updateDoc(csRef, csPayload);
+        }
+        updatedCount += 1;
+      }
+
+      for (const [key, docs] of Object.entries(envelope.data)) {
+        if (!Array.isArray(docs) || key === 'centerSettings' || key === 'devices' || key === 'authorizedUsers') {
+          continue;
+        }
+        const colName = mutableCollectionsMap[key] || (immutableCollections.has(key) ? key : null);
+        if (!colName) continue;
+        const hasUpdatedAt = !immutableCollections.has(colName);
+
+        for (const rawDoc of docs) {
+          const docId = String(rawDoc.id || '');
+          if (!docId) continue;
+          const ref = doc(db, colName, docId);
+          const snap = await getDoc(ref);
+
+          if (immutableCollections.has(colName) || colName === 'payments') {
+            if (snap.exists()) {
+              skippedImmutableCount += 1;
+              continue;
+            }
+          }
+
+          const cleaned = stripUndefined({
+            ...rawDoc,
+            id: undefined,
+            tenantId: TENANT_ID,
+            deviceId,
+            createdAt: snap.exists() ? snap.data().createdAt : serverTimestamp(),
+            updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
+          });
+
+          if (!snap.exists()) {
+            await setDoc(ref, cleaned);
+            insertedCount += 1;
+          } else {
+            await setDoc(ref, cleaned, { merge: true });
+            updatedCount += 1;
+          }
+        }
+      }
+
+      await writeAuditLog({
+        actionType: 'RESTORE_BACKUP',
+        targetCollection: 'backupRecords',
+        targetId: envelope.sha256.slice(0, 24),
+        summary: `Restauration vérifiée SHA-256 : +${insertedCount} créés, ${updatedCount} restaurés, ${skippedImmutableCount} immuables préservés`,
+      });
+
+      const restoredStudents = envelope.data.students || [];
+      const restoredPayments = (envelope.data.payments || []) as Array<Record<string, unknown>>;
+      const totalPaymentsCashAfter = restoredPayments
+        .filter((p) => p.status === 'valide')
+        .reduce((acc, p) => acc + Number(p.amountCashReceived || 0), 0);
+
+      return {
+        envelope,
+        preRestoreBackupId,
+        insertedCount,
+        updatedCount,
+        skippedImmutableCount,
+        totalStudentsAfter: restoredStudents.length,
+        totalPaymentsCashAfter,
+      };
+    },
+    [user, deviceId, buildAllCollectionsPayload, writeAuditLog]
+  );
+
+  // Merge offline pending operations with live collections for transparent provisional UI rendering
+  const mergedPayments = useMemo(() => {
+    const offlinePayments = offlineQueue
+      .filter((o) => o.kind === 'payment_create')
+      .map((o) => {
+        const p = o.payload as {
+          paymentId: string;
+          receiptNumber: string;
+          studentId: string;
+          cashReceived: number;
+          creditToUse: number;
+          method: PaymentMethod;
+          externalRef?: string;
+          paymentDate: string;
+          paymentDateTimeAbidjan: string;
+          notes?: string;
+        };
+        return {
+          id: p.paymentId,
+          tenantId: TENANT_ID,
+          receiptNumber: p.receiptNumber,
+          studentId: p.studentId,
+          paymentType: 'initial' as const,
+          primaryInvoiceId: '',
+          amountCashReceived: p.cashReceived,
+          creditApplied: p.creditToUse,
+          totalSettled: p.cashReceived + p.creditToUse,
+          overpaymentCreditGenerated: 0,
+          refundedAmount: 0,
+          method: p.method,
+          externalRef: p.externalRef,
+          paymentDate: p.paymentDate,
+          paymentDateTimeAbidjan: p.paymentDateTimeAbidjan,
+          printCount: 1,
+          status: 'valide' as const,
+          notes: p.notes,
+          operationId: o.operationId,
+          deviceId: deviceId || 'local',
+          createdBy: user?.email || OWNER_EMAIL,
+          pendingServer: true,
+        } satisfies Payment;
+      })
+      .filter((op) => !payments.some((live) => live.id === op.id));
+
+    return [
+      ...offlinePayments,
+      ...payments.map((p) => ({
+        ...p,
+        pendingServer: pendingServerIds.has(p.id),
+      })),
+    ];
+  }, [offlineQueue, payments, pendingServerIds, deviceId, user]);
+
+  const mergedAttendances = useMemo(() => {
+    const offlineMap = new Map<string, AttendanceRecord>();
+    for (const op of offlineQueue) {
+      if (op.kind !== 'attendance_mark') continue;
+      const p = op.payload as {
+        attendanceId: string;
+        sessionId: string;
+        groupId: string;
+        studentId: string;
+        date: string;
+        status: AttendanceStatus;
+        note?: string;
+      };
+      offlineMap.set(p.attendanceId, {
+        id: p.attendanceId,
+        tenantId: TENANT_ID,
+        sessionId: p.sessionId,
+        groupId: p.groupId,
+        studentId: p.studentId,
+        date: p.date,
+        status: p.status,
+        note: p.note,
+        version: 1,
+        operationId: op.operationId,
+        deviceId: deviceId || 'local',
+        pendingServer: true,
+      });
+    }
+    const base = attendances.map((a) =>
+      offlineMap.has(a.id)
+        ? offlineMap.get(a.id)!
+        : { ...a, pendingServer: pendingServerIds.has(a.id) }
+    );
+    for (const [id, rec] of offlineMap.entries()) {
+      if (!attendances.some((a) => a.id === id)) base.push(rec);
+    }
+    return base;
+  }, [offlineQueue, attendances, pendingServerIds, deviceId]);
+
+  const mergedExpenses = useMemo(() => {
+    const off = offlineQueue
+      .filter((o) => o.kind === 'expense_create')
+      .map((o) => ({ ...(o.payload as unknown as Expense), pendingServer: true }))
+      .filter((e) => !expenses.some((live) => live.id === e.id));
+    return [...off, ...expenses.map((e) => ({ ...e, pendingServer: pendingServerIds.has(e.id) }))];
+  }, [offlineQueue, expenses, pendingServerIds]);
+
+  const mergedOtherRevenues = useMemo(() => {
+    const off = offlineQueue
+      .filter((o) => o.kind === 'revenue_create')
+      .map((o) => ({ ...(o.payload as unknown as OtherRevenue), pendingServer: true }))
+      .filter((r) => !otherRevenues.some((live) => live.id === r.id));
+    return [
+      ...off,
+      ...otherRevenues.map((r) => ({ ...r, pendingServer: pendingServerIds.has(r.id) })),
+    ];
+  }, [offlineQueue, otherRevenues, pendingServerIds]);
+
+  const value: CapSavoirContextValue = {
+    user,
+    authLoading,
+    authError,
+    accessDeniedReason,
+    deviceId,
+    deviceSessionToken,
+    deviceRevoked,
+    isOnline,
+    firestoreReady,
+    pinConfig,
+    isPinLocked,
+    unlockWithPin,
+    configurePin,
+    removePin,
+    lockAppNow,
+    signInWithGoogle,
+    signOutUser,
+    enrollCurrentDevice,
+    revokeDevice,
+    cutAllSessionsGlobally,
+    addAuthorizedUser,
+    toggleAuthorizedUserStatus,
+    centerSettings,
+    securityPolicy,
+    authorizedUsers,
+    devices,
+    tuitionRates,
+    rateHistory,
+    students,
+    groups,
+    groupScheduleHistory,
+    groupAssignments,
+    sessions,
+    attendances: mergedAttendances,
+    attendanceCorrections,
+    invoices,
+    payments: mergedPayments,
+    paymentAllocations,
+    studentCredits,
+    refunds,
+    expenses: mergedExpenses,
+    otherRevenues: mergedOtherRevenues,
+    financialAdjustments,
+    cashClosings,
+    prospects,
+    prospectFollowUps,
+    auditLogs,
+    backupRecords,
+    offlineQueue,
+    isSyncingQueue,
+    pendingServerIds,
+    syncOfflineQueue,
+    discardOfflineOperation,
+    resolveConflictWithOverwrite,
+    completeInitialSetup,
+    updateCenterSettings,
+    updateTuitionRate,
+    createStudent,
+    updateStudent,
+    recordStudentDeparture,
+    toggleStudentArchive,
+    runBillingGenerationForAll,
+    createGroup,
+    updateGroupSchedule,
+    ensureSessionsForRange,
+    updateSessionStatus,
+    recordCenterClosure,
+    markAttendance,
+    markAllPresentForSession,
+    recordPayment,
+    incrementPaymentPrintCount,
+    recordRefund,
+    recordExpense,
+    recordOtherRevenue,
+    createFinancialAdjustment,
+    createCashClosing,
+    createProspect,
+    updateProspectStage,
+    addProspectFollowUp,
+    convertProspectToStudent,
+    driveTokenActive,
+    driveBackups,
+    backupInProgress,
+    backupAlertMessage,
+    connectDriveAndRefresh,
+    runManualDriveBackup,
+    downloadFullJsonBackup,
+    previewRestoreFromJson,
+    previewRestoreFromDriveFile,
+    executeVerifiedRestore,
+  };
+
+  return <CapSavoirContext.Provider value={value}>{children}</CapSavoirContext.Provider>;
+};
+
+export function useCapSavoir(): CapSavoirContextValue {
+  const ctx = useContext(CapSavoirContext);
+  if (!ctx) throw new Error('useCapSavoir doit être utilisé dans CapSavoirProvider.');
+  return ctx;
+}

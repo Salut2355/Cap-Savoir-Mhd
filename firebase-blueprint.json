@@ -1,0 +1,953 @@
+{
+  "entities": {
+    "CenterSettings": {
+      "title": "CenterSettings",
+      "description": "General configuration and billing delay parameters for CAP SAVOIR.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "centerName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "timezone": { "type": "string", "maxLength": 40 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "lateDays": { "type": "number" },
+        "suspensionDays": { "type": "number" },
+        "schemaVersion": { "type": "number" },
+        "initialSetupDone": { "type": "boolean" },
+        "lastSuccessfulBackupAt": { "type": "string", "maxLength": 60 },
+        "lastSuccessfulBackupDate": { "type": "string", "maxLength": 20 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "centerName",
+        "timezone",
+        "currency",
+        "lateDays",
+        "suspensionDays",
+        "schemaVersion",
+        "initialSetupDone",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SecurityPolicy": {
+      "title": "SecurityPolicy",
+      "description": "Server-enforced session cutoff timestamp and owner identity.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "ownerEmail": { "type": "string", "maxLength": 120 },
+        "minAuthTimeSeconds": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "ownerEmail",
+        "minAuthTimeSeconds",
+        "updatedBy",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuthorizedUser": {
+      "title": "AuthorizedUser",
+      "description": "Whitelist of Google accounts allowed to access the center.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "addedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "email", "displayName", "role", "status", "addedBy", "createdAt", "updatedAt"]
+    },
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "Registered and revocable client device sessions.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 120 },
+        "userAgent": { "type": "string", "maxLength": 300 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "sessionEpoch": { "type": "number" },
+        "lastSeenAt": { "type": "string", "maxLength": 60 },
+        "revokedAt": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "deviceId",
+        "label",
+        "ownerUid",
+        "ownerEmail",
+        "status",
+        "sessionEpoch",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IdempotentOperation": {
+      "title": "IdempotentOperation",
+      "description": "Immutable idempotency registry preventing duplicate offline replays.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "operationType": { "type": "string", "maxLength": 60 },
+        "targetCollection": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "clientTimestamp": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "operationId",
+        "operationType",
+        "targetCollection",
+        "targetId",
+        "deviceId",
+        "actorUid",
+        "clientTimestamp",
+        "createdAt"
+      ]
+    },
+    "TuitionRate": {
+      "title": "TuitionRate",
+      "description": "Configurable monthly tuition tariff per academic level.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "level": { "type": "string", "enum": ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2", "6e", "5e", "4e"] },
+        "monthlyAmount": { "type": "number" },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "level", "monthlyAmount", "effectiveFromDate", "updatedBy", "deviceId", "createdAt", "updatedAt"]
+    },
+    "RateHistory": {
+      "title": "RateHistory",
+      "description": "Immutable history of tuition tariff changes.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "level": { "type": "string", "maxLength": 20 },
+        "previousAmount": { "type": "number" },
+        "newAmount": { "type": "number" },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "changedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "level", "previousAmount", "newAmount", "effectiveFromDate", "changedBy", "deviceId", "createdAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student record with individual billing anchor, guardian details, and lifecycle status.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "matricule": { "type": "string", "maxLength": 40 },
+        "firstName": { "type": "string", "maxLength": 80 },
+        "lastName": { "type": "string", "maxLength": 80 },
+        "fullNameNormalized": { "type": "string", "maxLength": 170 },
+        "neighborhood": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "level": { "type": "string", "enum": ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2", "6e", "5e", "4e"] },
+        "status": {
+          "type": "string",
+          "enum": ["preinscrit", "inscrit", "actif", "suspendu", "en_pause", "parti", "archive"]
+        },
+        "preArchiveStatus": { "type": "string", "maxLength": 30 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "enrollmentDate": { "type": "string", "maxLength": 20 },
+        "courseStartDate": { "type": "string", "maxLength": 20 },
+        "effectiveDepartureDate": { "type": "string", "maxLength": 20 },
+        "departureReason": { "type": "string", "maxLength": 240 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianPhone": { "type": "string", "maxLength": 40 },
+        "guardianRelation": { "type": "string", "maxLength": 60 },
+        "guardianEmail": { "type": "string", "maxLength": 120 },
+        "sourceProspectId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "matricule",
+        "firstName",
+        "lastName",
+        "fullNameNormalized",
+        "level",
+        "status",
+        "groupId",
+        "enrollmentDate",
+        "courseStartDate",
+        "guardianName",
+        "guardianPhone",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "Learning group with schedule, capacity, and historical schedule tracking.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "code": { "type": "string", "maxLength": 20 },
+        "name": { "type": "string", "maxLength": 100 },
+        "levels": { "type": "array" },
+        "capacity": { "type": "number" },
+        "room": { "type": "string", "maxLength": 80 },
+        "teacherName": { "type": "string", "maxLength": 100 },
+        "activeDays": { "type": "array" },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "isArchived": { "type": "boolean" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "code",
+        "name",
+        "levels",
+        "capacity",
+        "activeDays",
+        "startTime",
+        "endTime",
+        "effectiveFromDate",
+        "isArchived",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupScheduleHistory": {
+      "title": "GroupScheduleHistory",
+      "description": "Immutable archive of past and active schedules per group with effective date.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupCode": { "type": "string", "maxLength": 20 },
+        "days": { "type": "array" },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "capacity": { "type": "number" },
+        "room": { "type": "string", "maxLength": 80 },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "changedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "groupId",
+        "groupCode",
+        "days",
+        "startTime",
+        "endTime",
+        "capacity",
+        "effectiveFromDate",
+        "changedBy",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "GroupAssignment": {
+      "title": "GroupAssignment",
+      "description": "Student group assignment history preserving past enrollments.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupCode": { "type": "string", "maxLength": 20 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "changedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "studentId", "groupId", "groupCode", "startDate", "changedBy", "deviceId", "createdAt", "updatedAt"]
+    },
+    "CourseSession": {
+      "title": "CourseSession",
+      "description": "Scheduled or exceptional class session with status and reschedule traceability.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupCode": { "type": "string", "maxLength": 20 },
+        "date": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "room": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["prevue", "realisee", "annulee", "reportee", "deplacee"] },
+        "rescheduledToDate": { "type": "string", "maxLength": 20 },
+        "rescheduledFromSessionId": { "type": "string", "maxLength": 128 },
+        "isCenterClosure": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "modifiedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "groupId",
+        "groupCode",
+        "date",
+        "startTime",
+        "endTime",
+        "status",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Student attendance status for a session, with optimistic version for conflict detection.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "status": {
+          "type": "string",
+          "enum": ["present", "en_retard", "absent_justifie", "absent_non_justifie", "non_pointe"]
+        },
+        "note": { "type": "string", "maxLength": 240 },
+        "version": { "type": "number" },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "sessionId",
+        "groupId",
+        "studentId",
+        "date",
+        "status",
+        "version",
+        "operationId",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceCorrection": {
+      "title": "AttendanceCorrection",
+      "description": "Immutable correction audit trail for attendance status edits.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "attendanceId": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "correctedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "attendanceId",
+        "sessionId",
+        "studentId",
+        "previousStatus",
+        "newStatus",
+        "reason",
+        "correctedBy",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Monthly tuition invoice generated individually per student cycle.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "levelAtGeneration": { "type": "string", "maxLength": 20 },
+        "cycleStartDate": { "type": "string", "maxLength": 20 },
+        "cycleEndDate": { "type": "string", "maxLength": 20 },
+        "generatedDate": { "type": "string", "maxLength": 20 },
+        "anchorDay": { "type": "number" },
+        "amountDue": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["non_payee", "partielle", "payee", "annulee"] },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "invoiceNumber",
+        "studentId",
+        "levelAtGeneration",
+        "cycleStartDate",
+        "cycleEndDate",
+        "generatedDate",
+        "anchorDay",
+        "amountDue",
+        "amountPaid",
+        "remainingAmount",
+        "status",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Immutable cash-in payment record (initial or complementary) with unique receipt.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "receiptNumber": { "type": "string", "maxLength": 50 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "paymentType": { "type": "string", "enum": ["initial", "complementaire"] },
+        "primaryInvoiceId": { "type": "string", "maxLength": 128 },
+        "amountCashReceived": { "type": "number" },
+        "creditApplied": { "type": "number" },
+        "totalSettled": { "type": "number" },
+        "overpaymentCreditGenerated": { "type": "number" },
+        "refundedAmount": { "type": "number" },
+        "method": {
+          "type": "string",
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+        },
+        "externalRef": { "type": "string", "maxLength": 100 },
+        "paymentDate": { "type": "string", "maxLength": 20 },
+        "paymentDateTimeAbidjan": { "type": "string", "maxLength": 40 },
+        "printCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["valide", "annule"] },
+        "correctionRefId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "receiptNumber",
+        "studentId",
+        "paymentType",
+        "primaryInvoiceId",
+        "amountCashReceived",
+        "creditApplied",
+        "totalSettled",
+        "overpaymentCreditGenerated",
+        "refundedAmount",
+        "method",
+        "paymentDate",
+        "paymentDateTimeAbidjan",
+        "printCount",
+        "status",
+        "operationId",
+        "deviceId",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentAllocation": {
+      "title": "PaymentAllocation",
+      "description": "Immutable link allocating a payment or credit to a specific invoice.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "amountAllocated": { "type": "number" },
+        "allocationSource": { "type": "string", "enum": ["payment", "credit"] },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "paymentId",
+        "invoiceId",
+        "studentId",
+        "amountAllocated",
+        "allocationSource",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "StudentCredit": {
+      "title": "StudentCredit",
+      "description": "Available credit generated from student overpayments.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "sourcePaymentId": { "type": "string", "maxLength": 128 },
+        "initialAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["disponible", "epuise", "rembourse"] },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "studentId",
+        "sourcePaymentId",
+        "initialAmount",
+        "remainingAmount",
+        "status",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Refund": {
+      "title": "Refund",
+      "description": "Immutable refund linked to an original payment and capped at available net received.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "refundReceiptNumber": { "type": "string", "maxLength": 50 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "method": {
+          "type": "string",
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+        },
+        "externalRef": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "refundDate": { "type": "string", "maxLength": 20 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "refundReceiptNumber",
+        "studentId",
+        "paymentId",
+        "amount",
+        "method",
+        "reason",
+        "refundDate",
+        "operationId",
+        "deviceId",
+        "createdBy",
+        "createdAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Center operating expense record.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "reference": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "amount": { "type": "number" },
+        "method": {
+          "type": "string",
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+        },
+        "expenseDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["validee", "annulee"] },
+        "correctionRefId": { "type": "string", "maxLength": 128 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "reference",
+        "category",
+        "description",
+        "amount",
+        "method",
+        "expenseDate",
+        "status",
+        "operationId",
+        "deviceId",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OtherRevenue": {
+      "title": "OtherRevenue",
+      "description": "Non-tuition revenue record.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "reference": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "amount": { "type": "number" },
+        "method": {
+          "type": "string",
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+        },
+        "revenueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["validee", "annulee"] },
+        "correctionRefId": { "type": "string", "maxLength": 128 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "reference",
+        "category",
+        "description",
+        "amount",
+        "method",
+        "revenueDate",
+        "status",
+        "operationId",
+        "deviceId",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancialAdjustment": {
+      "title": "FinancialAdjustment",
+      "description": "Immutable corrective entry for validated financial operations or cash closings.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "reference": { "type": "string", "maxLength": 50 },
+        "targetCollection": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "adjustmentType": { "type": "string", "enum": ["annulation_paiement", "annulation_depense", "annulation_recette", "rectification_cloture"] },
+        "amountDelta": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "authorEmail": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "reference",
+        "targetCollection",
+        "targetId",
+        "adjustmentType",
+        "amountDelta",
+        "reason",
+        "authorEmail",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "CashClosing": {
+      "title": "CashClosing",
+      "description": "Immutable daily cash reconciliation comparing theoretical cash vs counted cash.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "reference": { "type": "string", "maxLength": 50 },
+        "closingDate": { "type": "string", "maxLength": 20 },
+        "openingCashBalance": { "type": "number" },
+        "cashInflows": { "type": "number" },
+        "cashOutflows": { "type": "number" },
+        "theoreticalCashBalance": { "type": "number" },
+        "countedCashBalance": { "type": "number" },
+        "variance": { "type": "number" },
+        "varianceJustification": { "type": "string", "maxLength": 300 },
+        "waveTotal": { "type": "number" },
+        "orangeTotal": { "type": "number" },
+        "mtnTotal": { "type": "number" },
+        "transferTotal": { "type": "number" },
+        "checkTotal": { "type": "number" },
+        "closedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "reference",
+        "closingDate",
+        "openingCashBalance",
+        "cashInflows",
+        "cashOutflows",
+        "theoreticalCashBalance",
+        "countedCashBalance",
+        "variance",
+        "waveTotal",
+        "orangeTotal",
+        "mtnTotal",
+        "transferTotal",
+        "checkTotal",
+        "closedBy",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "Prospect": {
+      "title": "Prospect",
+      "description": "Prospective student lead with pipeline stage and conversion tracking.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "firstName": { "type": "string", "maxLength": 80 },
+        "lastName": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "neighborhood": { "type": "string", "maxLength": 100 },
+        "targetLevel": { "type": "string", "enum": ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2", "6e", "5e", "4e"] },
+        "acquisitionChannel": { "type": "string", "maxLength": 80 },
+        "stage": { "type": "string", "enum": ["nouveau", "contacte", "essai", "converti", "sans_suite"] },
+        "nextFollowUpDate": { "type": "string", "maxLength": 20 },
+        "lossReason": { "type": "string", "maxLength": 240 },
+        "convertedStudentId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "firstName",
+        "lastName",
+        "phone",
+        "targetLevel",
+        "acquisitionChannel",
+        "stage",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProspectFollowUp": {
+      "title": "ProspectFollowUp",
+      "description": "Immutable contact log entry for a prospect.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "prospectId": { "type": "string", "maxLength": 128 },
+        "contactDate": { "type": "string", "maxLength": 20 },
+        "channel": { "type": "string", "maxLength": 60 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "nextFollowUpDate": { "type": "string", "maxLength": 20 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "prospectId", "contactDate", "channel", "summary", "createdBy", "deviceId", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail for sensitive financial, administrative, and security actions.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "actionType": { "type": "string", "maxLength": 80 },
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "targetCollection": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 240 },
+        "details": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "actionType", "actorEmail", "deviceId", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "BackupRecord": {
+      "title": "BackupRecord",
+      "description": "Metadata log of completed or failed backups to Google Drive or local export.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "backupDate": { "type": "string", "maxLength": 20 },
+        "timestampAbidjan": { "type": "string", "maxLength": 40 },
+        "destination": { "type": "string", "enum": ["google_drive", "local_download"] },
+        "driveFileId": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "sizeBytes": { "type": "number" },
+        "recordCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["success", "failed"] },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "backupDate",
+        "timestampAbidjan",
+        "destination",
+        "fileName",
+        "sha256",
+        "sizeBytes",
+        "recordCount",
+        "status",
+        "createdBy",
+        "deviceId",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CenterSettings" },
+      "description": "Center configuration and security cutoff policy documents."
+    },
+    "/authorizedUsers/{userEmail}": {
+      "schema": { "$ref": "#/entities/AuthorizedUser" },
+      "description": "Authorized Google accounts whitelist."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Authorized and revoked devices registry."
+    },
+    "/operations/{operationId}": {
+      "schema": { "$ref": "#/entities/IdempotentOperation" },
+      "description": "Immutable idempotency keys for offline and critical mutations."
+    },
+    "/tuitionRates/{rateId}": {
+      "schema": { "$ref": "#/entities/TuitionRate" },
+      "description": "Monthly tuition rates per level."
+    },
+    "/rateHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/RateHistory" },
+      "description": "Immutable tariff change history."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student dossiers."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/Group" },
+      "description": "Learning groups including initial G1, G2, G3."
+    },
+    "/groupScheduleHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/GroupScheduleHistory" },
+      "description": "Immutable history of group schedules with effective dates."
+    },
+    "/groupAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/GroupAssignment" },
+      "description": "Student group assignment history."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CourseSession" },
+      "description": "Scheduled and exceptional course sessions."
+    },
+    "/attendances/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Session attendance records."
+    },
+    "/attendanceCorrections/{correctionId}": {
+      "schema": { "$ref": "#/entities/AttendanceCorrection" },
+      "description": "Immutable attendance correction history."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Monthly student tuition invoices."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Immutable payment receipts (initial and complementary)."
+    },
+    "/paymentAllocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/PaymentAllocation" },
+      "description": "Immutable payment-to-invoice allocations."
+    },
+    "/studentCredits/{creditId}": {
+      "schema": { "$ref": "#/entities/StudentCredit" },
+      "description": "Student overpayment credit balances."
+    },
+    "/refunds/{refundId}": {
+      "schema": { "$ref": "#/entities/Refund" },
+      "description": "Immutable student refunds."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Center expenses."
+    },
+    "/otherRevenues/{revenueId}": {
+      "schema": { "$ref": "#/entities/OtherRevenue" },
+      "description": "Other non-tuition revenues."
+    },
+    "/financialAdjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/FinancialAdjustment" },
+      "description": "Immutable corrective entries for financial operations."
+    },
+    "/cashClosings/{closingId}": {
+      "schema": { "$ref": "#/entities/CashClosing" },
+      "description": "Immutable daily cash closings and variance records."
+    },
+    "/prospects/{prospectId}": {
+      "schema": { "$ref": "#/entities/Prospect" },
+      "description": "Prospective student leads."
+    },
+    "/prospectFollowUps/{followUpId}": {
+      "schema": { "$ref": "#/entities/ProspectFollowUp" },
+      "description": "Immutable prospect contact follow-up logs."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable security and financial audit trail."
+    },
+    "/backupRecords/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupRecord" },
+      "description": "Backup execution log for Google Drive and manual exports."
+    }
+  }
+}

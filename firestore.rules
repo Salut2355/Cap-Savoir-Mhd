@@ -1,0 +1,905 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Filet de sécurité global par défaut (tout est refusé)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitives de validation (Piliers 1 à 8)
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 120 && id.matches('^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\\.[a-zA-Z0-9-.]+$');
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isPositiveNum(val) {
+      return (val is int || val is float) && val > 0;
+    }
+
+    function isNonNegNum(val) {
+      return (val is int || val is float) && val >= 0;
+    }
+
+    function isOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && authEmailLower() == 'mb853724@gmail.com';
+    }
+
+    // Contrôle autorisation serveur (uniquement pour get/create/update/delete, jamais dans allow list)
+    function isAuthorizedAccount() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && (
+          authEmailLower() == 'mb853724@gmail.com'
+          || (
+            exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
+            && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.status == 'active'
+          )
+        );
+    }
+
+    function isOwnerRole() {
+      return isOwnerEmail()
+        || (
+          isAuthorizedAccount()
+          && exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
+          && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.role == 'owner'
+        );
+    }
+
+    // Barrière anti-contournement globale (bloque tout jeton antérieur à la révocation d'urgence)
+    function meetsMinAuthTime() {
+      return !exists(/databases/$(database)/documents/settings/security)
+        || request.auth.token.auth_time >= get(/databases/$(database)/documents/settings/security).data.minAuthTimeSeconds;
+    }
+
+    // Vérifie qu'un appareil enregistré est actif (jamais révoqué)
+    function isActiveDevice(deviceId) {
+      return isValidId(deviceId)
+        && exists(/databases/$(database)/documents/devices/$(deviceId))
+        && get(/databases/$(database)/documents/devices/$(deviceId)).data.status == 'active'
+        && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerEmail == authEmailLower();
+    }
+
+    // Règle dédiée pour allow list sans appel get()/exists() (Pilier 8 : clause coût)
+    function canListTenantDoc() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && authEmailLower() == 'mb853724@gmail.com'
+        && existing().tenantId == 'cap_savoir';
+    }
+
+    // IMPORTANT : resource == null est autorisé sur get uniquement (après contrôle d'identité)
+    // afin qu'un getDoc/onSnapshot sur un document encore inexistant renvoie exists=false
+    // au lieu d'une erreur NullPointerException dans les règles.
+    function canGetTenantDoc() {
+      return isAuthorizedAccount()
+        && meetsMinAuthTime()
+        && (resource == null || existing().tenantId == 'cap_savoir');
+    }
+
+    function canWriteWithDevice(data) {
+      return isAuthorizedAccount()
+        && meetsMinAuthTime()
+        && data.tenantId == 'cap_savoir'
+        && isActiveDevice(data.deviceId);
+    }
+
+    // --- Test de connexion SDK ---
+    match /test/connection {
+      allow get: if isSignedIn() && request.auth.token.email_verified == true;
+      allow list, write: if false;
+    }
+
+    // --- Paramètres du centre & Politique de sécurité ---
+    function isValidCenterSettings(d) {
+      return d.keys().hasAll(['tenantId', 'centerName', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'schemaVersion', 'initialSetupDone', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'centerName', 'tagline', 'address', 'phone', 'email', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'schemaVersion', 'initialSetupDone', 'lastSuccessfulBackupAt', 'lastSuccessfulBackupDate', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.centerName, 120)
+        && (!('tagline' in d) || isOptStr(d.tagline, 160))
+        && (!('address' in d) || isOptStr(d.address, 240))
+        && (!('phone' in d) || isOptStr(d.phone, 40))
+        && (!('email' in d) || isOptStr(d.email, 120))
+        && d.timezone == 'Africa/Abidjan'
+        && d.currency == 'XOF'
+        && d.lateDays is int && d.lateDays >= 1 && d.lateDays <= 60
+        && d.suspensionDays is int && d.suspensionDays >= d.lateDays && d.suspensionDays <= 120
+        && d.schemaVersion is int && d.schemaVersion >= 1
+        && d.initialSetupDone is bool
+        && (!('lastSuccessfulBackupAt' in d) || isOptStr(d.lastSuccessfulBackupAt, 60))
+        && (!('lastSuccessfulBackupDate' in d) || isOptStr(d.lastSuccessfulBackupDate, 20))
+        && isValidId(d.deviceId);
+    }
+
+    function isValidSecurityPolicy(d) {
+      return d.keys().hasAll(['tenantId', 'ownerEmail', 'minAuthTimeSeconds', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'ownerEmail', 'minAuthTimeSeconds', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && d.ownerEmail == 'mb853724@gmail.com'
+        && isNonNegNum(d.minAuthTimeSeconds)
+        && isNonEmptyStr(d.updatedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /settings/center {
+      allow get: if canGetTenantDoc();
+      allow list: if false;
+      allow create: if isOwnerRole() && isValidCenterSettings(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && isActiveDevice(incoming().deviceId);
+      allow update: if isOwnerRole() && meetsMinAuthTime() && isValidCenterSettings(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && isActiveDevice(incoming().deviceId);
+      allow delete: if false;
+    }
+
+    match /settings/security {
+      allow get: if isAuthorizedAccount() && (resource == null || existing().tenantId == 'cap_savoir');
+      allow list: if false;
+      allow create: if isOwnerEmail() && isValidSecurityPolicy(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isOwnerEmail() && isValidSecurityPolicy(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().minAuthTimeSeconds >= existing().minAuthTimeSeconds;
+      allow delete: if false;
+    }
+
+    // --- Utilisateurs autorisés ---
+    function isValidAuthorizedUser(d) {
+      return d.keys().hasAll(['tenantId', 'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'email', 'displayName', 'role', 'status', 'addedBy', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidEmailDocId(d.email)
+        && isNonEmptyStr(d.displayName, 120)
+        && d.role in ['owner', 'staff']
+        && d.status in ['active', 'revoked']
+        && isNonEmptyStr(d.addedBy, 120);
+    }
+
+    match /authorizedUsers/{userEmail} {
+      allow get: if isValidEmailDocId(userEmail) && (
+        (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email != null && authEmailLower() == userEmail)
+        || (isOwnerRole() && meetsMinAuthTime())
+      );
+      allow list: if canListTenantDoc();
+      allow create: if isValidEmailDocId(userEmail) && isOwnerRole() && meetsMinAuthTime()
+        && isValidAuthorizedUser(incoming()) && incoming().email == userEmail
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidEmailDocId(userEmail) && isOwnerRole() && meetsMinAuthTime()
+        && isValidAuthorizedUser(incoming()) && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && !(userEmail == 'mb853724@gmail.com' && incoming().status == 'revoked');
+      allow delete: if false;
+    }
+
+    // --- Appareils enregistrés et révocables ---
+    function isValidDevice(d) {
+      return d.keys().hasAll(['tenantId', 'deviceId', 'label', 'ownerUid', 'ownerEmail', 'status', 'sessionEpoch', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'deviceId', 'label', 'userAgent', 'ownerUid', 'ownerEmail', 'status', 'sessionEpoch', 'lastSeenAt', 'revokedAt', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.deviceId)
+        && isNonEmptyStr(d.label, 120)
+        && (!('userAgent' in d) || isOptStr(d.userAgent, 300))
+        && isNonEmptyStr(d.ownerUid, 128)
+        && isValidEmailDocId(d.ownerEmail)
+        && d.status in ['active', 'revoked']
+        && d.sessionEpoch is int && d.sessionEpoch >= 1
+        && isNonEmptyStr(d.lastSeenAt, 60)
+        && (!('revokedAt' in d) || isOptStr(d.revokedAt, 60));
+    }
+
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(deviceId) && isAuthorizedAccount() && meetsMinAuthTime()
+        && isValidDevice(incoming())
+        && incoming().deviceId == deviceId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == authEmailLower()
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(deviceId) && isAuthorizedAccount() && meetsMinAuthTime()
+        && isValidDevice(incoming())
+        && incoming().deviceId == existing().deviceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && (
+          isOwnerRole()
+          || (existing().status == 'active' && incoming().status == 'active'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'label', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // --- Registre d'idempotence des opérations ---
+    function isValidOperation(d) {
+      return d.keys().hasAll(['tenantId', 'operationId', 'operationType', 'targetCollection', 'targetId', 'deviceId', 'actorUid', 'clientTimestamp', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'operationId', 'operationType', 'targetCollection', 'targetId', 'deviceId', 'actorUid', 'clientTimestamp', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.operationId)
+        && isNonEmptyStr(d.operationType, 60)
+        && isNonEmptyStr(d.targetCollection, 60)
+        && isNonEmptyStr(d.targetId, 128)
+        && isValidId(d.deviceId)
+        && d.actorUid == request.auth.uid
+        && isNonEmptyStr(d.clientTimestamp, 60);
+    }
+
+    match /operations/{operationId} {
+      allow get: if isValidId(operationId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(operationId)
+        && isValidOperation(incoming())
+        && incoming().operationId == operationId
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Tarifs & Historique tarifaire ---
+    function isValidTuitionRate(d) {
+      return d.keys().hasAll(['tenantId', 'level', 'monthlyAmount', 'effectiveFromDate', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'level', 'monthlyAmount', 'effectiveFromDate', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && d.level in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e']
+        && isPositiveNum(d.monthlyAmount)
+        && isNonEmptyStr(d.effectiveFromDate, 20)
+        && isNonEmptyStr(d.updatedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /tuitionRates/{rateId} {
+      allow get: if isValidId(rateId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(rateId) && isOwnerRole() && isValidTuitionRate(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(rateId) && isOwnerRole() && isValidTuitionRate(incoming())
+        && incoming().level == existing().level
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidRateHistory(d) {
+      return d.keys().hasAll(['tenantId', 'level', 'previousAmount', 'newAmount', 'effectiveFromDate', 'changedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'level', 'previousAmount', 'newAmount', 'effectiveFromDate', 'reason', 'changedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.level, 20)
+        && isNonNegNum(d.previousAmount)
+        && isPositiveNum(d.newAmount)
+        && isNonEmptyStr(d.effectiveFromDate, 20)
+        && (!('reason' in d) || isOptStr(d.reason, 240))
+        && isNonEmptyStr(d.changedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /rateHistory/{historyId} {
+      allow get: if isValidId(historyId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(historyId) && isOwnerRole() && isValidRateHistory(incoming())
+        && incoming().createdAt == request.time && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Élèves ---
+    function isValidStudent(d) {
+      return d.keys().hasAll(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'level', 'status', 'groupId', 'enrollmentDate', 'courseStartDate', 'guardianName', 'guardianPhone', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'neighborhood', 'phone', 'level', 'status', 'preArchiveStatus', 'groupId', 'enrollmentDate', 'courseStartDate', 'effectiveDepartureDate', 'departureReason', 'guardianName', 'guardianPhone', 'guardianRelation', 'guardianEmail', 'sourceProspectId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.matricule, 40)
+        && isNonEmptyStr(d.firstName, 80)
+        && isNonEmptyStr(d.lastName, 80)
+        && isNonEmptyStr(d.fullNameNormalized, 170)
+        && (!('neighborhood' in d) || isOptStr(d.neighborhood, 100))
+        && (!('phone' in d) || isOptStr(d.phone, 40))
+        && d.level in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e']
+        && d.status in ['preinscrit', 'inscrit', 'actif', 'suspendu', 'en_pause', 'parti', 'archive']
+        && (!('preArchiveStatus' in d) || isOptStr(d.preArchiveStatus, 30))
+        && isOptStr(d.groupId, 128)
+        && isNonEmptyStr(d.enrollmentDate, 20)
+        && isNonEmptyStr(d.courseStartDate, 20)
+        && (!('effectiveDepartureDate' in d) || isOptStr(d.effectiveDepartureDate, 20))
+        && (!('departureReason' in d) || isOptStr(d.departureReason, 240))
+        && isNonEmptyStr(d.guardianName, 120)
+        && isNonEmptyStr(d.guardianPhone, 40)
+        && (!('guardianRelation' in d) || isOptStr(d.guardianRelation, 60))
+        && (!('guardianEmail' in d) || isOptStr(d.guardianEmail, 120))
+        && (!('sourceProspectId' in d) || isOptStr(d.sourceProspectId, 128))
+        && (!('notes' in d) || isOptStr(d.notes, 500))
+        && isValidId(d.deviceId);
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(studentId) && isValidStudent(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(studentId) && isValidStudent(incoming())
+        && incoming().matricule == existing().matricule
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    // --- Groupes & Historique des horaires & Affectations ---
+    function isValidGroup(d) {
+      return d.keys().hasAll(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'code', 'name', 'levels', 'capacity', 'room', 'teacherName', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.code, 20)
+        && isNonEmptyStr(d.name, 100)
+        && d.levels is list && d.levels.size() >= 1 && d.levels.size() <= 10 && d.levels[0] is string
+        && d.capacity is int && d.capacity >= 1 && d.capacity <= 500
+        && (!('room' in d) || isOptStr(d.room, 80))
+        && (!('teacherName' in d) || isOptStr(d.teacherName, 100))
+        && d.activeDays is list && d.activeDays.size() >= 1 && d.activeDays.size() <= 7 && d.activeDays[0] is int
+        && isNonEmptyStr(d.startTime, 10)
+        && isNonEmptyStr(d.endTime, 10)
+        && isNonEmptyStr(d.effectiveFromDate, 20)
+        && d.isArchived is bool
+        && isValidId(d.deviceId);
+    }
+
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(groupId) && isValidGroup(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(groupId) && isValidGroup(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidGroupScheduleHistory(d) {
+      return d.keys().hasAll(['tenantId', 'groupId', 'groupCode', 'days', 'startTime', 'endTime', 'capacity', 'effectiveFromDate', 'changedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'groupId', 'groupCode', 'days', 'startTime', 'endTime', 'capacity', 'room', 'effectiveFromDate', 'reason', 'changedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.groupId)
+        && isNonEmptyStr(d.groupCode, 20)
+        && d.days is list && d.days.size() >= 1 && d.days.size() <= 7 && d.days[0] is int
+        && isNonEmptyStr(d.startTime, 10)
+        && isNonEmptyStr(d.endTime, 10)
+        && d.capacity is int && d.capacity >= 1 && d.capacity <= 500
+        && (!('room' in d) || isOptStr(d.room, 80))
+        && isNonEmptyStr(d.effectiveFromDate, 20)
+        && (!('reason' in d) || isOptStr(d.reason, 240))
+        && isNonEmptyStr(d.changedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /groupScheduleHistory/{historyId} {
+      allow get: if isValidId(historyId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(historyId) && isValidGroupScheduleHistory(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    function isValidGroupAssignment(d) {
+      return d.keys().hasAll(['tenantId', 'studentId', 'groupId', 'groupCode', 'startDate', 'changedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'groupId', 'groupCode', 'startDate', 'endDate', 'reason', 'changedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.studentId)
+        && isValidId(d.groupId)
+        && isNonEmptyStr(d.groupCode, 20)
+        && isNonEmptyStr(d.startDate, 20)
+        && (!('endDate' in d) || isOptStr(d.endDate, 20))
+        && (!('reason' in d) || isOptStr(d.reason, 240))
+        && isNonEmptyStr(d.changedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /groupAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(assignmentId) && isValidGroupAssignment(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(assignmentId) && isValidGroupAssignment(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().groupId == existing().groupId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['endDate', 'reason', 'changedBy', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    // --- Séances & Présences ---
+    function isValidSession(d) {
+      return d.keys().hasAll(['tenantId', 'groupId', 'groupCode', 'date', 'startTime', 'endTime', 'status', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'groupId', 'groupCode', 'date', 'startTime', 'endTime', 'room', 'status', 'rescheduledToDate', 'rescheduledFromSessionId', 'isCenterClosure', 'reason', 'modifiedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.groupId)
+        && isNonEmptyStr(d.groupCode, 20)
+        && isNonEmptyStr(d.date, 20)
+        && isNonEmptyStr(d.startTime, 10)
+        && isNonEmptyStr(d.endTime, 10)
+        && (!('room' in d) || isOptStr(d.room, 80))
+        && d.status in ['prevue', 'realisee', 'annulee', 'reportee', 'deplacee']
+        && (!('rescheduledToDate' in d) || isOptStr(d.rescheduledToDate, 20))
+        && (!('rescheduledFromSessionId' in d) || isOptStr(d.rescheduledFromSessionId, 128))
+        && (!('isCenterClosure' in d) || d.isCenterClosure is bool)
+        && (!('reason' in d) || isOptStr(d.reason, 240))
+        && (!('modifiedBy' in d) || isOptStr(d.modifiedBy, 120))
+        && isValidId(d.deviceId);
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(sessionId) && isValidSession(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(sessionId) && isValidSession(incoming())
+        && incoming().groupId == existing().groupId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidAttendance(d) {
+      return d.keys().hasAll(['tenantId', 'sessionId', 'groupId', 'studentId', 'date', 'status', 'version', 'operationId', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'sessionId', 'groupId', 'studentId', 'date', 'status', 'note', 'version', 'operationId', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.sessionId)
+        && isValidId(d.groupId)
+        && isValidId(d.studentId)
+        && isNonEmptyStr(d.date, 20)
+        && d.status in ['present', 'en_retard', 'absent_justifie', 'absent_non_justifie', 'non_pointe']
+        && (!('note' in d) || isOptStr(d.note, 240))
+        && d.version is int && d.version >= 1
+        && isValidId(d.operationId)
+        && isValidId(d.deviceId);
+    }
+
+    match /attendances/{attendanceId} {
+      allow get: if isValidId(attendanceId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(attendanceId) && isValidAttendance(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(attendanceId) && isValidAttendance(incoming())
+        && incoming().sessionId == existing().sessionId
+        && incoming().studentId == existing().studentId
+        && incoming().version == existing().version + 1
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidAttendanceCorrection(d) {
+      return d.keys().hasAll(['tenantId', 'attendanceId', 'sessionId', 'studentId', 'previousStatus', 'newStatus', 'reason', 'correctedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'attendanceId', 'sessionId', 'studentId', 'previousStatus', 'newStatus', 'reason', 'correctedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.attendanceId)
+        && isValidId(d.sessionId)
+        && isValidId(d.studentId)
+        && isNonEmptyStr(d.previousStatus, 40)
+        && isNonEmptyStr(d.newStatus, 40)
+        && isNonEmptyStr(d.reason, 240)
+        && isNonEmptyStr(d.correctedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /attendanceCorrections/{correctionId} {
+      allow get: if isValidId(correctionId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(correctionId) && isValidAttendanceCorrection(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Échéances, Paiements, Affectations, Crédits, Remboursements ---
+    function isValidInvoice(d) {
+      return d.keys().hasAll(['tenantId', 'invoiceNumber', 'studentId', 'levelAtGeneration', 'cycleStartDate', 'cycleEndDate', 'generatedDate', 'anchorDay', 'amountDue', 'amountPaid', 'remainingAmount', 'status', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'invoiceNumber', 'studentId', 'levelAtGeneration', 'cycleStartDate', 'cycleEndDate', 'generatedDate', 'anchorDay', 'amountDue', 'amountPaid', 'remainingAmount', 'status', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.invoiceNumber, 40)
+        && isValidId(d.studentId)
+        && isNonEmptyStr(d.levelAtGeneration, 20)
+        && isNonEmptyStr(d.cycleStartDate, 20)
+        && isNonEmptyStr(d.cycleEndDate, 20)
+        && isNonEmptyStr(d.generatedDate, 20)
+        && d.anchorDay is int && d.anchorDay >= 1 && d.anchorDay <= 31
+        && isPositiveNum(d.amountDue)
+        && isNonNegNum(d.amountPaid)
+        && isNonNegNum(d.remainingAmount)
+        && d.amountPaid + d.remainingAmount == d.amountDue
+        && d.status in ['non_payee', 'partielle', 'payee', 'annulee']
+        && isValidId(d.deviceId);
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(invoiceId) && isValidInvoice(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(invoiceId) && isValidInvoice(incoming())
+        && incoming().invoiceNumber == existing().invoiceNumber
+        && incoming().studentId == existing().studentId
+        && incoming().amountDue == existing().amountDue
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'remainingAmount', 'status', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidPayment(d) {
+      return d.keys().hasAll(['tenantId', 'receiptNumber', 'studentId', 'paymentType', 'primaryInvoiceId', 'amountCashReceived', 'creditApplied', 'totalSettled', 'overpaymentCreditGenerated', 'refundedAmount', 'method', 'paymentDate', 'paymentDateTimeAbidjan', 'printCount', 'status', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'receiptNumber', 'studentId', 'paymentType', 'primaryInvoiceId', 'amountCashReceived', 'creditApplied', 'totalSettled', 'overpaymentCreditGenerated', 'refundedAmount', 'method', 'externalRef', 'paymentDate', 'paymentDateTimeAbidjan', 'printCount', 'status', 'correctionRefId', 'notes', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.receiptNumber, 50)
+        && isValidId(d.studentId)
+        && d.paymentType in ['initial', 'complementaire']
+        && isOptStr(d.primaryInvoiceId, 128)
+        && isNonNegNum(d.amountCashReceived)
+        && isNonNegNum(d.creditApplied)
+        && (d.amountCashReceived + d.creditApplied) > 0
+        && isPositiveNum(d.totalSettled)
+        && isNonNegNum(d.overpaymentCreditGenerated)
+        && isNonNegNum(d.refundedAmount)
+        && d.refundedAmount <= d.amountCashReceived
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
+        && isNonEmptyStr(d.paymentDate, 20)
+        && isNonEmptyStr(d.paymentDateTimeAbidjan, 40)
+        && d.printCount is int && d.printCount >= 1
+        && d.status in ['valide', 'annule']
+        && (!('correctionRefId' in d) || isOptStr(d.correctionRefId, 128))
+        && (!('notes' in d) || isOptStr(d.notes, 300))
+        && isValidId(d.operationId)
+        && isValidId(d.deviceId)
+        && isNonEmptyStr(d.createdBy, 120);
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(paymentId) && isValidPayment(incoming())
+        && incoming().status == 'valide'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      // Paiements immuables : seuls printCount (DUPLICATA), refundedAmount (remboursement) et statut annule via correctionRefId sont autorisés
+      allow update: if isValidId(paymentId) && isValidPayment(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().receiptNumber == existing().receiptNumber
+        && incoming().amountCashReceived == existing().amountCashReceived
+        && incoming().studentId == existing().studentId
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['printCount', 'deviceId', 'updatedAt'])
+            && incoming().printCount == existing().printCount + 1)
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['refundedAmount', 'deviceId', 'updatedAt'])
+            && incoming().refundedAmount > existing().refundedAmount
+            && incoming().refundedAmount <= existing().amountCashReceived)
+          || (existing().status == 'valide' && incoming().status == 'annule'
+            && isNonEmptyStr(incoming().correctionRefId, 128)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt']))
+        )
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidPaymentAllocation(d) {
+      return d.keys().hasAll(['tenantId', 'paymentId', 'invoiceId', 'studentId', 'amountAllocated', 'allocationSource', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'paymentId', 'invoiceId', 'studentId', 'amountAllocated', 'allocationSource', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.paymentId)
+        && isValidId(d.invoiceId)
+        && isValidId(d.studentId)
+        && isPositiveNum(d.amountAllocated)
+        && d.allocationSource in ['payment', 'credit']
+        && isValidId(d.deviceId);
+    }
+
+    match /paymentAllocations/{allocationId} {
+      allow get: if isValidId(allocationId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(allocationId) && isValidPaymentAllocation(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    function isValidStudentCredit(d) {
+      return d.keys().hasAll(['tenantId', 'studentId', 'sourcePaymentId', 'initialAmount', 'remainingAmount', 'status', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'sourcePaymentId', 'initialAmount', 'remainingAmount', 'status', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.studentId)
+        && isValidId(d.sourcePaymentId)
+        && isPositiveNum(d.initialAmount)
+        && isNonNegNum(d.remainingAmount)
+        && d.remainingAmount <= d.initialAmount
+        && d.status in ['disponible', 'epuise', 'rembourse']
+        && isValidId(d.deviceId);
+    }
+
+    match /studentCredits/{creditId} {
+      allow get: if isValidId(creditId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(creditId) && isValidStudentCredit(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(creditId) && isValidStudentCredit(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().sourcePaymentId == existing().sourcePaymentId
+        && incoming().initialAmount == existing().initialAmount
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['remainingAmount', 'status', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidRefund(d) {
+      return d.keys().hasAll(['tenantId', 'refundReceiptNumber', 'studentId', 'paymentId', 'amount', 'method', 'reason', 'refundDate', 'operationId', 'deviceId', 'createdBy', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'refundReceiptNumber', 'studentId', 'paymentId', 'amount', 'method', 'externalRef', 'reason', 'refundDate', 'operationId', 'deviceId', 'createdBy', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.refundReceiptNumber, 50)
+        && isValidId(d.studentId)
+        && isValidId(d.paymentId)
+        && isPositiveNum(d.amount)
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
+        && isNonEmptyStr(d.reason, 240)
+        && isNonEmptyStr(d.refundDate, 20)
+        && isValidId(d.operationId)
+        && isValidId(d.deviceId)
+        && isNonEmptyStr(d.createdBy, 120);
+    }
+
+    match /refunds/{refundId} {
+      allow get: if isValidId(refundId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(refundId) && isValidRefund(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Dépenses, Autres recettes, Corrections financières, Clôtures de caisse ---
+    function isValidExpenseOrRevenue(d, dateField) {
+      return d.keys().hasAll(['tenantId', 'reference', 'category', 'description', 'amount', 'method', dateField, 'status', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'category', 'description', 'amount', 'method', dateField, 'status', 'correctionRefId', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.reference, 50)
+        && isNonEmptyStr(d.category, 80)
+        && isNonEmptyStr(d.description, 240)
+        && isPositiveNum(d.amount)
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && isNonEmptyStr(d[dateField], 20)
+        && d.status in ['validee', 'annulee']
+        && (!('correctionRefId' in d) || isOptStr(d.correctionRefId, 128))
+        && isValidId(d.operationId)
+        && isValidId(d.deviceId)
+        && isNonEmptyStr(d.createdBy, 120);
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(expenseId) && isValidExpenseOrRevenue(incoming(), 'expenseDate')
+        && incoming().status == 'validee'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(expenseId) && isValidExpenseOrRevenue(incoming(), 'expenseDate')
+        && existing().status == 'validee' && incoming().status == 'annulee'
+        && isNonEmptyStr(incoming().correctionRefId, 128)
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    match /otherRevenues/{revenueId} {
+      allow get: if isValidId(revenueId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(revenueId) && isValidExpenseOrRevenue(incoming(), 'revenueDate')
+        && incoming().status == 'validee'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(revenueId) && isValidExpenseOrRevenue(incoming(), 'revenueDate')
+        && existing().status == 'validee' && incoming().status == 'annulee'
+        && isNonEmptyStr(incoming().correctionRefId, 128)
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidFinancialAdjustment(d) {
+      return d.keys().hasAll(['tenantId', 'reference', 'targetCollection', 'targetId', 'adjustmentType', 'amountDelta', 'reason', 'authorEmail', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'targetCollection', 'targetId', 'adjustmentType', 'amountDelta', 'reason', 'authorEmail', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.reference, 50)
+        && isNonEmptyStr(d.targetCollection, 60)
+        && isValidId(d.targetId)
+        && d.adjustmentType in ['annulation_paiement', 'annulation_depense', 'annulation_recette', 'rectification_cloture']
+        && (d.amountDelta is int || d.amountDelta is float)
+        && isNonEmptyStr(d.reason, 300)
+        && isNonEmptyStr(d.authorEmail, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /financialAdjustments/{adjustmentId} {
+      allow get: if isValidId(adjustmentId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(adjustmentId) && isValidFinancialAdjustment(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    function isValidCashClosing(d) {
+      return d.keys().hasAll(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'waveTotal', 'orangeTotal', 'mtnTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'varianceJustification', 'waveTotal', 'orangeTotal', 'mtnTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.reference, 50)
+        && isNonEmptyStr(d.closingDate, 20)
+        && (d.openingCashBalance is int || d.openingCashBalance is float)
+        && isNonNegNum(d.cashInflows)
+        && isNonNegNum(d.cashOutflows)
+        && (d.theoreticalCashBalance is int || d.theoreticalCashBalance is float)
+        && isNonNegNum(d.countedCashBalance)
+        && (d.variance is int || d.variance is float)
+        && (d.variance == 0 || isNonEmptyStr(d.varianceJustification, 300))
+        && (!('varianceJustification' in d) || isOptStr(d.varianceJustification, 300))
+        && isNonNegNum(d.waveTotal)
+        && isNonNegNum(d.orangeTotal)
+        && isNonNegNum(d.mtnTotal)
+        && isNonNegNum(d.transferTotal)
+        && isNonNegNum(d.checkTotal)
+        && isNonEmptyStr(d.closedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /cashClosings/{closingId} {
+      allow get: if isValidId(closingId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(closingId) && isValidCashClosing(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Prospects & Relances ---
+    function isValidProspect(d) {
+      return d.keys().hasAll(['tenantId', 'firstName', 'lastName', 'phone', 'targetLevel', 'acquisitionChannel', 'stage', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'firstName', 'lastName', 'phone', 'neighborhood', 'targetLevel', 'acquisitionChannel', 'stage', 'nextFollowUpDate', 'lossReason', 'convertedStudentId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.firstName, 80)
+        && isNonEmptyStr(d.lastName, 80)
+        && isNonEmptyStr(d.phone, 40)
+        && (!('neighborhood' in d) || isOptStr(d.neighborhood, 100))
+        && d.targetLevel in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e']
+        && isNonEmptyStr(d.acquisitionChannel, 80)
+        && d.stage in ['nouveau', 'contacte', 'essai', 'converti', 'sans_suite']
+        && (!('nextFollowUpDate' in d) || isOptStr(d.nextFollowUpDate, 20))
+        && (!('lossReason' in d) || isOptStr(d.lossReason, 240))
+        && (!('convertedStudentId' in d) || isOptStr(d.convertedStudentId, 128))
+        && (!('notes' in d) || isOptStr(d.notes, 500))
+        && isValidId(d.deviceId);
+    }
+
+    match /prospects/{prospectId} {
+      allow get: if isValidId(prospectId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(prospectId) && isValidProspect(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(prospectId) && isValidProspect(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if false;
+    }
+
+    function isValidProspectFollowUp(d) {
+      return d.keys().hasAll(['tenantId', 'prospectId', 'contactDate', 'channel', 'summary', 'createdBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'prospectId', 'contactDate', 'channel', 'summary', 'nextFollowUpDate', 'createdBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.prospectId)
+        && isNonEmptyStr(d.contactDate, 20)
+        && isNonEmptyStr(d.channel, 60)
+        && isNonEmptyStr(d.summary, 300)
+        && (!('nextFollowUpDate' in d) || isOptStr(d.nextFollowUpDate, 20))
+        && isNonEmptyStr(d.createdBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /prospectFollowUps/{followUpId} {
+      allow get: if isValidId(followUpId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(followUpId) && isValidProspectFollowUp(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- Journal d'audit & Journal des sauvegardes ---
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['tenantId', 'actionType', 'actorEmail', 'deviceId', 'targetCollection', 'targetId', 'summary', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'actionType', 'actorEmail', 'deviceId', 'targetCollection', 'targetId', 'summary', 'details', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.actionType, 80)
+        && isNonEmptyStr(d.actorEmail, 120)
+        && isValidId(d.deviceId)
+        && isNonEmptyStr(d.targetCollection, 60)
+        && isNonEmptyStr(d.targetId, 128)
+        && isNonEmptyStr(d.summary, 240)
+        && (!('details' in d) || isOptStr(d.details, 800));
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(logId) && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time
+        && isAuthorizedAccount() && meetsMinAuthTime();
+      allow update, delete: if false;
+    }
+
+    function isValidBackupRecord(d) {
+      return d.keys().hasAll(['tenantId', 'backupDate', 'timestampAbidjan', 'destination', 'fileName', 'sha256', 'sizeBytes', 'recordCount', 'status', 'createdBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'backupDate', 'timestampAbidjan', 'destination', 'driveFileId', 'fileName', 'sha256', 'sizeBytes', 'recordCount', 'status', 'errorMessage', 'createdBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isNonEmptyStr(d.backupDate, 20)
+        && isNonEmptyStr(d.timestampAbidjan, 40)
+        && d.destination in ['google_drive', 'local_download']
+        && (!('driveFileId' in d) || isOptStr(d.driveFileId, 200))
+        && isNonEmptyStr(d.fileName, 160)
+        && isOptStr(d.sha256, 128)
+        && isNonNegNum(d.sizeBytes)
+        && isNonNegNum(d.recordCount)
+        && d.status in ['success', 'failed']
+        && (!('errorMessage' in d) || isOptStr(d.errorMessage, 300))
+        && isNonEmptyStr(d.createdBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /backupRecords/{backupId} {
+      allow get: if isValidId(backupId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(backupId) && isValidBackupRecord(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

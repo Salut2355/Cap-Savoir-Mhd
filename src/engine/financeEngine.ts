@@ -1,0 +1,363 @@
+import type {
+  CashClosing,
+  Expense,
+  Invoice,
+  OtherRevenue,
+  Payment,
+  PaymentMethod,
+  Refund,
+  StudentCredit,
+} from '../types/domain';
+
+export interface AllocationSelection {
+  invoiceId: string;
+  amount: number;
+}
+
+export interface PaymentPlanInput {
+  studentId: string;
+  studentInvoices: Invoice[];
+  availableCredits: StudentCredit[];
+  cashReceived: number;
+  creditToUse: number;
+  allocations: AllocationSelection[];
+}
+
+export interface ComputedPaymentPlan {
+  paymentType: 'initial' | 'complementaire';
+  primaryInvoiceId: string;
+  cashReceived: number;
+  creditApplied: number;
+  totalSettled: number;
+  overpaymentCreditGenerated: number;
+  normalizedAllocations: Array<{
+    invoiceId: string;
+    amountAllocated: number;
+    previousPaid: number;
+    newPaid: number;
+    newRemaining: number;
+    newStatus: 'partielle' | 'payee';
+  }>;
+  creditDeductions: Array<{
+    creditId: string;
+    deducted: number;
+    newRemaining: number;
+    newStatus: 'disponible' | 'epuise';
+  }>;
+}
+
+/**
+ * Valide et calcule un plan d'encaissement (complet, partiel, complémentaire ou multi-échéances).
+ * Garantit qu'aucun montant n'est affecté deux fois et que le trop-perçu devient un crédit disponible.
+ */
+export function buildValidatedPaymentPlan(input: PaymentPlanInput): ComputedPaymentPlan {
+  const { studentId, studentInvoices, availableCredits, cashReceived, creditToUse, allocations } = input;
+
+  if (!Number.isFinite(cashReceived) || cashReceived < 0) {
+    throw new Error('Le montant encaissé doit être positif ou nul.');
+  }
+  if (!Number.isFinite(creditToUse) || creditToUse < 0) {
+    throw new Error('Le crédit utilisé doit être positif ou nul.');
+  }
+  if (cashReceived + creditToUse <= 0) {
+    throw new Error('Le montant total du règlement (versement + crédit) doit être supérieur à 0 FCFA.');
+  }
+
+  const totalCreditAvailable = availableCredits
+    .filter((c) => c.studentId === studentId && c.status === 'disponible' && c.remainingAmount > 0)
+    .reduce((acc, c) => acc + c.remainingAmount, 0);
+
+  if (creditToUse > totalCreditAvailable) {
+    throw new Error(
+      `Crédit insuffisant : demandé ${creditToUse} FCFA, disponible ${totalCreditAvailable} FCFA.`
+    );
+  }
+
+  const seenInvoiceIds = new Set<string>();
+  const invoiceMap = new Map(
+    studentInvoices
+      .filter((inv) => inv.studentId === studentId && inv.status !== 'annulee')
+      .map((inv) => [inv.id, inv])
+  );
+
+  let totalAllocated = 0;
+  const normalizedAllocations: ComputedPaymentPlan['normalizedAllocations'] = [];
+
+  for (const sel of allocations) {
+    if (sel.amount <= 0) continue;
+    if (seenInvoiceIds.has(sel.invoiceId)) {
+      throw new Error('Une même échéance ne peut pas être affectée deux fois dans la même opération.');
+    }
+    seenInvoiceIds.add(sel.invoiceId);
+
+    const inv = invoiceMap.get(sel.invoiceId);
+    if (!inv) {
+      throw new Error(`Échéance introuvable ou n'appartenant pas à cet élève : ${sel.invoiceId}`);
+    }
+    if (inv.remainingAmount <= 0 || inv.status === 'payee') {
+      throw new Error(`L'échéance ${inv.invoiceNumber} est déjà intégralement payée.`);
+    }
+    if (sel.amount > inv.remainingAmount) {
+      throw new Error(
+        `Le montant affecté (${sel.amount} FCFA) dépasse le solde restant (${inv.remainingAmount} FCFA) de ${inv.invoiceNumber}.`
+      );
+    }
+
+    totalAllocated += sel.amount;
+    const newPaid = inv.amountPaid + sel.amount;
+    const newRemaining = inv.amountDue - newPaid;
+    normalizedAllocations.push({
+      invoiceId: inv.id,
+      amountAllocated: sel.amount,
+      previousPaid: inv.amountPaid,
+      newPaid,
+      newRemaining,
+      newStatus: newRemaining === 0 ? 'payee' : 'partielle',
+    });
+  }
+
+  const totalFunds = cashReceived + creditToUse;
+  if (totalAllocated > totalFunds) {
+    throw new Error(
+      `Le total affecté aux échéances (${totalAllocated} FCFA) dépasse le montant disponible (${totalFunds} FCFA).`
+    );
+  }
+
+  if (creditToUse > totalAllocated) {
+    throw new Error(
+      'Le crédit élève utilisé ne peut pas excéder le montant affecté aux échéances.'
+    );
+  }
+
+  const surplusFromCash = Math.max(0, totalFunds - totalAllocated);
+  if (normalizedAllocations.length === 0 && cashReceived === 0) {
+    throw new Error('Sélectionnez au moins une échéance ou saisissez un encaissement réel.');
+  }
+
+  // Déterminer s'il s'agit d'un paiement initial ou d'un versement complémentaire sur une échéance déjà partiellement réglée
+  const primaryAlloc = normalizedAllocations[0];
+  const isComplementary = normalizedAllocations.some((a) => a.previousPaid > 0);
+  const primaryInvoiceId = primaryAlloc ? primaryAlloc.invoiceId : '';
+
+  // Ventilation FIFO des crédits disponibles utilisés
+  let remainingCreditToDeduct = creditToUse;
+  const creditDeductions: ComputedPaymentPlan['creditDeductions'] = [];
+  const sortedCredits = availableCredits
+    .filter((c) => c.studentId === studentId && c.status === 'disponible' && c.remainingAmount > 0);
+
+  for (const credit of sortedCredits) {
+    if (remainingCreditToDeduct <= 0) break;
+    const take = Math.min(credit.remainingAmount, remainingCreditToDeduct);
+    const newRem = credit.remainingAmount - take;
+    creditDeductions.push({
+      creditId: credit.id,
+      deducted: take,
+      newRemaining: newRem,
+      newStatus: newRem === 0 ? 'epuise' : 'disponible',
+    });
+    remainingCreditToDeduct -= take;
+  }
+
+  return {
+    paymentType: isComplementary ? 'complementaire' : 'initial',
+    primaryInvoiceId,
+    cashReceived,
+    creditApplied: creditToUse,
+    totalSettled: totalAllocated > 0 ? totalAllocated : cashReceived,
+    overpaymentCreditGenerated: surplusFromCash,
+    normalizedAllocations,
+    creditDeductions,
+  };
+}
+
+export function getMaxRefundableAmount(payment: Payment, existingRefunds: Refund[]): number {
+  if (payment.status !== 'valide') return 0;
+  const alreadyRefunded = existingRefunds
+    .filter((r) => r.paymentId === payment.id)
+    .reduce((acc, r) => acc + r.amount, 0);
+  return Math.max(0, payment.amountCashReceived - Math.max(payment.refundedAmount, alreadyRefunded));
+}
+
+export interface CashReconciliationSummary {
+  openingCashBalance: number;
+  cashInflows: number;
+  cashOutflows: number;
+  theoreticalCashBalance: number;
+  waveTotal: number;
+  orangeTotal: number;
+  mtnTotal: number;
+  transferTotal: number;
+  checkTotal: number;
+  electronicTotal: number;
+}
+
+export function computeCashReconciliationSummary(params: {
+  openingCashBalance: number;
+  payments: Payment[];
+  refunds: Refund[];
+  expenses: Expense[];
+  otherRevenues: OtherRevenue[];
+  dateStart: string;
+  dateEnd: string;
+}): CashReconciliationSummary {
+  const { openingCashBalance, payments, refunds, expenses, otherRevenues, dateStart, dateEnd } = params;
+  const inRange = (d: string) => d >= dateStart && d <= dateEnd;
+
+  const byMethodIn: Record<PaymentMethod, number> = {
+    especes: 0,
+    wave: 0,
+    orange_money: 0,
+    mtn_momo: 0,
+    virement: 0,
+    cheque: 0,
+  };
+
+  for (const p of payments) {
+    if (p.status === 'valide' && inRange(p.paymentDate)) {
+      byMethodIn[p.method] += p.amountCashReceived;
+    }
+  }
+  for (const rev of otherRevenues) {
+    if (rev.status === 'validee' && inRange(rev.revenueDate)) {
+      byMethodIn[rev.method] += rev.amount;
+    }
+  }
+
+  let cashOutflows = 0;
+  for (const exp of expenses) {
+    if (exp.status === 'validee' && exp.method === 'especes' && inRange(exp.expenseDate)) {
+      cashOutflows += exp.amount;
+    }
+  }
+  for (const ref of refunds) {
+    if (ref.method === 'especes' && inRange(ref.refundDate)) {
+      cashOutflows += ref.amount;
+    }
+  }
+
+  const cashInflows = byMethodIn.especes;
+  const theoreticalCashBalance = openingCashBalance + cashInflows - cashOutflows;
+  const electronicTotal =
+    byMethodIn.wave +
+    byMethodIn.orange_money +
+    byMethodIn.mtn_momo +
+    byMethodIn.virement +
+    byMethodIn.cheque;
+
+  return {
+    openingCashBalance,
+    cashInflows,
+    cashOutflows,
+    theoreticalCashBalance,
+    waveTotal: byMethodIn.wave,
+    orangeTotal: byMethodIn.orange_money,
+    mtnTotal: byMethodIn.mtn_momo,
+    transferTotal: byMethodIn.virement,
+    checkTotal: byMethodIn.cheque,
+    electronicTotal,
+  };
+}
+
+export interface FinancialReportSummary {
+  totalBilled: number;
+  initialCashIn: number;
+  complementaryCashIn: number;
+  grossTuitionCashIn: number;
+  totalRefunds: number;
+  netTuitionCashIn: number;
+  totalOtherRevenues: number;
+  totalExpenses: number;
+  operatingResult: number;
+  totalOutstandingReceivables: number;
+  cashInByMethod: Record<PaymentMethod, number>;
+}
+
+/**
+ * Agrégateur financier strict : distingue facturé, encaissé initial, encaissé complémentaire,
+ * remboursements, net encaissé, autres recettes, dépenses et résultat d'exploitation.
+ */
+export function computeFinancialReport(params: {
+  invoices: Invoice[];
+  payments: Payment[];
+  refunds: Refund[];
+  expenses: Expense[];
+  otherRevenues: OtherRevenue[];
+  dateStart: string;
+  dateEnd: string;
+}): FinancialReportSummary {
+  const { invoices, payments, refunds, expenses, otherRevenues, dateStart, dateEnd } = params;
+  const inRange = (d: string) => d >= dateStart && d <= dateEnd;
+
+  const totalBilled = invoices
+    .filter((inv) => inv.status !== 'annulee' && inRange(inv.generatedDate))
+    .reduce((acc, inv) => acc + inv.amountDue, 0);
+
+  const totalOutstandingReceivables = invoices
+    .filter((inv) => inv.status !== 'annulee' && inv.remainingAmount > 0)
+    .reduce((acc, inv) => acc + inv.remainingAmount, 0);
+
+  let initialCashIn = 0;
+  let complementaryCashIn = 0;
+  const cashInByMethod: Record<PaymentMethod, number> = {
+    especes: 0,
+    wave: 0,
+    orange_money: 0,
+    mtn_momo: 0,
+    virement: 0,
+    cheque: 0,
+  };
+
+  for (const p of payments) {
+    if (p.status !== 'valide' || !inRange(p.paymentDate)) continue;
+    if (p.paymentType === 'initial') initialCashIn += p.amountCashReceived;
+    else complementaryCashIn += p.amountCashReceived;
+    cashInByMethod[p.method] += p.amountCashReceived;
+  }
+
+  const grossTuitionCashIn = initialCashIn + complementaryCashIn;
+
+  const totalRefunds = refunds
+    .filter((r) => inRange(r.refundDate))
+    .reduce((acc, r) => acc + r.amount, 0);
+
+  const netTuitionCashIn = grossTuitionCashIn - totalRefunds;
+
+  const totalOtherRevenues = otherRevenues
+    .filter((r) => r.status === 'validee' && inRange(r.revenueDate))
+    .reduce((acc, r) => acc + r.amount, 0);
+
+  const totalExpenses = expenses
+    .filter((e) => e.status === 'validee' && inRange(e.expenseDate))
+    .reduce((acc, e) => acc + e.amount, 0);
+
+  const operatingResult = netTuitionCashIn + totalOtherRevenues - totalExpenses;
+
+  return {
+    totalBilled,
+    initialCashIn,
+    complementaryCashIn,
+    grossTuitionCashIn,
+    totalRefunds,
+    netTuitionCashIn,
+    totalOtherRevenues,
+    totalExpenses,
+    operatingResult,
+    totalOutstandingReceivables,
+    cashInByMethod,
+  };
+}
+
+export function getSuggestedOpeningCashBalance(closings: CashClosing[]): number {
+  if (closings.length === 0) return 0;
+  const sorted = [...closings].sort((a, b) => b.closingDate.localeCompare(a.closingDate));
+  return sorted[0].countedCashBalance;
+}
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  especes: 'Espèces',
+  wave: 'Wave',
+  orange_money: 'Orange Money',
+  mtn_momo: 'MTN Mobile Money',
+  virement: 'Virement bancaire',
+  cheque: 'Chèque',
+};

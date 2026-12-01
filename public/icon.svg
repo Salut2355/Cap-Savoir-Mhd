@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#FFFFFF"/>
+  <rect x="16" y="16" width="480" height="480" rx="100" stroke="#E2E8F0" stroke-width="8"/>
+  <!-- Roof -->
+  <path d="M256 92L116 196L138 220L256 132L374 220L396 196L256 92Z" fill="#0B254E"/>
+  <!-- 4-pane window -->
+  <rect x="228" y="176" width="24" height="24" rx="2" fill="#F26B0A"/>
+  <rect x="260" y="176" width="24" height="24" rx="2" fill="#F26B0A"/>
+  <rect x="228" y="208" width="24" height="24" rx="2" fill="#F26B0A"/>
+  <rect x="260" y="208" width="24" height="24" rx="2" fill="#F26B0A"/>
+  <!-- Open book orange accent -->
+  <path d="M138 248C138 248 198 258 246 346C188 332 138 338 138 338V248Z" fill="#F26B0A"/>
+  <path d="M374 248C374 248 314 258 266 346C324 332 374 338 374 338V248Z" fill="#F26B0A"/>
+  <!-- Open book navy base -->
+  <path d="M104 236H126V356C174 348 224 362 256 394C288 362 338 348 386 356V236H408V376C352 368 296 382 256 418C216 382 160 368 104 376V236Z" fill="#0B254E"/>
+</svg>
