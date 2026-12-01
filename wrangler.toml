@@ -5,4 +5,4 @@ pages_build_output_dir = "dist"
 # Stockage KV gratuit pour persister les révocations d'appareils entre tous les serveurs Edge Cloudflare :
 [[kv_namespaces]]
 binding = "CAP_SAVOIR_KV"
-id = "72a2f7d84e014cc0b06dc51d6ed4"
+id = "72a2f7d84e014cc0b0c2b06dc51d6ed4"
