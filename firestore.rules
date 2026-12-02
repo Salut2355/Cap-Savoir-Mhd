@@ -135,7 +135,7 @@ service cloud.firestore {
     // --- Paramètres du centre & Politique de sécurité ---
     function isValidCenterSettings(d) {
       return d.keys().hasAll(['tenantId', 'centerName', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'schemaVersion', 'initialSetupDone', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'centerName', 'tagline', 'address', 'phone', 'email', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'schemaVersion', 'initialSetupDone', 'lastSuccessfulBackupAt', 'lastSuccessfulBackupDate', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'centerName', 'tagline', 'address', 'phone', 'email', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'preBillingLeadDays', 'schemaVersion', 'initialSetupDone', 'lastSuccessfulBackupAt', 'lastSuccessfulBackupDate', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.centerName, 120)
         && (!('tagline' in d) || isOptStr(d.tagline, 160))
@@ -146,6 +146,7 @@ service cloud.firestore {
         && d.currency == 'XOF'
         && d.lateDays is int && d.lateDays >= 1 && d.lateDays <= 60
         && d.suspensionDays is int && d.suspensionDays >= d.lateDays && d.suspensionDays <= 120
+        && (!('preBillingLeadDays' in d) || (d.preBillingLeadDays is int && d.preBillingLeadDays >= 1 && d.preBillingLeadDays <= 15))
         && d.schemaVersion is int && d.schemaVersion >= 1
         && d.initialSetupDone is bool
         && (!('lastSuccessfulBackupAt' in d) || isOptStr(d.lastSuccessfulBackupAt, 60))
@@ -330,7 +331,7 @@ service cloud.firestore {
     // --- Élèves ---
     function isValidStudent(d) {
       return d.keys().hasAll(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'level', 'status', 'groupId', 'enrollmentDate', 'courseStartDate', 'guardianName', 'guardianPhone', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'neighborhood', 'phone', 'level', 'status', 'preArchiveStatus', 'groupId', 'enrollmentDate', 'courseStartDate', 'effectiveDepartureDate', 'departureReason', 'guardianName', 'guardianPhone', 'guardianRelation', 'guardianEmail', 'sourceProspectId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'neighborhood', 'phone', 'level', 'status', 'preArchiveStatus', 'groupId', 'enrollmentDate', 'courseStartDate', 'effectiveDepartureDate', 'departureReason', 'guardianName', 'guardianPhone', 'guardianRelation', 'guardianEmail', 'familyCode', 'sourceProspectId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.matricule, 40)
         && isNonEmptyStr(d.firstName, 80)
@@ -350,6 +351,7 @@ service cloud.firestore {
         && isNonEmptyStr(d.guardianPhone, 40)
         && (!('guardianRelation' in d) || isOptStr(d.guardianRelation, 60))
         && (!('guardianEmail' in d) || isOptStr(d.guardianEmail, 120))
+        && (!('familyCode' in d) || isOptStr(d.familyCode, 40))
         && (!('sourceProspectId' in d) || isOptStr(d.sourceProspectId, 128))
         && (!('notes' in d) || isOptStr(d.notes, 500))
         && isValidId(d.deviceId);
@@ -922,6 +924,32 @@ service cloud.firestore {
         && canWriteWithDevice(incoming());
       allow update: if false;
       allow delete: if isValidId(backupId) && canOwnerDeleteTenantDoc();
+    }
+
+    // --- Journal des relances parents ---
+    function isValidParentReminder(d) {
+      return d.keys().hasAll(['tenantId', 'studentId', 'reminderDate', 'reminderDateTimeAbidjan', 'channel', 'kind', 'summary', 'sentBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'invoiceIds', 'reminderDate', 'reminderDateTimeAbidjan', 'channel', 'kind', 'summary', 'sentBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.studentId)
+        && (!('invoiceIds' in d) || (d.invoiceIds is list && d.invoiceIds.size() <= 20 && (d.invoiceIds.size() == 0 || isValidId(d.invoiceIds[0]))))
+        && isNonEmptyStr(d.reminderDate, 20)
+        && isNonEmptyStr(d.reminderDateTimeAbidjan, 40)
+        && d.channel in ['appel', 'sms', 'whatsapp', 'en_personne']
+        && d.kind in ['pre_echeance', 'retard', 'suspension', 'fratrie', 'autre']
+        && isNonEmptyStr(d.summary, 400)
+        && isNonEmptyStr(d.sentBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /parentReminders/{reminderId} {
+      allow get: if isValidId(reminderId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(reminderId) && isValidParentReminder(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if false;
+      allow delete: if isValidId(reminderId) && canOwnerDeleteTenantDoc();
     }
   }
 }

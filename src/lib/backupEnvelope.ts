@@ -88,8 +88,17 @@ export function toCsvString(
   headers: string[],
   rows: Array<Array<string | number | boolean | null | undefined>>
 ): string {
+  const isPureNumericString = (s: string) => /^-?\d+(?:[.,]\d+)?$/.test(s.trim());
   const escapeCell = (val: string | number | boolean | null | undefined) => {
-    const str = val === null || val === undefined ? '' : String(val);
+    let str = val === null || val === undefined ? '' : String(val);
+    if (
+      typeof val === 'string' &&
+      str.length > 0 &&
+      /^[=+\-@\t\r]/.test(str) &&
+      !isPureNumericString(str)
+    ) {
+      str = `'${str}`;
+    }
     if (/[;"\n\r,]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }

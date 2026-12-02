@@ -170,6 +170,50 @@ export function buildValidatedPaymentPlan(input: PaymentPlanInput): ComputedPaym
   };
 }
 
+export interface FamilyGroupedEntryInput {
+  studentId: string;
+  cashReceived: number;
+  creditToUse: number;
+  allocations: AllocationSelection[];
+}
+
+/**
+ * Pré-valide l'ensemble des entrées d'un encaissement groupé fratrie avant toute transaction Firestore
+ * afin d'empêcher qu'un échec sur le 2e enfant ne laisse le 1er déjà encaissé.
+ */
+export function validateFamilyGroupedEntries(params: {
+  entries: FamilyGroupedEntryInput[];
+  invoices: Invoice[];
+  studentCredits: StudentCredit[];
+}): ComputedPaymentPlan[] {
+  const { entries, invoices, studentCredits } = params;
+  if (entries.length === 0) {
+    throw new Error('Sélectionnez au moins un élève de la fratrie à encaisser.');
+  }
+
+  const seenStudentIds = new Set<string>();
+  const plans: ComputedPaymentPlan[] = [];
+
+  for (const entry of entries) {
+    if (seenStudentIds.has(entry.studentId)) {
+      throw new Error('Un même élève ne peut pas apparaître deux fois dans un encaissement fratrie.');
+    }
+    seenStudentIds.add(entry.studentId);
+
+    const plan = buildValidatedPaymentPlan({
+      studentId: entry.studentId,
+      studentInvoices: invoices.filter((i) => i.studentId === entry.studentId),
+      availableCredits: studentCredits.filter((c) => c.studentId === entry.studentId),
+      cashReceived: entry.cashReceived,
+      creditToUse: entry.creditToUse,
+      allocations: entry.allocations,
+    });
+    plans.push(plan);
+  }
+
+  return plans;
+}
+
 export function getMaxRefundableAmount(payment: Payment, existingRefunds: Refund[]): number {
   if (payment.status !== 'valide') return 0;
   const alreadyRefunded = existingRefunds

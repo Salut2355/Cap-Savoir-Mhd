@@ -5,9 +5,16 @@ import test from 'node:test';
 import { addMonthsWithAnchor, addDaysToIsoDate, diffDaysIso } from '../src/engine/abidjanDate.ts';
 import {
   computeMissingCyclesForStudent,
+  computeUpcomingCycleForStudent,
   evaluateInvoiceDelinquency,
   evaluateStudentDebtStanding,
+  findObsoleteUnpaidInvoicesForStudent,
+  getCycleTriggerDate,
+  groupStudentsByFamily,
   INITIAL_TUITION_RATES,
+  isInvoiceApproachingDue,
+  normalizeGuardianPhoneKey,
+  normalizePreBillingLeadDays,
 } from '../src/engine/billingEngine.ts';
 import {
   buildValidatedPaymentPlan,
@@ -16,6 +23,7 @@ import {
   computeNextSequentialCode,
   computePaymentCancellationPlan,
   getMaxRefundableAmount,
+  validateFamilyGroupedEntries,
 } from '../src/engine/financeEngine.ts';
 import {
   computeAttendanceStats,
@@ -100,18 +108,57 @@ test('Calendrier Africa/Abidjan : ancrage jours 29, 30, 31 et année bissextile'
   assert.equal(addDaysToIsoDate('2026-11-01', 15), '2026-11-16');
 });
 
-test('Tarifs initiaux, modification future sans altérer le passé et cycle individuel', () => {
+test('Cycles mensuels créés à J-5 avant fin de cycle et tarifs futurs sans altérer le passé', () => {
   assert.equal(INITIAL_TUITION_RATES.CP1, 5000);
   assert.equal(INITIAL_TUITION_RATES.CM2, 5000);
   assert.equal(INITIAL_TUITION_RATES['6e'], 10000);
   assert.equal(INITIAL_TUITION_RATES['4e'], 10000);
 
+  // Début le 14 septembre -> création J-5 : 1re le 09 oct (cycle 14/09->14/10), 2e le 09 nov, 3e le 09 déc.
+  const septStudent = makeStudent({
+    id: 'stu_sept',
+    courseStartDate: '2026-09-14',
+    enrollmentDate: '2026-09-14',
+    level: 'CM1',
+  });
+  assert.equal(computeMissingCyclesForStudent(septStudent, [], [], [], '2026-09-14').length, 0);
+  assert.equal(computeMissingCyclesForStudent(septStudent, [], [], [], '2026-10-08').length, 0);
+
+  const octDrafts = computeMissingCyclesForStudent(septStudent, [], [], [], '2026-10-09');
+  assert.equal(octDrafts.length, 1);
+  assert.equal(octDrafts[0].cycleStartDate, '2026-09-14');
+  assert.equal(octDrafts[0].cycleEndDate, '2026-10-14');
+  assert.equal(octDrafts[0].generatedDate, '2026-10-09');
+
+  const dec02Drafts = computeMissingCyclesForStudent(septStudent, [], [], [], '2026-12-02');
+  assert.equal(dec02Drafts.length, 2);
+  assert.deepEqual(
+    dec02Drafts.map((d) => [d.cycleStartDate, d.cycleEndDate, d.generatedDate]),
+    [
+      ['2026-09-14', '2026-10-14', '2026-10-09'],
+      ['2026-10-14', '2026-11-14', '2026-11-09'],
+    ]
+  );
+
+  const dec09Drafts = computeMissingCyclesForStudent(septStudent, [], [], [], '2026-12-09');
+  assert.equal(dec09Drafts.length, 3);
+  assert.deepEqual(dec09Drafts[2], {
+    cycleIndex: 2,
+    cycleStartDate: '2026-11-14',
+    cycleEndDate: '2026-12-14',
+    generatedDate: '2026-12-09',
+    anchorDay: 14,
+    amountDue: 5000,
+    levelAtGeneration: 'CM1',
+  });
+
+  // Vérification modification tarifaire future sans altérer le cycle précédent
   const student = makeStudent({ courseStartDate: '2026-01-15', enrollmentDate: '2026-01-02', level: 'CM1' });
   const existingInv = makeInvoice({
     id: 'inv_jan',
     cycleStartDate: '2026-01-15',
     cycleEndDate: '2026-02-15',
-    generatedDate: '2026-01-15',
+    generatedDate: '2026-02-10',
     anchorDay: 15,
     amountDue: 5000,
     remainingAmount: 5000,
@@ -142,9 +189,15 @@ test('Tarifs initiaux, modification future sans altérer le passé et cycle indi
     },
   ];
 
-  const missing = computeMissingCyclesForStudent(student, [existingInv], rates, history, '2026-02-20');
+  // Au 2026-03-09 : le cycle 15 fév -> 15 mars n'est pas encore à J-5 (10 mars)
+  assert.equal(computeMissingCyclesForStudent(student, [existingInv], rates, history, '2026-03-09').length, 0);
+
+  // Au 2026-03-10 (J-5 du 15 mars) : le cycle 15 fév -> 15 mars est créé au nouveau tarif (7 000 FCFA)
+  const missing = computeMissingCyclesForStudent(student, [existingInv], rates, history, '2026-03-10');
   assert.equal(missing.length, 1);
   assert.equal(missing[0].cycleStartDate, '2026-02-15');
+  assert.equal(missing[0].cycleEndDate, '2026-03-15');
+  assert.equal(missing[0].generatedDate, '2026-03-10');
   assert.equal(missing[0].amountDue, 7000);
   assert.equal(existingInv.amountDue, 5000); // Ancienne échéance inchangée
 });
@@ -152,21 +205,21 @@ test('Tarifs initiaux, modification future sans altérer le passé et cycle indi
 test('Départ élève : arrêt net à la date effective, zéro prorata, conservation historique', () => {
   const student = makeStudent({
     courseStartDate: '2026-01-15',
-    effectiveDepartureDate: '2026-02-10',
+    effectiveDepartureDate: '2026-02-20',
     status: 'parti',
   });
   const invJan = makeInvoice({
     id: 'inv_jan',
     cycleStartDate: '2026-01-15',
     cycleEndDate: '2026-02-15',
-    generatedDate: '2026-01-15',
+    generatedDate: '2026-02-10',
     anchorDay: 15,
   });
 
-  // À la date du 2026-03-20, aucune échéance ne doit être générée pour février (15 fév > 10 fév) ni mars
+  // À la date du 2026-03-20, aucune échéance ne doit être générée après le départ (déclenchement 10 mars > 20 fév)
   const missing = computeMissingCyclesForStudent(student, [invJan], [], [], '2026-03-20');
   assert.equal(missing.length, 0);
-  assert.equal(invJan.amountDue, 5000); // Aucun prorata appliqué sur janvier
+  assert.equal(invJan.amountDue, 5000); // Aucun prorata appliqué
 });
 
 test('Retard J+5 à 00h00, Suspension J+15 à 00h00 et règle multi-dettes', () => {
@@ -798,5 +851,428 @@ test('Politique de sécurité des appareils : blocage privilèges non-propriéta
   assert.equal(isValidEmailAddress('invalid/email@bad'), false);
 });
 
+test('Règle J-5 (7 sept -> création 2 oct, 2 nov, 2 déc), signal parent et réconciliation', () => {
+  const stu = makeStudent({
+    id: 'stu_sept7',
+    courseStartDate: '2026-09-07',
+    enrollmentDate: '2026-09-07',
+    level: 'CM1',
+  });
+  const today = '2026-12-02';
+
+  assert.equal(getCycleTriggerDate('2026-10-07'), '2026-10-02');
+  assert.equal(getCycleTriggerDate('2025-02-28'), '2025-02-23');
+
+  const inv1Paid = makeInvoice({
+    id: 'inv_stu_sept7_20260907',
+    studentId: 'stu_sept7',
+    cycleStartDate: '2026-09-07',
+    cycleEndDate: '2026-10-07',
+    generatedDate: '2026-10-02',
+    anchorDay: 7,
+    amountDue: 5000,
+    amountPaid: 5000,
+    remainingAmount: 0,
+    status: 'payee',
+  });
+  const inv2UnpaidOk = makeInvoice({
+    id: 'inv_stu_sept7_20261007',
+    studentId: 'stu_sept7',
+    cycleStartDate: '2026-10-07',
+    cycleEndDate: '2026-11-07',
+    generatedDate: '2026-11-02',
+    anchorDay: 7,
+    amountDue: 5000,
+    amountPaid: 0,
+    remainingAmount: 5000,
+    status: 'non_payee',
+  });
+  const inv3PrematureDec20 = makeInvoice({
+    id: 'inv_stu_sept7_20261120',
+    studentId: 'stu_sept7',
+    cycleStartDate: '2026-11-20',
+    cycleEndDate: '2026-12-20',
+    generatedDate: '2026-11-20',
+    anchorDay: 20,
+    amountDue: 5000,
+    amountPaid: 0,
+    remainingAmount: 5000,
+    status: 'non_payee',
+  });
+  const inv3MisdatedDec07 = makeInvoice({
+    id: 'inv_stu_sept7_20261107',
+    studentId: 'stu_sept7',
+    cycleStartDate: '2026-11-07',
+    cycleEndDate: '2026-12-07',
+    generatedDate: '2026-11-07',
+    anchorDay: 7,
+    amountDue: 5000,
+    amountPaid: 0,
+    remainingAmount: 5000,
+    status: 'non_payee',
+  });
+
+  const obsolete = findObsoleteUnpaidInvoicesForStudent(
+    stu,
+    [inv1Paid, inv2UnpaidOk, inv3PrematureDec20, inv3MisdatedDec07],
+    new Set(),
+    today
+  );
+  assert.deepEqual(
+    obsolete.map((i) => i.id).sort(),
+    ['inv_stu_sept7_20261107', 'inv_stu_sept7_20261120']
+  );
+
+  // Le 2 décembre est J-5 du 7 décembre : la 3e échéance (07/11 -> 07/12) doit être créée aujourd'hui !
+  const missingDec02 = computeMissingCyclesForStudent(stu, [inv1Paid, inv2UnpaidOk], [], [], today);
+  assert.equal(missingDec02.length, 1);
+  assert.equal(missingDec02[0].cycleStartDate, '2026-11-07');
+  assert.equal(missingDec02[0].cycleEndDate, '2026-12-07');
+  assert.equal(missingDec02[0].generatedDate, '2026-12-02');
+
+  const inv3Valid = makeInvoice({
+    id: 'inv_stu_sept7_20261107',
+    studentId: 'stu_sept7',
+    cycleStartDate: '2026-11-07',
+    cycleEndDate: '2026-12-07',
+    generatedDate: '2026-12-02',
+    anchorDay: 7,
+    amountDue: 5000,
+    amountPaid: 0,
+    remainingAmount: 5000,
+    status: 'non_payee',
+  });
+
+  // Fenêtre de signal parent active du 02/12 au 06/12 (pas encore en retard jusqu'au 07/12)
+  assert.equal(isInvoiceApproachingDue(inv3Valid, '2026-12-02'), true);
+  assert.equal(isInvoiceApproachingDue(inv3Valid, '2026-12-06'), true);
+  assert.equal(isInvoiceApproachingDue(inv3Valid, '2026-12-07'), false);
+  assert.equal(evaluateInvoiceDelinquency(inv3Valid, '2026-12-02', 5, 15).isLate, false);
+  assert.equal(evaluateInvoiceDelinquency(inv3Valid, '2026-12-07', 5, 15).isLate, true);
+
+  // Prévisualisation du prochain cycle (07/12 -> 07/01) dont le signal J-5 arrive le 02/01
+  const upcoming = computeUpcomingCycleForStudent(stu, [inv1Paid, inv2UnpaidOk, inv3Valid], [], [], today);
+  assert.deepEqual(upcoming, {
+    cycleStartDate: '2026-12-07',
+    cycleEndDate: '2027-01-07',
+    triggerDate: '2027-01-02',
+    dueDate: '2027-01-07',
+    amountDue: 5000,
+    daysUntilTrigger: 31,
+    daysUntilDue: 36,
+  });
+});
+
+test('Délai de pré-facturation configurable (1 à 15 jours) et réconciliation', () => {
+  assert.equal(normalizePreBillingLeadDays(undefined), 5);
+  assert.equal(normalizePreBillingLeadDays(0), 1);
+  assert.equal(normalizePreBillingLeadDays(99), 15);
+  assert.equal(normalizePreBillingLeadDays(3), 3);
+  assert.equal(normalizePreBillingLeadDays(7), 7);
+
+  assert.equal(getCycleTriggerDate('2026-10-07', 3), '2026-10-04');
+  assert.equal(getCycleTriggerDate('2026-10-07', 7), '2026-09-30');
+
+  const stu = makeStudent({
+    id: 'stu_lead',
+    courseStartDate: '2026-09-07',
+    enrollmentDate: '2026-09-07',
+    level: 'CM1',
+  });
+
+  // Avec leadDays = 7, la 1re échéance (fin 07/10) se déclenche dès le 30/09
+  assert.equal(computeMissingCyclesForStudent(stu, [], [], [], '2026-09-29', 7).length, 0);
+  const d7 = computeMissingCyclesForStudent(stu, [], [], [], '2026-09-30', 7);
+  assert.equal(d7.length, 1);
+  assert.equal(d7[0].generatedDate, '2026-09-30');
+
+  // Avec leadDays = 3, rien le 03/10, déclenchement le 04/10
+  assert.equal(computeMissingCyclesForStudent(stu, [], [], [], '2026-10-03', 3).length, 0);
+  const d3 = computeMissingCyclesForStudent(stu, [], [], [], '2026-10-04', 3);
+  assert.equal(d3.length, 1);
+  assert.equal(d3[0].generatedDate, '2026-10-04');
+
+  // Prévisualisation avec leadDays = 3 au 2026-10-01
+  const up3 = computeUpcomingCycleForStudent(stu, [], [], [], '2026-10-01', 3);
+  assert.equal(up3?.triggerDate, '2026-10-04');
+  assert.equal(up3?.daysUntilTrigger, 3);
+
+  // Réconciliation si leadDays passe de 5 à 3 : l'échéance non payée générée le 02/10 devient obsolète le 03/10
+  const invAt5 = makeInvoice({
+    id: 'inv_at5',
+    studentId: 'stu_lead',
+    cycleStartDate: '2026-09-07',
+    cycleEndDate: '2026-10-07',
+    generatedDate: '2026-10-02',
+    anchorDay: 7,
+    amountPaid: 0,
+    status: 'non_payee',
+  });
+  const obs3 = findObsoleteUnpaidInvoicesForStudent(stu, [invAt5], new Set(), '2026-10-03', 3);
+  assert.deepEqual(obs3.map((i) => i.id), ['inv_at5']);
+});
+
+test('Regroupement fratrie par téléphone normalisé (+225 / 00225) et code famille explicite', () => {
+  assert.equal(normalizeGuardianPhoneKey('+225 07 08 09 10 11'), '0708091011');
+  assert.equal(normalizeGuardianPhoneKey('002250708091011'), '0708091011');
+  assert.equal(normalizeGuardianPhoneKey('07-08-09-10-11'), '0708091011');
+
+  const s1 = makeStudent({
+    id: 's1',
+    firstName: 'Yao',
+    lastName: 'Kouassi',
+    fullNameNormalized: 'yao kouassi',
+    guardianName: 'M. Kouassi',
+    guardianPhone: '+225 07 08 09 10 11',
+  });
+  const s2 = makeStudent({
+    id: 's2',
+    firstName: 'Awa',
+    lastName: 'Kouassi',
+    fullNameNormalized: 'awa kouassi',
+    guardianName: 'M. Kouassi',
+    guardianPhone: '00225 0708091011',
+  });
+  const s3 = makeStudent({
+    id: 's3',
+    firstName: 'Binta',
+    lastName: 'Koné',
+    fullNameNormalized: 'binta kone',
+    guardianName: 'Mme Koné',
+    guardianPhone: '0505000001',
+    familyCode: ' fam-kone ',
+  });
+  const s4 = makeStudent({
+    id: 's4',
+    firstName: 'Moussa',
+    lastName: 'Koné',
+    fullNameNormalized: 'moussa kone',
+    guardianName: 'M. Koné (père)',
+    guardianPhone: '0101000002',
+    familyCode: 'FAM-KONE',
+  });
+  const sSolo = makeStudent({
+    id: 's5',
+    firstName: 'Issa',
+    lastName: 'Diallo',
+    fullNameNormalized: 'issa diallo',
+    guardianName: 'M. Diallo',
+    guardianPhone: '0799999999',
+  });
+
+  const groups = groupStudentsByFamily([s1, s2, s3, s4, sSolo]);
+  assert.equal(groups.length, 3);
+
+  const kouassiGroup = groups.find((g) => g.familyKey === 'tel:0708091011');
+  assert.ok(kouassiGroup);
+  assert.deepEqual(
+    kouassiGroup.students.map((s) => s.id),
+    ['s2', 's1'] // Awa avant Yao
+  );
+
+  const koneGroup = groups.find((g) => g.familyKey === 'code:FAM-KONE');
+  assert.ok(koneGroup);
+  assert.deepEqual(
+    koneGroup.students.map((s) => s.id),
+    ['s3', 's4'] // Binta avant Moussa
+  );
+
+  const soloGroup = groups.find((g) => g.familyKey === 'tel:0799999999');
+  assert.ok(soloGroup);
+  assert.equal(soloGroup.students.length, 1);
+});
+
+test('Validation groupée fratrie en amont : rejet atomique avant écriture et multi-enfants valide', () => {
+  const invA = makeInvoice({ id: 'inv_a', studentId: 'stu_a', amountDue: 5000, remainingAmount: 5000 });
+  const invB = makeInvoice({ id: 'inv_b', studentId: 'stu_b', amountDue: 10000, remainingAmount: 10000 });
+
+  // Cas invalide : liste vide
+  assert.throws(() =>
+    validateFamilyGroupedEntries({ entries: [], invoices: [invA, invB], studentCredits: [] })
+  );
+
+  // Cas invalide : doublon élève
+  assert.throws(() =>
+    validateFamilyGroupedEntries({
+      entries: [
+        { studentId: 'stu_a', cashReceived: 5000, creditToUse: 0, allocations: [{ invoiceId: 'inv_a', amount: 5000 }] },
+        { studentId: 'stu_a', cashReceived: 5000, creditToUse: 0, allocations: [{ invoiceId: 'inv_a', amount: 5000 }] },
+      ],
+      invoices: [invA, invB],
+      studentCredits: [],
+    })
+  );
+
+  // Cas invalide sur le 2e enfant (montant alloué > reste dû) : échoue AVANT toute validation
+  assert.throws(() =>
+    validateFamilyGroupedEntries({
+      entries: [
+        { studentId: 'stu_a', cashReceived: 5000, creditToUse: 0, allocations: [{ invoiceId: 'inv_a', amount: 5000 }] },
+        { studentId: 'stu_b', cashReceived: 5000, creditToUse: 0, allocations: [{ invoiceId: 'inv_b', amount: 15000 }] },
+      ],
+      invoices: [invA, invB],
+      studentCredits: [],
+    })
+  );
+
+  // Cas valide : 2 enfants réglés en une seule validation préalable
+  const plans = validateFamilyGroupedEntries({
+    entries: [
+      { studentId: 'stu_a', cashReceived: 5000, creditToUse: 0, allocations: [{ invoiceId: 'inv_a', amount: 5000 }] },
+      { studentId: 'stu_b', cashReceived: 6000, creditToUse: 0, allocations: [{ invoiceId: 'inv_b', amount: 6000 }] },
+    ],
+    invoices: [invA, invB],
+    studentCredits: [],
+  });
+  assert.equal(plans.length, 2);
+  assert.equal(plans[0].normalizedAllocations[0].newStatus, 'payee');
+  assert.equal(plans[1].normalizedAllocations[0].newStatus, 'partielle');
+  assert.equal(plans[1].normalizedAllocations[0].newRemaining, 4000);
+});
+
+test('Protection exports CSV contre l’injection de formules tableur (Excel / LibreOffice)', async () => {
+  const { toCsvString } = await import('../src/lib/backupEnvelope.ts');
+
+  const csv = toCsvString(
+    ['Nom', 'Montant', 'Note'],
+    [
+      ['=CMD("calc")', -15000, '+SUM(A1:A2)'],
+      ['-HYPERLINK("x")', '-5000', '@import'],
+      ['Koffi;Amani', 10000, 'Normal'],
+    ]
+  );
+
+  assert.ok(csv.startsWith('\uFEFF'), 'BOM UTF-8 requis');
+  assert.ok(csv.includes("'=CMD"), 'Préfixe = neutralisé');
+  assert.ok(csv.includes("'+SUM(A1:A2)"), 'Préfixe + neutralisé');
+  assert.ok(csv.includes("'-HYPERLINK"), 'Préfixe - texte neutralisé');
+  assert.ok(csv.includes("'@import"), 'Préfixe @ neutralisé');
+  // Les montants négatifs réels (number et chaîne numérique) ne doivent PAS être altérés
+  assert.ok(csv.includes(';-15000;'), 'Nombre négatif conservé');
+  assert.ok(csv.includes(';-5000;'), 'Chaîne numérique négative conservée');
+  assert.ok(csv.includes('"Koffi;Amani"'), 'Séparateur point-virgule échappé entre guillemets');
+});
+
+test('Utilitaires WhatsApp / Téléphone / SMS Côte d’Ivoire (+225) et sûreté des URLs', async () => {
+  const { formatCiPhoneForWhatsApp, buildWhatsAppUrl, buildTelUrl, buildSmsUrl } = await import(
+    '../src/lib/whatsapp.ts'
+  );
+
+  // Format local 10 chiffres CI (07, 05, 01, 27)
+  assert.equal(formatCiPhoneForWhatsApp('07 01 02 03 04'), '2250701020304');
+  assert.equal(formatCiPhoneForWhatsApp('0501020304'), '2250501020304');
+  // Format +225 / 00225 / 225
+  assert.equal(formatCiPhoneForWhatsApp('+225 07 08 09 10 11'), '2250708091011');
+  assert.equal(formatCiPhoneForWhatsApp('00225 01 02 03 04 05'), '2250102030405');
+  assert.equal(formatCiPhoneForWhatsApp('2250708091011'), '2250708091011');
+  // Numéros invalides ou trop courts
+  assert.equal(formatCiPhoneForWhatsApp(''), null);
+  assert.equal(formatCiPhoneForWhatsApp('12345'), null);
+  assert.equal(formatCiPhoneForWhatsApp('javascript:alert(1)'), null);
+
+  const wa = buildWhatsAppUrl('07 01 02 03 04', 'Bonjour CAP SAVOIR');
+  assert.equal(wa, 'https://wa.me/2250701020304?text=Bonjour%20CAP%20SAVOIR');
+  assert.equal(buildTelUrl('+225 07 01 02 03 04'), 'tel:+2250701020304');
+  assert.equal(buildSmsUrl('07 01 02 03 04', 'Rappel'), 'sms:0701020304?body=Rappel');
+});
+
+test('Caisse multicanal complète et exclusion stricte des écritures annulées', () => {
+  const makePay = (overrides: Partial<Payment>): Payment => ({
+    id: 'p_1',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-1',
+    studentId: 'stu_1',
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_1',
+    amountCashReceived: 5000,
+    creditApplied: 0,
+    totalSettled: 5000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'especes',
+    paymentDate: '2026-12-01',
+    paymentDateTimeAbidjan: '2026-12-01 10:00:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_1',
+    deviceId: 'dev_1',
+    createdBy: 'mb853724@gmail.com',
+    ...overrides,
+  });
+
+  const payments: Payment[] = [
+    makePay({ id: 'p_cash', method: 'especes', amountCashReceived: 15000 }),
+    makePay({ id: 'p_ann', method: 'especes', amountCashReceived: 99000, status: 'annule' }),
+    makePay({ id: 'p_om', method: 'orange_money', amountCashReceived: 8000 }),
+    makePay({ id: 'p_mtn', method: 'mtn_momo', amountCashReceived: 4000 }),
+    makePay({ id: 'p_vir', method: 'virement', amountCashReceived: 20000 }),
+    makePay({ id: 'p_chq', method: 'cheque', amountCashReceived: 12000 }),
+  ];
+  const refunds: Refund[] = [
+    {
+      id: 'ref_cash',
+      tenantId: 'cap_savoir',
+      refundReceiptNumber: 'RMB-1',
+      studentId: 'stu_1',
+      paymentId: 'p_cash',
+      amount: 3000,
+      method: 'especes',
+      reason: 'Trop-perçu',
+      refundDate: '2026-12-01',
+      operationId: 'op_r1',
+      deviceId: 'dev_1',
+      createdBy: 'mb853724@gmail.com',
+    },
+  ];
+  const expenses: Expense[] = [
+    {
+      id: 'exp_val',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-1',
+      category: 'Fournitures',
+      description: 'Marqueurs',
+      amount: 2000,
+      method: 'especes',
+      expenseDate: '2026-12-01',
+      status: 'validee',
+      operationId: 'op_e1',
+      deviceId: 'dev_1',
+      createdBy: 'mb853724@gmail.com',
+    },
+    {
+      id: 'exp_ann',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-2',
+      category: 'Erreur',
+      description: 'Annulée',
+      amount: 50000,
+      method: 'especes',
+      expenseDate: '2026-12-01',
+      status: 'annulee',
+      operationId: 'op_e2',
+      deviceId: 'dev_1',
+      createdBy: 'mb853724@gmail.com',
+    },
+  ];
+
+  const recon = computeCashReconciliationSummary({
+    openingCashBalance: 10000,
+    payments,
+    refunds,
+    expenses,
+    otherRevenues: [],
+    dateStart: '2026-12-01',
+    dateEnd: '2026-12-01',
+  });
+
+  // Espèces : 10000 + 15000 - (3000 + 2000) = 20000 (les 99000 et 50000 annulés sont ignorés)
+  assert.equal(recon.theoreticalCashBalance, 20000);
+  assert.equal(recon.orangeTotal, 8000);
+  assert.equal(recon.mtnTotal, 4000);
+  assert.equal(recon.transferTotal, 20000);
+  assert.equal(recon.checkTotal, 12000);
+  assert.equal(recon.electronicTotal, 44000);
+  assert.equal(getMaxRefundableAmount(payments[0], refunds), 12000);
+});
 
 

@@ -56,6 +56,7 @@ export const GroupsView: React.FC = () => {
   // Closure & session exception
   const [showClosureModal, setShowClosureModal] = useState(false);
   const [closureDate, setClosureDate] = useState(today);
+  const [closureEndDate, setClosureEndDate] = useState('');
   const [closureReason, setClosureReason] = useState('');
 
   const [exceptionSession, setExceptionSession] = useState<CourseSession | null>(null);
@@ -180,10 +181,25 @@ export const GroupsView: React.FC = () => {
   const handleConfirmClosure = async (e: React.FormEvent) => {
     e.preventDefault();
     setClosureError(null);
+    if (closureEndDate && closureEndDate < closureDate) {
+      setClosureError('La date de fin de fermeture doit être postérieure ou égale à la date de début.');
+      return;
+    }
     try {
-      const count = await recordCenterClosure({ date: closureDate, reason: closureReason });
+      const effectiveEnd = closureEndDate && closureEndDate > closureDate ? closureEndDate : undefined;
+      const count = await recordCenterClosure({
+        date: closureDate,
+        endDate: effectiveEnd,
+        reason: closureReason,
+      });
       setShowClosureModal(false);
-      setBannerMsg(`Fermeture du ${formatDateFr(closureDate)} enregistrée (${count} séance(s) annulée(s)).`);
+      setClosureEndDate('');
+      setClosureReason('');
+      setBannerMsg(
+        effectiveEnd
+          ? `Fermeture du ${formatDateFr(closureDate)} au ${formatDateFr(effectiveEnd)} enregistrée (${count} séance(s) annulée(s)).`
+          : `Fermeture du ${formatDateFr(closureDate)} enregistrée (${count} séance(s) annulée(s)).`
+      );
     } catch (err) {
       setClosureError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de la fermeture.');
     }
@@ -215,6 +231,24 @@ export const GroupsView: React.FC = () => {
       .slice(0, 30);
   }, [sessions, today]);
 
+  const studentCountByGroup = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of students) {
+      if (s.status === 'actif' || s.status === 'inscrit' || s.status === 'suspendu') {
+        counts.set(s.groupId, (counts.get(s.groupId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [students]);
+
+  const historyCountByGroup = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const h of groupScheduleHistory) {
+      counts.set(h.groupId, (counts.get(h.groupId) || 0) + 1);
+    }
+    return counts;
+  }, [groupScheduleHistory]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -228,15 +262,19 @@ export const GroupsView: React.FC = () => {
           <button
             type="button"
             onClick={handleGenerateWeekSessions}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
           >
             <CalendarPlus className="w-4 h-4" />
             Générer planning (14j)
           </button>
           <button
             type="button"
-            onClick={() => setShowClosureModal(true)}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+            onClick={() => {
+              setClosureEndDate('');
+              setClosureError(null);
+              setShowClosureModal(true);
+            }}
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <CalendarX2 className="w-4 h-4" />
             Fermeture centre
@@ -244,7 +282,7 @@ export const GroupsView: React.FC = () => {
           <button
             type="button"
             onClick={openCreate}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             Nouveau groupe
@@ -267,10 +305,8 @@ export const GroupsView: React.FC = () => {
           .filter((g) => !g.isArchived)
           .sort((a, b) => a.code.localeCompare(b.code))
           .map((g) => {
-            const count = students.filter(
-              (s) => s.groupId === g.id && (s.status === 'actif' || s.status === 'inscrit' || s.status === 'suspendu')
-            ).length;
-            const historyCount = groupScheduleHistory.filter((h) => h.groupId === g.id).length;
+            const count = studentCountByGroup.get(g.id) || 0;
+            const historyCount = historyCountByGroup.get(g.id) || 0;
 
             return (
               <div key={g.id} className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between space-y-4">
@@ -296,6 +332,7 @@ export const GroupsView: React.FC = () => {
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Niveaux : {g.levels.join(', ')} {g.room ? `· ${g.room}` : ''}
+                    {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
                     En vigueur depuis le {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s) d’horaire
@@ -436,6 +473,17 @@ export const GroupsView: React.FC = () => {
                     className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
                   />
                 </div>
+                <div className="col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Intervenant / Enseignant (optionnel — si ajout futur)
+                  </label>
+                  <input
+                    value={teacherName}
+                    onChange={(e) => setTeacherName(e.target.value)}
+                    placeholder="Laisser vide si gestion en solo"
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Heure début *</label>
                   <input
@@ -554,18 +602,30 @@ export const GroupsView: React.FC = () => {
           <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl space-y-4">
             <h3 className="text-base font-bold text-[#0B254E]">Fermeture exceptionnelle du centre</h3>
             <p className="text-xs text-slate-600">
-              Toutes les séances prévues à cette date seront marquées comme annulées et exclues du calcul de taux de présence.
+              Toutes les séances prévues sur la date ou la plage sélectionnée seront créées si besoin puis marquées comme annulées et exclues du calcul de taux de présence.
             </p>
             <form onSubmit={handleConfirmClosure} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Date *</label>
-                <input
-                  type="date"
-                  required
-                  value={closureDate}
-                  onChange={(e) => setClosureDate(e.target.value)}
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Du *</label>
+                  <input
+                    type="date"
+                    required
+                    value={closureDate}
+                    onChange={(e) => setClosureDate(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Au (optionnel)</label>
+                  <input
+                    type="date"
+                    min={closureDate}
+                    value={closureEndDate}
+                    onChange={(e) => setClosureEndDate(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Motif *</label>
@@ -573,7 +633,7 @@ export const GroupsView: React.FC = () => {
                   required
                   value={closureReason}
                   onChange={(e) => setClosureReason(e.target.value)}
-                  placeholder="Ex. Jour férié / Maintenance"
+                  placeholder="Ex. Jour férié / Vacances scolaires / Maintenance"
                   className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>

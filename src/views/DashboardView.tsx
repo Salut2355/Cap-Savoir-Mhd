@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Users,
   Wallet,
@@ -9,19 +9,34 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  BellRing,
+  Copy,
+  MessageCircle,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
-import { evaluateStudentDebtStanding } from '../engine/billingEngine';
+import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  computeUpcomingCycleForStudent,
+  evaluateStudentDebtStanding,
+  isInvoiceApproachingDue,
+  normalizePreBillingLeadDays,
+} from '../engine/billingEngine';
 import { computeFinancialReport } from '../engine/financeEngine';
+import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
 import { ACADEMIC_LEVELS } from '../types/domain';
 
 interface DashboardViewProps {
   onNavigate: (tab: WorkspaceTab) => void;
+  onOpenPaymentForStudent?: (studentId: string) => void;
+  onOpenApproachingSignals?: () => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  onNavigate,
+  onOpenPaymentForStudent,
+  onOpenApproachingSignals,
+}) => {
   const {
     students,
     groups,
@@ -31,54 +46,203 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     expenses,
     otherRevenues,
     prospects,
+    parentReminders,
+    tuitionRates,
+    rateHistory,
     centerSettings,
     driveTokenActive,
     backupInProgress,
     runManualDriveBackup,
     runBillingGenerationForAll,
+    recordParentReminder,
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
   const monthStart = `${today.slice(0, 7)}-01`;
   const lateDays = centerSettings?.lateDays || 5;
   const suspensionDays = centerSettings?.suspensionDays || 15;
+  const leadDays = normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays);
 
-  const activeStudents = students.filter(
-    (s) => s.status === 'actif' || s.status === 'inscrit' || s.status === 'suspendu'
+  const activeStudents = useMemo(
+    () =>
+      students.filter(
+        (s) => s.status === 'actif' || s.status === 'inscrit' || s.status === 'suspendu'
+      ),
+    [students]
   );
-  const suspendedStudents = students.filter((s) => s.status === 'suspendu');
+  const suspendedStudents = useMemo(
+    () => students.filter((s) => s.status === 'suspendu'),
+    [students]
+  );
 
-  const lateStudents = activeStudents.filter((s) => {
-    const standing = evaluateStudentDebtStanding(
-      invoices.filter((i) => i.studentId === s.id),
-      today,
-      lateDays,
-      suspensionDays
+  const studentById = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+
+  const invoicesByStudentId = useMemo(() => {
+    const map = new Map<string, typeof invoices>();
+    for (const inv of invoices) {
+      const list = map.get(inv.studentId);
+      if (list) list.push(inv);
+      else map.set(inv.studentId, [inv]);
+    }
+    return map;
+  }, [invoices]);
+
+  const latestReminderByStudentId = useMemo(() => {
+    const map = new Map<string, (typeof parentReminders)[number]>();
+    const sorted = [...parentReminders].sort((a, b) =>
+      b.reminderDateTimeAbidjan.localeCompare(a.reminderDateTimeAbidjan)
     );
-    return standing.isLate;
-  });
+    for (const r of sorted) {
+      if (!map.has(r.studentId)) map.set(r.studentId, r);
+    }
+    return map;
+  }, [parentReminders]);
 
-  const monthReport = computeFinancialReport({
-    invoices,
-    payments,
-    refunds,
-    expenses,
-    otherRevenues,
-    dateStart: monthStart,
-    dateEnd: today,
-  });
-
-  const followUpsDue = prospects.filter(
-    (p) =>
-      p.stage !== 'converti' &&
-      p.stage !== 'sans_suite' &&
-      p.nextFollowUpDate &&
-      p.nextFollowUpDate <= today
+  const lateStudents = useMemo(
+    () =>
+      activeStudents.filter((s) => {
+        const standing = evaluateStudentDebtStanding(
+          invoicesByStudentId.get(s.id) || [],
+          today,
+          lateDays,
+          suspensionDays
+        );
+        return standing.isLate;
+      }),
+    [activeStudents, invoicesByStudentId, today, lateDays, suspensionDays]
   );
 
-  const activeGroups = groups.filter((g) => !g.isArchived);
+  const monthReport = useMemo(
+    () =>
+      computeFinancialReport({
+        invoices,
+        payments,
+        refunds,
+        expenses,
+        otherRevenues,
+        dateStart: monthStart,
+        dateEnd: today,
+      }),
+    [invoices, payments, refunds, expenses, otherRevenues, monthStart, today]
+  );
+
+  const followUpsDue = useMemo(
+    () =>
+      prospects.filter(
+        (p) =>
+          p.stage !== 'converti' &&
+          p.stage !== 'sans_suite' &&
+          p.nextFollowUpDate &&
+          p.nextFollowUpDate <= today
+      ),
+    [prospects, today]
+  );
+
+  const activeGroups = useMemo(
+    () => groups.filter((g) => !g.isArchived),
+    [groups]
+  );
+
+  const groupStudentCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of activeStudents) {
+      counts.set(s.groupId, (counts.get(s.groupId) || 0) + 1);
+    }
+    return counts;
+  }, [activeStudents]);
+
+  const levelStudentCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of activeStudents) {
+      counts.set(s.level, (counts.get(s.level) || 0) + 1);
+    }
+    return counts;
+  }, [activeStudents]);
+
+  const upcoming7Days = useMemo(
+    () =>
+      activeStudents
+        .map((s) => ({
+          student: s,
+          nextCycle: computeUpcomingCycleForStudent(
+            s,
+            invoicesByStudentId.get(s.id) || [],
+            tuitionRates,
+            rateHistory,
+            today,
+            leadDays
+          ),
+        }))
+        .filter(
+          (x): x is { student: (typeof activeStudents)[number]; nextCycle: NonNullable<typeof x.nextCycle> } =>
+            Boolean(x.nextCycle && x.nextCycle.daysUntilTrigger <= 7)
+        )
+        .sort((a, b) => a.nextCycle.triggerDate.localeCompare(b.nextCycle.triggerDate)),
+    [activeStudents, invoicesByStudentId, tuitionRates, rateHistory, today, leadDays]
+  );
+
+  const upcoming7DaysTotal = useMemo(
+    () => upcoming7Days.reduce((acc, item) => acc + item.nextCycle.amountDue, 0),
+    [upcoming7Days]
+  );
+
+  const approachingRows = useMemo(
+    () =>
+      invoices
+        .filter((inv) => isInvoiceApproachingDue(inv, today))
+        .map((inv) => ({
+          invoice: inv,
+          student: studentById.get(inv.studentId),
+          daysLeft: diffDaysIso(today, inv.cycleEndDate),
+        }))
+        .filter(
+          (x): x is { invoice: (typeof invoices)[number]; student: NonNullable<typeof x.student>; daysLeft: number } =>
+            Boolean(x.student)
+        )
+        .sort((a, b) => a.invoice.cycleEndDate.localeCompare(b.invoice.cycleEndDate)),
+    [invoices, studentById, today]
+  );
 
   const [actionMsg, setActionMsg] = React.useState<string | null>(null);
+  const [copiedInvId, setCopiedInvId] = React.useState<string | null>(null);
+  const [loggingInvId, setLoggingInvId] = React.useState<string | null>(null);
+
+  const buildPreDueMessage = (row: (typeof approachingRows)[number]) =>
+    `Bonjour ${row.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : le cycle mensuel de ${row.student.firstName} ${row.student.lastName} (${row.student.matricule}) du ${formatDateFr(row.invoice.cycleStartDate)} au ${formatDateFr(row.invoice.cycleEndDate)} arrive à terme dans ${row.daysLeft} jour(s) (le ${formatDateFr(row.invoice.cycleEndDate)}).\nMontant à prévoir (${row.invoice.invoiceNumber}) : ${formatFCFA(row.invoice.remainingAmount)}.\nMerci par avance.`;
+
+  const handleCopyPreDueNotice = async (
+    row: (typeof approachingRows)[number]
+  ) => {
+    const msg = buildPreDueMessage(row);
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiedInvId(row.invoice.id);
+      setTimeout(() => setCopiedInvId(null), 2500);
+    } catch {
+      setActionMsg('Copie automatique bloquée par le navigateur.');
+    }
+  };
+
+  const handleQuickLogPreDueReminder = async (row: (typeof approachingRows)[number]) => {
+    setLoggingInvId(row.invoice.id);
+    try {
+      await recordParentReminder({
+        studentId: row.student.id,
+        invoiceIds: [row.invoice.id],
+        channel: 'whatsapp',
+        kind: 'pre_echeance',
+        summary: `Avis pré-échéance J-${leadDays} (${row.invoice.invoiceNumber}, fin ${formatDateFr(row.invoice.cycleEndDate)}) envoyé à ${row.student.guardianName}`,
+      });
+      setActionMsg(`Relance enregistrée pour ${row.student.firstName} ${row.student.lastName}.`);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Impossible d’enregistrer la relance.');
+    } finally {
+      setLoggingInvId(null);
+    }
+  };
 
   const handleSyncBilling = async () => {
     try {
@@ -214,6 +378,114 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         </div>
       </div>
 
+      {/* Signal J-N : Échéances créées N jours avant la fin de cycle */}
+      {approachingRows.length > 0 && (
+        <div className="bg-white border border-amber-300 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellRing className="w-5 h-5 text-[#F26B0A] shrink-0" />
+              <div>
+                <h2 className="text-base font-bold text-[#0B254E]">
+                  Signal J-{leadDays} : {approachingRows.length} échéance(s) à signaler aux parents
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Créées {leadDays} jour(s) avant la fin de cycle pour prévenir les tuteurs avant la date d’exigibilité.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
+              }
+              className="min-h-[36px] rounded-xl bg-[#0B254E] px-3.5 text-xs font-semibold text-white hover:bg-[#0B254E]/90 self-start sm:self-auto cursor-pointer"
+            >
+              Ouvrir dans Finances
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {approachingRows.slice(0, 5).map((row) => {
+              const lastReminder = latestReminderByStudentId.get(row.student.id);
+              const waHref = buildWhatsAppUrl(row.student.guardianPhone, buildPreDueMessage(row));
+              return (
+              <div
+                key={row.invoice.id}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 flex items-center gap-2 flex-wrap">
+                    <span>
+                      {row.student.firstName} {row.student.lastName}
+                    </span>
+                    <span className="font-mono text-slate-500">{row.student.matricule}</span>
+                    <span className="text-amber-800 font-semibold">
+                      · Fin cycle dans {row.daysLeft} j ({formatDateFr(row.invoice.cycleEndDate)})
+                    </span>
+                    {lastReminder && (
+                      <span className="text-emerald-700 font-medium">
+                        · Relancé {formatDateFr(lastReminder.reminderDate)} ({lastReminder.channel})
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-slate-600 mt-0.5 tabular-nums">
+                    Tuteur : {row.student.guardianName} ({row.student.guardianPhone}) · Cycle{' '}
+                    {formatDateFr(row.invoice.cycleStartDate)} → {formatDateFr(row.invoice.cycleEndDate)} · Créée le{' '}
+                    {formatDateFr(row.invoice.generatedDate)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="font-bold text-[#F26B0A] tabular-nums">
+                    {formatFCFA(row.invoice.remainingAmount)}
+                  </span>
+                  {waHref && (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      WhatsApp
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleCopyPreDueNotice(row)}
+                    className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedInvId === row.invoice.id ? 'Copié !' : 'Copier'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loggingInvId === row.invoice.id}
+                    onClick={() => handleQuickLogPreDueReminder(row)}
+                    className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2.5 font-semibold text-[#0B254E] hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {loggingInvId === row.invoice.id ? 'Enreg...' : 'Relance faite'}
+                  </button>
+                  {onOpenPaymentForStudent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaymentForStudent(row.student.id)}
+                      className="min-h-[34px] rounded-lg bg-[#F26B0A] px-2.5 font-semibold text-white hover:bg-[#F26B0A]/90 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Encaisser
+                    </button>
+                  )}
+                </div>
+              </div>
+              );
+            })}
+            {approachingRows.length > 5 && (
+              <p className="pt-2 text-xs text-slate-500">
+                + {approachingRows.length - 5} autre(s) échéance(s) à signaler dans Finances.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Group Occupancy + Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Groups occupancy */}
@@ -236,7 +508,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           ) : (
             <div className="space-y-3.5">
               {activeGroups.map((g) => {
-                const count = activeStudents.filter((s) => s.groupId === g.id).length;
+                const count = groupStudentCount.get(g.id) || 0;
                 const pct = g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
                 return (
                   <div key={g.id} className="space-y-1.5">
@@ -267,7 +539,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             </p>
             <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
               {ACADEMIC_LEVELS.map((lvl) => {
-                const c = activeStudents.filter((s) => s.level === lvl).length;
+                const c = levelStudentCount.get(lvl) || 0;
                 return (
                   <div
                     key={lvl}
@@ -341,6 +613,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 >
                   Vérifier
                 </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900">
+                    Prochains signaux J-{leadDays} (7 j) : {upcoming7Days.length}
+                  </p>
+                  <span className="font-bold text-[#0B254E] tabular-nums">
+                    {formatFCFA(upcoming7DaysTotal)}
+                  </span>
+                </div>
+                {upcoming7Days.length === 0 ? (
+                  <p className="text-slate-500">Aucune nouvelle création d’échéance J-{leadDays} dans les 7 prochains jours.</p>
+                ) : (
+                  <div className="space-y-1">
+                    {upcoming7Days.slice(0, 3).map(({ student, nextCycle }) => (
+                      <p key={student.id} className="text-slate-600 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {student.firstName} {student.lastName}
+                        </span>
+                        <span className="tabular-nums shrink-0 font-medium">
+                          Signal {formatDateFr(nextCycle.triggerDate)} (fin {formatDateFr(nextCycle.dueDate)})
+                        </span>
+                      </p>
+                    ))}
+                    {upcoming7Days.length > 3 && (
+                      <p className="text-[11px] text-slate-500">
+                        + {upcoming7Days.length - 3} autre(s) élève(s)
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>

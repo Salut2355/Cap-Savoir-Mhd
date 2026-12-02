@@ -12,11 +12,20 @@ import {
   UserPlus,
   Ban,
   Trash2,
+  Bell,
 } from 'lucide-react';
 import { useCapSavoir, type RestoreComparisonSummary } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
-import { INITIAL_TUITION_RATES } from '../engine/billingEngine';
+import { INITIAL_TUITION_RATES, normalizePreBillingLeadDays } from '../engine/billingEngine';
 import type { BackupEnvelope } from '../lib/driveBackup';
+import {
+  getLocalNotificationPermission,
+  isLocalNotificationEnabled,
+  requestLocalNotificationPermission,
+  setLocalNotificationEnabled,
+  showLocalPwaNotification,
+  type LocalNotificationPermission,
+} from '../lib/localNotifications';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ACADEMIC_LEVELS, type AcademicLevel } from '../types/domain';
 
@@ -62,8 +71,18 @@ export const SettingsView: React.FC = () => {
   const [address, setAddress] = useState(centerSettings?.address || '');
   const [lateDays, setLateDays] = useState(centerSettings?.lateDays || 5);
   const [suspensionDays, setSuspensionDays] = useState(centerSettings?.suspensionDays || 15);
+  const [preBillingLeadDays, setPreBillingLeadDays] = useState(
+    normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays)
+  );
   const [centerMsg, setCenterMsg] = useState<string | null>(null);
   const [centerErr, setCenterErr] = useState<string | null>(null);
+
+  // Local PWA notifications
+  const [notifPerm, setNotifPerm] = useState<LocalNotificationPermission>(() =>
+    getLocalNotificationPermission()
+  );
+  const [notifEnabled, setNotifEnabled] = useState<boolean>(() => isLocalNotificationEnabled());
+  const [notifMsg, setNotifMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!centerSettings) return;
@@ -72,6 +91,7 @@ export const SettingsView: React.FC = () => {
     setAddress(centerSettings.address || '');
     setLateDays(centerSettings.lateDays || 5);
     setSuspensionDays(centerSettings.suspensionDays || 15);
+    setPreBillingLeadDays(normalizePreBillingLeadDays(centerSettings.preBillingLeadDays));
   }, [centerSettings]);
 
   // Rate edit
@@ -115,7 +135,16 @@ export const SettingsView: React.FC = () => {
     setCenterMsg(null);
     setCenterErr(null);
     try {
-      await updateCenterSettings({ centerName, phone, address, lateDays, suspensionDays });
+      const normalizedLead = normalizePreBillingLeadDays(preBillingLeadDays);
+      await updateCenterSettings({
+        centerName,
+        phone,
+        address,
+        lateDays,
+        suspensionDays,
+        preBillingLeadDays: normalizedLead,
+      });
+      setPreBillingLeadDays(normalizedLead);
       setCenterMsg('Paramètres du centre mis à jour.');
     } catch (err) {
       setCenterErr(err instanceof Error ? err.message : 'Impossible d’enregistrer les paramètres.');
@@ -621,8 +650,92 @@ export const SettingsView: React.FC = () => {
             )}
             {pinMsg && <p className="text-emerald-700 font-semibold">{pinMsg}</p>}
             {pinErr && <p className="text-red-700 font-semibold">{pinErr}</p>}
-            <div className="pt-3 border-t border-slate-100">
+            <div className="pt-3 border-t border-slate-100 space-y-3">
               <PWAInstallButton variant="card" />
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#0B254E]" />
+                    <span className="font-bold text-[#0B254E]">Notifications locales PWA (Signaux J-)</span>
+                  </div>
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      notifPerm === 'granted' && notifEnabled
+                        ? 'bg-emerald-100 text-emerald-900'
+                        : notifPerm === 'denied'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {notifPerm === 'unsupported'
+                      ? 'Non supporté'
+                      : notifPerm === 'denied'
+                        ? 'Bloqué par navigateur'
+                        : notifPerm === 'granted' && notifEnabled
+                          ? 'Activées'
+                          : 'Désactivées'}
+                  </span>
+                </div>
+                <p className="text-slate-600 leading-relaxed">
+                  Affiche une alerte locale sur cet appareil dès qu’une échéance passe en fenêtre J-{preBillingLeadDays}.
+                </p>
+                {notifPerm !== 'unsupported' && notifPerm !== 'denied' && (
+                  <div className="flex flex-wrap gap-2">
+                    {notifPerm !== 'granted' ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setNotifMsg(null);
+                          const res = await requestLocalNotificationPermission();
+                          setNotifPerm(res);
+                          setNotifEnabled(res === 'granted');
+                          setNotifMsg(
+                            res === 'granted'
+                              ? 'Notifications locales activées pour ce navigateur.'
+                              : 'Autorisation refusée ou ignorée.'
+                          );
+                        }}
+                        className="min-h-[34px] rounded-lg bg-[#0B254E] px-3 font-semibold text-white cursor-pointer"
+                      >
+                        Activer les notifications d’échéance
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !notifEnabled;
+                            setLocalNotificationEnabled(next);
+                            setNotifEnabled(next);
+                            setNotifMsg(next ? 'Notifications réactivées.' : 'Notifications mises en pause.');
+                          }}
+                          className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-800 cursor-pointer"
+                        >
+                          {notifEnabled ? 'Mettre en pause' : 'Réactiver'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await showLocalPwaNotification(
+                              `${centerName || 'CAP SAVOIR'} · Test alerte J-${preBillingLeadDays}`,
+                              `Les notifications locales sont opérationnelles sur cet appareil (pré-alerte J-${preBillingLeadDays}).`,
+                              'cap-savoir-test'
+                            );
+                            setNotifMsg(
+                              ok ? 'Notification de test envoyée.' : 'Impossible d’afficher la notification sur ce navigateur.'
+                            );
+                          }}
+                          className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-[#0B254E] cursor-pointer"
+                        >
+                          Tester une notification
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {notifMsg && <p className="text-[11px] font-semibold text-[#0B254E]">{notifMsg}</p>}
+              </div>
             </div>
           </div>
 
@@ -640,6 +753,44 @@ export const SettingsView: React.FC = () => {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Adresse</label>
                 <input value={address} onChange={(e) => setAddress(e.target.value)} disabled={!isOwner} className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm disabled:bg-slate-50" />
+              </div>
+              <div className="col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <label className="block font-semibold text-[#0B254E]">
+                      Pré-alerte avant fin de cycle (J-{preBillingLeadDays})
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Nombre de jours avant la fin du cycle mensuel pour créer l’échéance et signaler les parents (1 à 15 j).
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {[3, 5, 7].map((presetDays) => (
+                      <button
+                        key={presetDays}
+                        type="button"
+                        disabled={!isOwner}
+                        onClick={() => setPreBillingLeadDays(presetDays)}
+                        className={`min-h-[32px] px-2.5 rounded-lg border font-semibold tabular-nums cursor-pointer disabled:opacity-50 ${
+                          preBillingLeadDays === presetDays
+                            ? 'bg-[#0B254E] text-white border-[#0B254E]'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        J-{presetDays}
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={preBillingLeadDays}
+                      onChange={(e) => setPreBillingLeadDays(Number(e.target.value))}
+                      disabled={!isOwner}
+                      className="w-16 min-h-[32px] rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-bold tabular-nums disabled:bg-slate-100"
+                    />
+                  </div>
+                </div>
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Retard (J+)</label>

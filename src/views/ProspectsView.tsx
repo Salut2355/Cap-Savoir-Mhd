@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, PhoneCall, UserCheck, X, Calendar } from 'lucide-react';
+import { Plus, PhoneCall, UserCheck, X, Calendar, Phone, MessageCircle } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
 import { ACADEMIC_LEVELS, type AcademicLevel, type Prospect, type ProspectStage } from '../types/domain';
 
 const STAGE_LABELS: Record<ProspectStage, string> = {
@@ -53,6 +54,31 @@ export const ProspectsView: React.FC = () => {
   const [followUpError, setFollowUpError] = useState<string | null>(null);
   const [convertError, setConvertError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+
+  const followUpsByProspectId = useMemo(() => {
+    const map = new Map<string, (typeof prospectFollowUps)[number][]>();
+    const sorted = [...prospectFollowUps].sort((a, b) => b.contactDate.localeCompare(a.contactDate));
+    for (const f of sorted) {
+      const list = map.get(f.prospectId);
+      if (list) list.push(f);
+      else map.set(f.prospectId, [f]);
+    }
+    return map;
+  }, [prospectFollowUps]);
+
+  const stageCounts = useMemo(() => {
+    const counts: Record<ProspectStage, number> = {
+      nouveau: 0,
+      contacte: 0,
+      essai: 0,
+      converti: 0,
+      sans_suite: 0,
+    };
+    for (const p of prospects) {
+      counts[p.stage] += 1;
+    }
+    return counts;
+  }, [prospects]);
 
   const filtered = useMemo(() => {
     return prospects
@@ -176,7 +202,7 @@ export const ProspectsView: React.FC = () => {
                 : 'bg-white text-slate-700 border-slate-200'
             }`}
           >
-            {STAGE_LABELS[st]} ({prospects.filter((p) => p.stage === st).length})
+            {STAGE_LABELS[st]} ({stageCounts[st]})
           </button>
         ))}
       </div>
@@ -188,10 +214,13 @@ export const ProspectsView: React.FC = () => {
           </div>
         ) : (
           filtered.map((p) => {
-            const followUps = prospectFollowUps
-              .filter((f) => f.prospectId === p.id)
-              .sort((a, b) => b.contactDate.localeCompare(a.contactDate));
+            const followUps = followUpsByProspectId.get(p.id) || [];
             const isOverdue = p.nextFollowUpDate && p.nextFollowUpDate <= today && p.stage !== 'converti' && p.stage !== 'sans_suite';
+            const telHref = buildTelUrl(p.phone);
+            const waHref = buildWhatsAppUrl(
+              p.phone,
+              `Bonjour, suite à votre demande de renseignements auprès de CAP SAVOIR pour ${p.firstName} ${p.lastName} (${p.targetLevel})...`
+            );
             return (
               <div key={p.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                 <div className="flex items-start justify-between gap-3">
@@ -248,6 +277,26 @@ export const ProspectsView: React.FC = () => {
 
                 {p.stage !== 'converti' && (
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
+                    {telHref && (
+                      <a
+                        href={telHref}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        Appeler
+                      </a>
+                    )}
+                    {waHref && (
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -255,7 +304,7 @@ export const ProspectsView: React.FC = () => {
                         setFuSummary('');
                         setFuNextDate(today);
                       }}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <PhoneCall className="w-3.5 h-3.5" />
                       Ajouter relance
@@ -270,7 +319,7 @@ export const ProspectsView: React.FC = () => {
                         setConvGuardianPhone(p.phone);
                         setConvCourseStart(today);
                       }}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       Convertir en élève

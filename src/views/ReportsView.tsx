@@ -19,6 +19,7 @@ export const ReportsView: React.FC = () => {
     expenses,
     otherRevenues,
     prospects,
+    parentReminders,
     downloadFullJsonBackup,
   } = useCapSavoir();
 
@@ -51,6 +52,47 @@ export const ReportsView: React.FC = () => {
     return Math.round((conv / prospects.length) * 100);
   }, [prospects]);
 
+  const studentById = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+  const groupById = useMemo(
+    () => new Map(groups.map((g) => [g.id, g])),
+    [groups]
+  );
+
+  const collectionRate = useMemo(() => {
+    if (fin.totalBilled <= 0) return null;
+    return Math.min(100, Math.round((fin.netTuitionCashIn / fin.totalBilled) * 100));
+  }, [fin.totalBilled, fin.netTuitionCashIn]);
+
+  const reminderCountInPeriod = useMemo(() => {
+    return parentReminders.filter((r) => r.reminderDate >= dateStart && r.reminderDate <= dateEnd).length;
+  }, [parentReminders, dateStart, dateEnd]);
+
+  const groupHoursSummary = useMemo(() => {
+    const parseMin = (hhmm: string) => {
+      const [h, m] = hhmm.split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+    return groups
+      .filter((g) => !g.isArchived)
+      .map((g) => {
+        const realized = sessions.filter(
+          (s) => s.groupId === g.id && s.status === 'realisee' && s.date >= dateStart && s.date <= dateEnd
+        );
+        const totalMinutes = realized.reduce(
+          (acc, s) => acc + Math.max(0, parseMin(s.endTime) - parseMin(s.startTime)),
+          0
+        );
+        return {
+          group: g,
+          sessionsCount: realized.length,
+          hoursLabel: `${(totalMinutes / 60).toFixed(1).replace('.0', '')} h`,
+        };
+      });
+  }, [groups, sessions, dateStart, dateEnd]);
+
   const exportStudentsCsv = () => {
     const csv = toCsvString(
       ['Matricule', 'Prénom', 'Nom', 'Niveau', 'Groupe', 'Statut', 'Début cours', 'Tuteur', 'Téléphone'],
@@ -59,7 +101,7 @@ export const ReportsView: React.FC = () => {
         s.firstName,
         s.lastName,
         s.level,
-        groups.find((g) => g.id === s.groupId)?.code || s.groupId,
+        groupById.get(s.groupId)?.code || s.groupId,
         s.status,
         s.courseStartDate,
         s.guardianName,
@@ -73,7 +115,7 @@ export const ReportsView: React.FC = () => {
     const csv = toCsvString(
       ['Reçu', 'Date', 'Élève', 'Type', 'Montant encaissé (FCFA)', 'Crédit appliqué', 'Mode', 'Statut'],
       payments.map((p) => {
-        const st = students.find((s) => s.id === p.studentId);
+        const st = studentById.get(p.studentId);
         return [
           p.receiptNumber,
           p.paymentDate,
@@ -91,15 +133,16 @@ export const ReportsView: React.FC = () => {
 
   const exportInvoicesCsv = () => {
     const csv = toCsvString(
-      ['Échéance', 'Élève', 'Niveau', 'Début cycle', 'Fin cycle', 'Dû', 'Payé', 'Reste', 'Statut'],
+      ['Échéance', 'Élève', 'Niveau', 'Début cycle', 'Fin cycle', 'Date d’échéance', 'Dû', 'Payé', 'Reste', 'Statut'],
       invoices.map((i) => {
-        const st = students.find((s) => s.id === i.studentId);
+        const st = studentById.get(i.studentId);
         return [
           i.invoiceNumber,
           st ? `${st.firstName} ${st.lastName}` : i.studentId,
           i.levelAtGeneration,
           i.cycleStartDate,
           i.cycleEndDate,
+          i.generatedDate,
           i.amountDue,
           i.amountPaid,
           i.remainingAmount,
@@ -209,6 +252,12 @@ export const ReportsView: React.FC = () => {
               <strong className="tabular-nums text-red-700">-{formatFCFA(fin.totalExpenses)}</strong>
             </div>
             <div className="flex justify-between">
+              <span className="text-slate-600">Taux de recouvrement écolage (période)</span>
+              <strong className="tabular-nums text-[#0B254E]">
+                {collectionRate !== null ? `${collectionRate}%` : '—'}
+              </strong>
+            </div>
+            <div className="flex justify-between">
               <span className="text-slate-600">Créances impayées totales (toutes périodes)</span>
               <strong className="tabular-nums text-[#F26B0A]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
             </div>
@@ -248,6 +297,26 @@ export const ReportsView: React.FC = () => {
               <span className="text-slate-600">Taux de conversion prospects → élèves</span>
               <strong className="tabular-nums text-emerald-700">{conversionRate}%</strong>
             </div>
+            <div className="flex justify-between">
+              <span className="text-slate-600">Relances parents journalisées (période)</span>
+              <strong className="tabular-nums text-[#0B254E]">{reminderCountInPeriod}</strong>
+            </div>
+            {groupHoursSummary.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 space-y-1">
+                <p className="font-semibold text-slate-700">Volume horaire réalisé par groupe</p>
+                {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
+                  <div key={group.id} className="flex justify-between text-slate-600">
+                    <span>
+                      {group.code} — {group.name}
+                      {group.teacherName ? ` (${group.teacherName})` : ''}
+                    </span>
+                    <span className="tabular-nums font-medium text-slate-800">
+                      {sessionsCount} séance(s) · {hoursLabel}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

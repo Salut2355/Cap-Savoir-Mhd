@@ -1,8 +1,9 @@
 import React from 'react';
-import { Printer, Share2, X, Clock } from 'lucide-react';
+import { Printer, Share2, X, Clock, MessageCircle } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA } from '../engine/abidjanDate';
 import { PAYMENT_METHOD_LABELS } from '../engine/financeEngine';
+import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { Payment, Refund } from '../types/domain';
 
 interface ReceiptModalProps {
@@ -39,6 +40,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const showDuplicata = isReprint || (payment ? payment.printCount > 1 : false);
   const isProvisional = !!payment?.pendingServer;
 
+  const receiptSummaryText = payment
+    ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${payment.receiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(payment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[payment.method]}\nDate : ${payment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
+    : `${centerSettings?.centerName || 'CAP SAVOIR'} — Remboursement ${refund?.refundReceiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName}` : ''}\nMontant remboursé : ${formatFCFA(refund?.amount || 0)}\nMotif : ${refund?.reason || ''}`;
+
+  const whatsappUrl = buildWhatsAppUrl(student?.guardianPhone, receiptSummaryText);
+
   const handlePrint = async () => {
     if (payment && !payment.pendingServer) {
       await incrementPaymentPrintCount(payment.id).catch(() => {});
@@ -50,14 +57,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     const title = payment
       ? `Reçu CAP SAVOIR ${payment.receiptNumber}`
       : `Reçu remboursement ${refund?.refundReceiptNumber}`;
-    const text = payment
-      ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${payment.receiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(payment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[payment.method]}\nDate : ${payment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
-      : `${centerSettings?.centerName || 'CAP SAVOIR'} — Remboursement ${refund?.refundReceiptNumber}\nMontant remboursé : ${formatFCFA(refund?.amount || 0)}\nMotif : ${refund?.reason || ''}`;
 
     if (navigator.share) {
-      await navigator.share({ title, text }).catch(() => {});
+      await navigator.share({ title, text: receiptSummaryText }).catch(() => {});
     } else if (navigator.clipboard) {
-      await navigator.clipboard.writeText(text).catch(() => {});
+      await navigator.clipboard.writeText(receiptSummaryText).catch(() => {});
     }
   };
 
@@ -163,7 +167,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <span className="text-slate-500">Échéance principale :</span>
                   <span className="font-mono text-xs text-slate-800">
                     {primaryInv
-                      ? `${primaryInv.invoiceNumber} (${formatDateFr(primaryInv.cycleStartDate)})`
+                      ? `${primaryInv.invoiceNumber} (Éch. ${formatDateFr(primaryInv.generatedDate)} · ${formatDateFr(primaryInv.cycleStartDate)} → ${formatDateFr(primaryInv.cycleEndDate)})`
                       : 'Affectation crédit / multiple'}
                   </span>
                 </div>
@@ -197,7 +201,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   return (
                     <div key={alloc.id} className="flex justify-between text-slate-700">
                       <span>
-                        {inv ? `${inv.invoiceNumber} (du ${formatDateFr(inv.cycleStartDate)})` : alloc.invoiceId}
+                        {inv ? `${inv.invoiceNumber} (${formatDateFr(inv.cycleStartDate)} → ${formatDateFr(inv.cycleEndDate)}, éch. ${formatDateFr(inv.generatedDate)})` : alloc.invoiceId}
                         {inv ? ` — Reste après paiement : ${formatFCFA(inv.remainingAmount)}` : ''}
                       </span>
                       <span className="font-semibold tabular-nums">
@@ -245,11 +249,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </p>
         </div>
 
-        <div className="no-print px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
+        <div className="no-print px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
+          {whatsappUrl && (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+            >
+              <MessageCircle className="w-4 h-4" />
+              WhatsApp parent
+            </a>
+          )}
           <button
             type="button"
             onClick={handleShare}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Share2 className="w-4 h-4" />
             Partager / Copier
@@ -257,7 +272,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           <button
             type="button"
             onClick={handlePrint}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#0B254E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B254E]/90 cursor-pointer"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#0B254E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B254E]/90 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
             Imprimer {showDuplicata ? '(Duplicata)' : ''}

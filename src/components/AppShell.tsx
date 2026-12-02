@@ -16,8 +16,11 @@ import {
   AlertTriangle,
   MoreHorizontal,
   X,
+  BellRing,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
+import { getCurrentAbidjanDate } from '../engine/abidjanDate';
+import { isInvoiceApproachingDue, normalizePreBillingLeadDays } from '../engine/billingEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type WorkspaceTab =
@@ -53,6 +56,7 @@ interface AppShellProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
   onOpenSyncModal: () => void;
+  onOpenApproachingSignals?: () => void;
   children: ReactNode;
 }
 
@@ -60,11 +64,15 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
   onSelectTab,
   onOpenSyncModal,
+  onOpenApproachingSignals,
   children,
 }) => {
   const {
     user,
     centerSettings,
+    invoices,
+    lastBillingSignal,
+    dismissBillingSignal,
     isOnline,
     offlineQueue,
     isSyncingQueue,
@@ -77,6 +85,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   } = useCapSavoir();
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const today = getCurrentAbidjanDate();
+  const leadDays = normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays);
+  const approachingCount = invoices.filter((inv) => isInvoiceApproachingDue(inv, today)).length;
   const conflictCount = offlineQueue.filter((o) => o.status === 'conflict').length;
   const pendingCount = offlineQueue.length;
 
@@ -114,7 +125,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#F26B0A]' : 'text-slate-500'}`} />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'finances' && approachingCount > 0 && (
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums whitespace-nowrap shrink-0 ${
+                      active ? 'bg-[#F26B0A] text-white' : 'bg-amber-100 text-amber-900'
+                    }`}
+                    title={`Échéances à ${leadDays} jour(s) de la fin de cycle à signaler aux parents`}
+                  >
+                    J-{leadDays} · {approachingCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -271,6 +292,46 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         )}
 
+        {/* Signal J-5 : échéances créées 5 jours avant fin de cycle */}
+        {(approachingCount > 0 || (lastBillingSignal && lastBillingSignal.count > 0)) && (
+          <div className="no-print mx-4 mt-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950">
+            <div className="flex items-start sm:items-center gap-2">
+              <BellRing className="w-4 h-4 text-[#F26B0A] shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                <strong>Signal échéance (J-{leadDays}) :</strong>{' '}
+                {lastBillingSignal && lastBillingSignal.count > 0
+                  ? `${lastBillingSignal.count} nouvelle(s) échéance(s) créée(s) aujourd’hui à ${leadDays} jour(s) de la fin de cycle. `
+                  : ''}
+                {approachingCount > 0
+                  ? `${approachingCount} échéance(s) en fenêtre de pré-alerte à signaler aux parents avant la fin de cycle.`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 self-start sm:self-auto shrink-0">
+              {approachingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenApproachingSignals ? onOpenApproachingSignals() : onSelectTab('finances')
+                  }
+                  className="font-bold text-[#0B254E] underline hover:no-underline cursor-pointer"
+                >
+                  Signaler aux parents ({approachingCount})
+                </button>
+              )}
+              {lastBillingSignal && (
+                <button
+                  type="button"
+                  onClick={dismissBillingSignal}
+                  className="text-amber-800 hover:text-amber-950 font-semibold cursor-pointer"
+                >
+                  Fermer
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
       </div>
 
@@ -293,7 +354,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                   active ? 'text-[#0B254E]' : 'text-slate-500'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'text-[#F26B0A]' : ''}`} />
+                <div className="relative">
+                  <Icon className={`w-5 h-5 ${active ? 'text-[#F26B0A]' : ''}`} />
+                  {tabId === 'finances' && approachingCount > 0 && (
+                    <span className="absolute -top-1 -right-2 rounded-sm bg-[#F26B0A] text-white text-[9px] font-bold px-1 leading-tight tabular-nums">
+                      {approachingCount}
+                    </span>
+                  )}
+                </div>
                 <span className="truncate">{item.label}</span>
               </button>
             );

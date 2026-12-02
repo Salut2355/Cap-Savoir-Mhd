@@ -35,10 +35,26 @@ export const AttendanceView: React.FC = () => {
   const [creatingSession, setCreatingSession] = useState(false);
 
   const currentGroupId = selectedGroupId || activeGroups[0]?.id || '';
-  const groupSessionsOnDate = sessions.filter(
-    (s) => s.groupId === currentGroupId && s.date === selectedDate
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.groupId === currentGroupId && s.date === selectedDate) || null,
+    [sessions, currentGroupId, selectedDate]
   );
-  const activeSession = groupSessionsOnDate[0] || null;
+
+  const studentById = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+
+  const attendanceByStudentId = useMemo(() => {
+    const map = new Map<string, (typeof attendances)[number]>();
+    if (!activeSession) return map;
+    for (const a of attendances) {
+      if (a.sessionId === activeSession.id) {
+        map.set(a.studentId, a);
+      }
+    }
+    return map;
+  }, [attendances, activeSession]);
 
   const groupStudents = useMemo(
     () =>
@@ -196,9 +212,7 @@ export const AttendanceView: React.FC = () => {
             </p>
           ) : (
             groupStudents.map((stu) => {
-              const record = attendances.find(
-                (a) => a.sessionId === activeSession.id && a.studentId === stu.id
-              );
+              const record = attendanceByStudentId.get(stu.id);
               const currentStatus = record?.status || 'non_pointe';
               return (
                 <div
@@ -206,17 +220,17 @@ export const AttendanceView: React.FC = () => {
                   className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
                 >
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-sm text-slate-900">
                         {stu.lastName.toUpperCase()} {stu.firstName}
                       </span>
                       {stu.status === 'suspendu' && (
-                        <span className="text-[11px] font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded">
-                          Suspendu (impayé)
+                        <span className="text-[11px] font-semibold text-red-700">
+                          · Suspendu (impayé)
                         </span>
                       )}
                       {record?.pendingServer && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-800">
                           <Clock className="w-3 h-3" /> En attente serveur
                         </span>
                       )}
@@ -234,7 +248,7 @@ export const AttendanceView: React.FC = () => {
                           key={opt.value}
                           type="button"
                           onClick={() => handleMarkOne(stu.id, opt.value)}
-                          className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                          className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                             active
                               ? opt.activeCls
                               : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -263,7 +277,7 @@ export const AttendanceView: React.FC = () => {
           </div>
           <div className="space-y-2 text-xs">
             {attendanceCorrections.slice(0, 8).map((c) => {
-              const stu = students.find((s) => s.id === c.studentId);
+              const stu = studentById.get(c.studentId);
               return (
                 <div key={c.id} className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-2">
                   <span>

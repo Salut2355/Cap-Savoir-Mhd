@@ -13,6 +13,7 @@ const KIND_LABELS: Record<string, string> = {
   expense_create: 'Dépense hors ligne',
   revenue_create: 'Autre recette hors ligne',
   refund_create: 'Remboursement hors ligne',
+  reminder_create: 'Relance parent hors ligne',
 };
 
 export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onClose }) => {

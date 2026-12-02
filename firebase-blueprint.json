@@ -15,6 +15,7 @@
         "currency": { "type": "string", "maxLength": 10 },
         "lateDays": { "type": "number" },
         "suspensionDays": { "type": "number" },
+        "preBillingLeadDays": { "type": "number" },
         "schemaVersion": { "type": "number" },
         "initialSetupDone": { "type": "boolean" },
         "lastSuccessfulBackupAt": { "type": "string", "maxLength": 60 },
@@ -194,6 +195,7 @@
         "guardianPhone": { "type": "string", "maxLength": 40 },
         "guardianRelation": { "type": "string", "maxLength": 60 },
         "guardianEmail": { "type": "string", "maxLength": 120 },
+        "familyCode": { "type": "string", "maxLength": 40 },
         "sourceProspectId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 500 },
         "deviceId": { "type": "string", "maxLength": 128 },
@@ -842,6 +844,36 @@
         "deviceId",
         "createdAt"
       ]
+    },
+    "ParentReminder": {
+      "title": "ParentReminder",
+      "description": "Immutable log of parent reminders (pre-due, overdue, suspension, sibling).",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "invoiceIds": { "type": "array" },
+        "reminderDate": { "type": "string", "maxLength": 20 },
+        "reminderDateTimeAbidjan": { "type": "string", "maxLength": 40 },
+        "channel": { "type": "string", "enum": ["appel", "sms", "whatsapp", "en_personne"] },
+        "kind": { "type": "string", "enum": ["pre_echeance", "retard", "suspension", "fratrie", "autre"] },
+        "summary": { "type": "string", "maxLength": 400 },
+        "sentBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "studentId",
+        "reminderDate",
+        "reminderDateTimeAbidjan",
+        "channel",
+        "kind",
+        "summary",
+        "sentBy",
+        "deviceId",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -948,6 +980,10 @@
     "/backupRecords/{backupId}": {
       "schema": { "$ref": "#/entities/BackupRecord" },
       "description": "Backup execution log for Google Drive and manual exports."
+    },
+    "/parentReminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ParentReminder" },
+      "description": "Immutable log of parent reminders sent for billing or follow-up."
     }
   }
 }

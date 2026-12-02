@@ -12,11 +12,30 @@ import {
   Wallet,
   Edit3,
   Trash2,
+  PauseCircle,
+  PlayCircle,
+  Copy,
+  BellRing,
+  MessageCircle,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
-import { evaluateStudentDebtStanding } from '../engine/billingEngine';
-import { ACADEMIC_LEVELS, type AcademicLevel, type Student, type StudentStatus } from '../types/domain';
+import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  computeUpcomingCycleForStudent,
+  evaluateStudentDebtStanding,
+  getStudentFamilyKey,
+  isInvoiceApproachingDue,
+  normalizePreBillingLeadDays,
+} from '../engine/billingEngine';
+import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
+import {
+  ACADEMIC_LEVELS,
+  type AcademicLevel,
+  type ReminderChannel,
+  type ReminderKind,
+  type Student,
+  type StudentStatus,
+} from '../types/domain';
 
 const STATUS_LABELS: Record<StudentStatus, string> = {
   preinscrit: 'Préinscrit',
@@ -38,7 +57,11 @@ const STATUS_STYLE: Record<StudentStatus, string> = {
   archive: 'text-slate-500 bg-slate-100',
 };
 
-export const StudentsView: React.FC = () => {
+interface StudentsViewProps {
+  onOpenPaymentForStudent?: (studentId: string) => void;
+}
+
+export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStudent }) => {
   const {
     user,
     students,
@@ -47,12 +70,16 @@ export const StudentsView: React.FC = () => {
     payments,
     attendances,
     groupAssignments,
+    parentReminders,
+    tuitionRates,
+    rateHistory,
     centerSettings,
     createStudent,
     updateStudent,
     recordStudentDeparture,
     toggleStudentArchive,
     deleteTestStudentCascade,
+    recordParentReminder,
   } = useCapSavoir();
 
   const isPrimaryOwner = user?.email?.toLowerCase() === 'mb853724@gmail.com';
@@ -60,9 +87,10 @@ export const StudentsView: React.FC = () => {
   const today = getCurrentAbidjanDate();
   const lateDays = centerSettings?.lateDays || 5;
   const suspensionDays = centerSettings?.suspensionDays || 15;
+  const leadDays = normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays);
 
   const [search, setSearch] = useState('');
-  const [filterScope, setFilterScope] = useState<'actifs' | 'tous' | 'impayes' | 'archives'>('actifs');
+  const [filterScope, setFilterScope] = useState<'actifs' | 'a_signaler' | 'tous' | 'impayes' | 'archives'>('actifs');
   const [filterGroupId, setFilterGroupId] = useState<string>('ALL');
 
   const [showForm, setShowForm] = useState(false);
@@ -81,6 +109,7 @@ export const StudentsView: React.FC = () => {
   const [guardianName, setGuardianName] = useState('');
   const [guardianPhone, setGuardianPhone] = useState('');
   const [guardianRelation, setGuardianRelation] = useState('Parent');
+  const [familyCode, setFamilyCode] = useState('');
   const [neighborhood, setNeighborhood] = useState('');
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
@@ -95,8 +124,32 @@ export const StudentsView: React.FC = () => {
   const [departureError, setDepartureError] = useState<string | null>(null);
   const [departureSaving, setDepartureSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedReminder, setCopiedReminder] = useState(false);
+  const [copiedFamilyReminder, setCopiedFamilyReminder] = useState(false);
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
   const [deletingStudent, setDeletingStudent] = useState(false);
+
+  // Parent reminder inline log form
+  const [remChannel, setRemChannel] = useState<ReminderChannel>('whatsapp');
+  const [remKind, setRemKind] = useState<ReminderKind>('pre_echeance');
+  const [remSummary, setRemSummary] = useState('');
+  const [remSaving, setRemSaving] = useState(false);
+  const [remFeedback, setRemFeedback] = useState<string | null>(null);
+
+  const groupById = useMemo(
+    () => new Map(groups.map((g) => [g.id, g])),
+    [groups]
+  );
+
+  const invoicesByStudentId = useMemo(() => {
+    const map = new Map<string, typeof invoices>();
+    for (const inv of invoices) {
+      const list = map.get(inv.studentId);
+      if (list) list.push(inv);
+      else map.set(inv.studentId, [inv]);
+    }
+    return map;
+  }, [invoices]);
 
   const standingByStudentId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof evaluateStudentDebtStanding>>();
@@ -104,7 +157,7 @@ export const StudentsView: React.FC = () => {
       map.set(
         s.id,
         evaluateStudentDebtStanding(
-          invoices.filter((i) => i.studentId === s.id),
+          invoicesByStudentId.get(s.id) || [],
           today,
           lateDays,
           suspensionDays
@@ -112,7 +165,7 @@ export const StudentsView: React.FC = () => {
       );
     }
     return map;
-  }, [students, invoices, today, lateDays, suspensionDays]);
+  }, [students, invoicesByStudentId, today, lateDays, suspensionDays]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -123,6 +176,12 @@ export const StudentsView: React.FC = () => {
         }
         if (filterScope === 'archives' && s.status !== 'archive' && s.status !== 'parti') {
           return false;
+        }
+        if (filterScope === 'a_signaler') {
+          const st = standingByStudentId.get(s.id);
+          if (!st || !st.unpaidInvoices.some((inv) => isInvoiceApproachingDue(inv, today))) {
+            return false;
+          }
         }
         if (filterScope === 'impayes') {
           const st = standingByStudentId.get(s.id);
@@ -144,6 +203,15 @@ export const StudentsView: React.FC = () => {
 
   const selectedStudent = students.find((s) => s.id === selectedStudentId) || null;
 
+  const selectedFamilySiblings = useMemo(() => {
+    if (!selectedStudent) return [];
+    const info = getStudentFamilyKey(selectedStudent);
+    if (!info.isGroupedBySharedKey) return [];
+    return students
+      .filter((s) => s.id !== selectedStudent.id && getStudentFamilyKey(s).key === info.key)
+      .sort((a, b) => a.firstName.localeCompare(b.firstName, 'fr'));
+  }, [selectedStudent, students]);
+
   const openCreateForm = () => {
     setEditingStudent(null);
     setFirstName('');
@@ -156,6 +224,7 @@ export const StudentsView: React.FC = () => {
     setGuardianName('');
     setGuardianPhone('');
     setGuardianRelation('Parent');
+    setFamilyCode('');
     setNeighborhood('');
     setPhone('');
     setNotes('');
@@ -176,6 +245,7 @@ export const StudentsView: React.FC = () => {
     setGuardianName(s.guardianName);
     setGuardianPhone(s.guardianPhone);
     setGuardianRelation(s.guardianRelation || 'Parent');
+    setFamilyCode(s.familyCode || '');
     setNeighborhood(s.neighborhood || '');
     setPhone(s.phone || '');
     setNotes(s.notes || '');
@@ -207,6 +277,7 @@ export const StudentsView: React.FC = () => {
             guardianName,
             guardianPhone,
             guardianRelation,
+            familyCode,
             neighborhood,
             phone,
             notes,
@@ -225,6 +296,7 @@ export const StudentsView: React.FC = () => {
           guardianName,
           guardianPhone,
           guardianRelation,
+          familyCode,
           neighborhood,
           phone,
           notes,
@@ -268,6 +340,100 @@ export const StudentsView: React.FC = () => {
     }
   };
 
+  const handleTogglePause = async (student: Student) => {
+    setActionError(null);
+    try {
+      const nextStatus: StudentStatus = student.status === 'en_pause' ? 'actif' : 'en_pause';
+      await updateStudent(student.id, { status: nextStatus });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Impossible de changer le statut de pause.');
+    }
+  };
+
+  const buildReminderMessage = (student: Student) => {
+    const standing = standingByStudentId.get(student.id);
+    if (!standing || standing.totalBalanceDue <= 0) return '';
+    const allApproaching =
+      !standing.isLate &&
+      standing.unpaidInvoices.every((inv) => isInvoiceApproachingDue(inv, today));
+    const cycleList = standing.unpaidInvoices
+      .map(
+        (inv) =>
+          `- ${inv.invoiceNumber} (cycle du ${formatDateFr(inv.cycleStartDate)} au ${formatDateFr(inv.cycleEndDate)}, fin le ${formatDateFr(inv.cycleEndDate)}) : ${formatFCFA(inv.remainingAmount)}`
+      )
+      .join('\n');
+    return allApproaching
+      ? `Bonjour ${student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} concernant ${student.firstName} ${student.lastName} (${student.matricule}) :\nL'échéance mensuelle approche de sa fin de cycle :\n${cycleList}\nTotal à prévoir : ${formatFCFA(standing.totalBalanceDue)}.\nMerci par avance pour votre règlement.`
+      : `Bonjour ${student.guardianName},\nRappel amiable de ${centerSettings?.centerName || 'CAP SAVOIR'} concernant la scolarité de ${student.firstName} ${student.lastName} (${student.matricule}) :\n${cycleList}\nTotal restant dû : ${formatFCFA(standing.totalBalanceDue)}.\nMerci pour votre règlement.`;
+  };
+
+  const handleCopyReminder = async (student: Student) => {
+    const text = buildReminderMessage(student);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedReminder(true);
+      setTimeout(() => setCopiedReminder(false), 2500);
+    } catch {
+      setActionError('Copie automatique bloquée par le navigateur.');
+    }
+  };
+
+  const buildFamilyReminderMessage = (student: Student) => {
+    const allMembers = [student, ...selectedFamilySiblings];
+    const lines: string[] = [];
+    let totalFamilyDue = 0;
+    for (const member of allMembers) {
+      const st = standingByStudentId.get(member.id);
+      if (!st || st.totalBalanceDue <= 0) continue;
+      totalFamilyDue += st.totalBalanceDue;
+      lines.push(`• ${member.firstName} ${member.lastName} (${member.level}) : ${formatFCFA(st.totalBalanceDue)}`);
+      for (const inv of st.unpaidInvoices) {
+        lines.push(
+          `   - ${inv.invoiceNumber} (${formatDateFr(inv.cycleStartDate)} → ${formatDateFr(inv.cycleEndDate)}) : ${formatFCFA(inv.remainingAmount)}`
+        );
+      }
+    }
+    if (totalFamilyDue <= 0) return '';
+    return `Bonjour ${student.guardianName},\nRécapitulatif fratrie ${centerSettings?.centerName || 'CAP SAVOIR'} :\n${lines.join('\n')}\nTotal foyer : ${formatFCFA(totalFamilyDue)}.\nMerci par avance.`;
+  };
+
+  const handleCopyFamilyReminder = async (student: Student) => {
+    const text = buildFamilyReminderMessage(student);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedFamilyReminder(true);
+      setTimeout(() => setCopiedFamilyReminder(false), 2500);
+    } catch {
+      setActionError('Copie automatique bloquée par le navigateur.');
+    }
+  };
+
+  const handleSaveStudentReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent) return;
+    setRemFeedback(null);
+    setRemSaving(true);
+    try {
+      const stStanding = standingByStudentId.get(selectedStudent.id);
+      const unpaidIds = stStanding?.unpaidInvoices.map((i) => i.id) || [];
+      await recordParentReminder({
+        studentId: selectedStudent.id,
+        invoiceIds: unpaidIds,
+        channel: remChannel,
+        kind: remKind,
+        summary: remSummary,
+      });
+      setRemSummary('');
+      setRemFeedback('Relance journalisée dans le dossier.');
+    } catch (err) {
+      setRemFeedback(err instanceof Error ? err.message : 'Impossible de journaliser la relance.');
+    } finally {
+      setRemSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -304,6 +470,7 @@ export const StudentsView: React.FC = () => {
           {(
             [
               ['actifs', 'Suivis'],
+              ['a_signaler', `À signaler J-${leadDays}`],
               ['impayes', 'Solde dû'],
               ['archives', 'Partis / Archivés'],
               ['tous', 'Tous'],
@@ -342,14 +509,43 @@ export const StudentsView: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
           {filteredStudents.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">
-              Aucun élève ne correspond aux filtres sélectionnés.
+            <div className="p-8 text-center text-sm text-slate-500 space-y-3">
+              <p>
+                {students.length === 0
+                  ? 'Aucun élève inscrit pour le moment.'
+                  : 'Aucun élève ne correspond aux filtres sélectionnés.'}
+              </p>
+              {students.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={openCreateForm}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Inscrire le premier élève
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setFilterScope('tous');
+                    setFilterGroupId('ALL');
+                  }}
+                  className="min-h-[36px] inline-flex items-center rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer"
+                >
+                  Réinitialiser les filtres
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
               {filteredStudents.map((s) => {
-                const grp = groups.find((g) => g.id === s.groupId);
+                const grp = groupById.get(s.groupId);
                 const standing = standingByStudentId.get(s.id);
+                const hasApproaching = Boolean(
+                  standing?.unpaidInvoices.some((inv) => isInvoiceApproachingDue(inv, today))
+                );
                 const isSelected = selectedStudent?.id === s.id;
                 return (
                   <button
@@ -368,6 +564,11 @@ export const StudentsView: React.FC = () => {
                         <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${STATUS_STYLE[s.status]}`}>
                           {STATUS_LABELS[s.status]}
                         </span>
+                        {hasApproaching && (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 inline-flex items-center gap-1">
+                            <BellRing className="w-3 h-3" /> À signaler J-{leadDays}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
                         <span className="font-mono">{s.matricule}</span>
@@ -416,7 +617,7 @@ export const StudentsView: React.FC = () => {
                   </h2>
                   <p className="text-xs text-slate-600 mt-0.5">
                     Niveau {selectedStudent.level} · Groupe{' '}
-                    {groups.find((g) => g.id === selectedStudent.groupId)?.code || '—'} ·{' '}
+                    {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
                     <span className="font-semibold">{STATUS_LABELS[selectedStudent.status]}</span>
                   </p>
                 </div>
@@ -477,9 +678,37 @@ export const StudentsView: React.FC = () => {
                     </div>
                     <div>
                       <span className="text-slate-500 block">Téléphone tuteur</span>
-                      <strong className="text-slate-900 flex items-center gap-1">
-                        <Phone className="w-3 h-3" /> {selectedStudent.guardianPhone}
-                      </strong>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <strong className="text-slate-900 flex items-center gap-1 tabular-nums">
+                          <Phone className="w-3 h-3" /> {selectedStudent.guardianPhone}
+                        </strong>
+                        {buildTelUrl(selectedStudent.guardianPhone) && (
+                          <a
+                            href={buildTelUrl(selectedStudent.guardianPhone)!}
+                            className="text-[11px] font-semibold text-[#0B254E] underline hover:no-underline"
+                          >
+                            Appeler
+                          </a>
+                        )}
+                        {buildWhatsAppUrl(
+                          selectedStudent.guardianPhone,
+                          `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
+                        ) && (
+                          <a
+                            href={
+                              buildWhatsAppUrl(
+                                selectedStudent.guardianPhone,
+                                `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
+                              )!
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] font-semibold text-emerald-700 underline hover:no-underline"
+                          >
+                            WhatsApp
+                          </a>
+                        )}
+                      </div>
                     </div>
                     {selectedStudent.neighborhood && (
                       <div className="col-span-2">
@@ -489,12 +718,53 @@ export const StudentsView: React.FC = () => {
                         </strong>
                       </div>
                     )}
+                    {selectedStudent.familyCode && (
+                      <div className="col-span-2">
+                        <span className="text-slate-500 block">Code famille / fratrie</span>
+                        <strong className="font-mono text-[#0B254E]">{selectedStudent.familyCode}</strong>
+                      </div>
+                    )}
                     {selectedStudent.effectiveDepartureDate && (
                       <div className="col-span-2 pt-2 border-t border-slate-200 text-red-800">
                         Départ effectif le <strong>{formatDateFr(selectedStudent.effectiveDepartureDate)}</strong> ({selectedStudent.departureReason || 'Départ'}) — aucune échéance générée après cette date.
                       </div>
                     )}
                   </div>
+
+                  {selectedFamilySiblings.length > 0 && (
+                    <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0B254E]">
+                          Fratrie détectée ({selectedFamilySiblings.length + 1} élèves)
+                        </span>
+                        <span className="font-bold text-[#0B254E] tabular-nums">
+                          Total foyer :{' '}
+                          {formatFCFA(
+                            [selectedStudent, ...selectedFamilySiblings].reduce(
+                              (acc, m) => acc + (standingByStudentId.get(m.id)?.totalBalanceDue || 0),
+                              0
+                            )
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedFamilySiblings.map((sib) => {
+                          const sibDue = standingByStudentId.get(sib.id)?.totalBalanceDue || 0;
+                          return (
+                            <button
+                              key={sib.id}
+                              type="button"
+                              onClick={() => setSelectedStudentId(sib.id)}
+                              className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B254E] hover:bg-blue-50 cursor-pointer"
+                            >
+                              {sib.firstName} {sib.lastName} ({sib.level})
+                              {sibDue > 0 ? ` · ${formatFCFA(sibDue)}` : ' · À jour'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <p className="font-semibold text-slate-700 mb-1.5">Historique des groupes</p>
@@ -532,6 +802,26 @@ export const StudentsView: React.FC = () => {
                       >
                         <LogOut className="w-3.5 h-3.5" />
                         Déclarer un départ effectif
+                      </button>
+                    )}
+
+                    {(selectedStudent.status === 'actif' ||
+                      selectedStudent.status === 'inscrit' ||
+                      selectedStudent.status === 'en_pause') && (
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePause(selectedStudent)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {selectedStudent.status === 'en_pause' ? (
+                          <>
+                            <PlayCircle className="w-3.5 h-3.5 text-emerald-700" /> Reprendre les cours
+                          </>
+                        ) : (
+                          <>
+                            <PauseCircle className="w-3.5 h-3.5 text-amber-700" /> Mettre en pause
+                          </>
+                        )}
                       </button>
                     )}
 
@@ -611,34 +901,141 @@ export const StudentsView: React.FC = () => {
                 </div>
               )}
 
-              {dossierTab === 'finances' && (
+              {dossierTab === 'finances' && (() => {
+                const stStanding = standingByStudentId.get(selectedStudent.id);
+                const stuInvoices = invoicesByStudentId.get(selectedStudent.id) || [];
+                const upcomingCycle = computeUpcomingCycleForStudent(
+                  selectedStudent,
+                  stuInvoices,
+                  tuitionRates,
+                  rateHistory,
+                  today,
+                  leadDays
+                );
+                const studentReminders = parentReminders
+                  .filter((r) => r.studentId === selectedStudent.id)
+                  .sort((a, b) => b.reminderDateTimeAbidjan.localeCompare(a.reminderDateTimeAbidjan));
+                const combinedFamilyDue = [selectedStudent, ...selectedFamilySiblings].reduce(
+                  (acc, m) => acc + (standingByStudentId.get(m.id)?.totalBalanceDue || 0),
+                  0
+                );
+                const indivWaHref =
+                  (stStanding?.totalBalanceDue || 0) > 0
+                    ? buildWhatsAppUrl(selectedStudent.guardianPhone, buildReminderMessage(selectedStudent))
+                    : null;
+                const familyWaHref =
+                  selectedFamilySiblings.length > 0 && combinedFamilyDue > 0
+                    ? buildWhatsAppUrl(selectedStudent.guardianPhone, buildFamilyReminderMessage(selectedStudent))
+                    : null;
+                return (
                 <div className="space-y-3 text-xs">
-                  <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 border border-slate-200">
-                    <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-                      <Wallet className="w-4 h-4 text-[#0B254E]" />
-                      Solde restant dû
-                    </span>
-                    <span className="text-sm font-bold text-[#F26B0A] tabular-nums">
-                      {formatFCFA(standingByStudentId.get(selectedStudent.id)?.totalBalanceDue || 0)}
-                    </span>
+                  <div className="rounded-xl bg-slate-50 p-3 border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+                        <Wallet className="w-4 h-4 text-[#0B254E]" />
+                        Solde restant dû
+                      </span>
+                      <span className="text-sm font-bold text-[#F26B0A] tabular-nums">
+                        {formatFCFA(stStanding?.totalBalanceDue || 0)}
+                      </span>
+                    </div>
+                    {((stStanding?.totalBalanceDue || 0) > 0 || (selectedFamilySiblings.length > 0 && combinedFamilyDue > 0)) && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {(stStanding?.totalBalanceDue || 0) > 0 && onOpenPaymentForStudent && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPaymentForStudent(selectedStudent.id)}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[#F26B0A] px-3 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Wallet className="w-3.5 h-3.5" /> Encaisser cet élève
+                          </button>
+                        )}
+                        {indivWaHref && (
+                          <a
+                            href={indivWaHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            WhatsApp tuteur
+                          </a>
+                        )}
+                        {(stStanding?.totalBalanceDue || 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyReminder(selectedStudent)}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            {copiedReminder ? 'Rappel copié !' : 'Copier rappel'}
+                          </button>
+                        )}
+                        {familyWaHref && (
+                          <a
+                            href={familyWaHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap shrink-0"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            WhatsApp fratrie
+                          </a>
+                        )}
+                        {selectedFamilySiblings.length > 0 && combinedFamilyDue > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyFamilyReminder(selectedStudent)}
+                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 text-xs font-semibold text-[#0B254E] hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            {copiedFamilyReminder ? 'Rappel fratrie copié !' : 'Copier fratrie'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <p className="font-semibold text-slate-700">Échéances mensuelles</p>
+                  {upcomingCycle && (
+                    <div className="rounded-xl bg-blue-50/70 border border-blue-200 p-3 space-y-0.5">
+                      <p className="font-semibold text-[#0B254E]">
+                        Prochain signal & création d’échéance (J-{leadDays})
+                      </p>
+                      <p className="text-slate-700 tabular-nums">
+                        Cycle du {formatDateFr(upcomingCycle.cycleStartDate)} au{' '}
+                        {formatDateFr(upcomingCycle.cycleEndDate)} · Création prévue le{' '}
+                        <strong>{formatDateFr(upcomingCycle.triggerDate)}</strong> (dans{' '}
+                        {upcomingCycle.daysUntilTrigger} j) pour fin de cycle le{' '}
+                        <strong>{formatDateFr(upcomingCycle.dueDate)}</strong> · {formatFCFA(upcomingCycle.amountDue)}
+                      </p>
+                    </div>
+                  )}
+
+                  <p className="font-semibold text-slate-700">Échéances créées (J-{leadDays} avant fin de cycle)</p>
                   <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {invoices
-                      .filter((i) => i.studentId === selectedStudent.id)
+                    {[...stuInvoices]
                       .sort((a, b) => b.cycleStartDate.localeCompare(a.cycleStartDate))
-                      .map((inv) => (
+                      .map((inv) => {
+                        const approaching = isInvoiceApproachingDue(inv, today);
+                        const daysLeft = diffDaysIso(today, inv.cycleEndDate);
+                        return (
                         <div
                           key={inv.id}
-                          className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2"
+                          className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
+                            approaching ? 'border-amber-300 bg-amber-50/60' : 'border-slate-200'
+                          }`}
                         >
                           <div>
-                            <p className="font-semibold text-slate-900">
-                              {inv.invoiceNumber} ({inv.levelAtGeneration})
+                            <p className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                              <span>{inv.invoiceNumber} ({inv.levelAtGeneration})</span>
+                              {approaching && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
+                                  Signal J-{leadDays} · Fin dans {daysLeft} j
+                                </span>
+                              )}
                             </p>
                             <p className="text-slate-500 tabular-nums">
-                              Du {formatDateFr(inv.cycleStartDate)} au {formatDateFr(inv.cycleEndDate)}
+                              Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)} · Créée le {formatDateFr(inv.generatedDate)}
                             </p>
                           </div>
                           <div className="text-right tabular-nums">
@@ -648,7 +1045,8 @@ export const StudentsView: React.FC = () => {
                             </p>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                   </div>
 
                   <p className="font-semibold text-slate-700 pt-2">Paiements enregistrés</p>
@@ -674,8 +1072,67 @@ export const StudentsView: React.FC = () => {
                         </div>
                       ))}
                   </div>
+
+                  {/* Journal des relances parents */}
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <p className="font-semibold text-slate-700">
+                      Journal des relances parents ({studentReminders.length})
+                    </p>
+                    <form onSubmit={handleSaveStudentReminder} className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={remChannel}
+                        onChange={(e) => setRemChannel(e.target.value as ReminderChannel)}
+                        className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                      >
+                        <option value="whatsapp">WhatsApp</option>
+                        <option value="appel">Appel</option>
+                        <option value="sms">SMS</option>
+                        <option value="en_personne">En personne</option>
+                      </select>
+                      <select
+                        value={remKind}
+                        onChange={(e) => setRemKind(e.target.value as ReminderKind)}
+                        className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                      >
+                        <option value="pre_echeance">Pré-alerte J-{leadDays}</option>
+                        <option value="retard">Retard</option>
+                        <option value="suspension">Suspension</option>
+                        <option value="fratrie">Fratrie</option>
+                        <option value="autre">Autre</option>
+                      </select>
+                      <input
+                        required
+                        value={remSummary}
+                        onChange={(e) => setRemSummary(e.target.value)}
+                        placeholder="Résumé court (ex. Promesse paiement samedi)"
+                        className="col-span-2 min-h-[34px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={remSaving}
+                        className="col-span-2 min-h-[34px] rounded-lg bg-[#0B254E] px-3 font-semibold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        {remSaving ? 'Enregistrement...' : 'Journaliser la relance'}
+                      </button>
+                    </form>
+                    {remFeedback && <p className="text-[11px] font-semibold text-[#0B254E]">{remFeedback}</p>}
+                    {studentReminders.length > 0 && (
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        {studentReminders.map((r) => (
+                          <div key={r.id} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                            <div className="flex justify-between font-semibold text-slate-800">
+                              <span className="uppercase">{r.channel} · {r.kind.replace('_', ' ')}</span>
+                              <span className="tabular-nums text-slate-500">{formatDateFr(r.reminderDate)}</span>
+                            </div>
+                            <p className="text-slate-600 mt-0.5">{r.summary}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
+                );
+              })()}
 
               {dossierTab === 'presences' && (
                 <div className="space-y-2 text-xs max-h-72 overflow-y-auto">
@@ -851,6 +1308,17 @@ export const StudentsView: React.FC = () => {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Code famille / fratrie (optionnel — détection automatique aussi par téléphone tuteur)
+                  </label>
+                  <input
+                    value={familyCode}
+                    onChange={(e) => setFamilyCode(e.target.value.toUpperCase())}
+                    placeholder="Ex. FAM-KOUAME"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm uppercase font-mono"
                   />
                 </div>
                 {editingStudent && groupId !== editingStudent.groupId && (

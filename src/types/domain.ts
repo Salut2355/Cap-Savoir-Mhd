@@ -61,6 +61,7 @@ export interface CenterSettings {
   email?: string;
   timezone: 'Africa/Abidjan';
   currency: 'XOF';
+  preBillingLeadDays?: number;
   lateDays: number;
   suspensionDays: number;
   schemaVersion: number;
@@ -146,6 +147,7 @@ export interface Student {
   guardianPhone: string;
   guardianRelation?: string;
   guardianEmail?: string;
+  familyCode?: string;
   sourceProspectId?: string;
   notes?: string;
   deviceId: string;
@@ -425,6 +427,24 @@ export interface ProspectFollowUp {
   deviceId: string;
 }
 
+export type ReminderChannel = 'appel' | 'sms' | 'whatsapp' | 'en_personne';
+export type ReminderKind = 'pre_echeance' | 'retard' | 'suspension' | 'fratrie' | 'autre';
+
+export interface ParentReminder {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  invoiceIds?: string[];
+  reminderDate: string;
+  reminderDateTimeAbidjan: string;
+  channel: ReminderChannel;
+  kind: ReminderKind;
+  summary: string;
+  sentBy: string;
+  deviceId: string;
+  pendingServer?: boolean;
+}
+
 export interface AuditLog {
   id: string;
   tenantId: string;
@@ -465,6 +485,7 @@ export interface OfflineOperation {
     | 'expense_create'
     | 'revenue_create'
     | 'refund_create'
+    | 'reminder_create'
     | 'student_create'
     | 'student_update'
     | 'prospect_create';

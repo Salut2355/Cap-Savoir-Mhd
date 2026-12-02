@@ -31,7 +31,23 @@ const CapSavoirWorkspace: React.FC = () => {
   } = useCapSavoir();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('accueil');
+  const [financesPreset, setFinancesPreset] = useState<{
+    tab?: 'encaissements' | 'echeances';
+    unpaidFilter?: 'tous' | 'a_signaler' | 'en_retard' | 'suspendus';
+    studentId?: string | null;
+    nonce: number;
+  } | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+
+  const handleOpenPaymentForStudent = (studentId: string) => {
+    setFinancesPreset({ tab: 'encaissements', studentId, nonce: Date.now() });
+    setActiveTab('finances');
+  };
+
+  const handleOpenApproachingSignals = () => {
+    setFinancesPreset({ tab: 'echeances', unpaidFilter: 'a_signaler', nonce: Date.now() });
+    setActiveTab('finances');
+  };
 
   if (authLoading) {
     return (
@@ -64,15 +80,34 @@ const CapSavoirWorkspace: React.FC = () => {
     <>
       <AppShell
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          if (tab !== 'finances') {
+            setFinancesPreset(null);
+          }
+          setActiveTab(tab);
+        }}
         onOpenSyncModal={() => setSyncModalOpen(true)}
+        onOpenApproachingSignals={handleOpenApproachingSignals}
       >
         <Suspense fallback={<ViewFallback />}>
-          {activeTab === 'accueil' && <DashboardView onNavigate={setActiveTab} />}
-          {activeTab === 'eleves' && <StudentsView />}
+          {activeTab === 'accueil' && (
+            <DashboardView
+              onNavigate={setActiveTab}
+              onOpenPaymentForStudent={handleOpenPaymentForStudent}
+              onOpenApproachingSignals={handleOpenApproachingSignals}
+            />
+          )}
+          {activeTab === 'eleves' && (
+            <StudentsView onOpenPaymentForStudent={handleOpenPaymentForStudent} />
+          )}
           {activeTab === 'groupes' && <GroupsView />}
           {activeTab === 'presences' && <AttendanceView />}
-          {activeTab === 'finances' && <FinancesView />}
+          {activeTab === 'finances' && (
+            <FinancesView
+              preset={financesPreset}
+              onConsumePreset={() => setFinancesPreset(null)}
+            />
+          )}
           {activeTab === 'prospects' && <ProspectsView />}
           {activeTab === 'rapports' && <ReportsView />}
           {activeTab === 'parametres' && <SettingsView />}
