@@ -53,13 +53,14 @@ export const FirstRunWizard: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] py-8 px-4 flex items-center justify-center">
-      <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-sm p-6 sm:p-8">
+    <div className="min-h-screen bg-[#F4F6FA] py-8 px-4 flex items-center justify-center">
+      <div className="w-full max-w-2xl cs-panel p-6 sm:p-8">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-100">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
             className="h-16 w-auto object-contain rounded-lg self-start"
+            referrerPolicy="no-referrer"
           />
           <div>
             <h1 className="text-xl font-bold text-[#0B254E]">
@@ -82,7 +83,7 @@ export const FirstRunWizard: React.FC = () => {
                 required
                 value={centerName}
                 onChange={(e) => setCenterName(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                className="cs-input w-full min-h-[44px] px-3.5 text-sm"
               />
             </div>
             <div>
@@ -93,7 +94,7 @@ export const FirstRunWizard: React.FC = () => {
                 type="text"
                 value={tagline}
                 onChange={(e) => setTagline(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                className="cs-input w-full min-h-[44px] px-3.5 text-sm"
               />
             </div>
             <div>
@@ -105,7 +106,7 @@ export const FirstRunWizard: React.FC = () => {
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+225 07 XX XX XX XX"
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                className="cs-input w-full min-h-[44px] px-3.5 text-sm"
               />
             </div>
             <div>
@@ -116,7 +117,7 @@ export const FirstRunWizard: React.FC = () => {
                 type="text"
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                className="cs-input w-full min-h-[44px] px-3.5 text-sm"
               />
             </div>
             <div>
@@ -127,7 +128,7 @@ export const FirstRunWizard: React.FC = () => {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                className="cs-input w-full min-h-[44px] px-3.5 text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -141,7 +142,7 @@ export const FirstRunWizard: React.FC = () => {
                   max={60}
                   value={lateDays}
                   onChange={(e) => setLateDays(Number(e.target.value))}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                 />
               </div>
               <div>
@@ -154,13 +155,13 @@ export const FirstRunWizard: React.FC = () => {
                   max={120}
                   value={suspensionDays}
                   onChange={(e) => setSuspensionDays(Number(e.target.value))}
-                  className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                 />
               </div>
             </div>
           </div>
 
-          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+          <div className="cs-inset p-4 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#0B254E] uppercase tracking-wider">
               <Clock className="w-4 h-4 text-[#F26B0A]" />
               Configuration automatique créée à l’initialisation
@@ -199,7 +200,7 @@ export const FirstRunWizard: React.FC = () => {
             <button
               type="submit"
               disabled={submitting}
-              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#F26B0A] px-6 py-3 text-sm font-semibold text-white hover:bg-[#F26B0A]/90 disabled:opacity-60 transition cursor-pointer"
+              className="cs-btn min-h-[46px] bg-[#F26B0A] px-6 py-3 text-sm text-white hover:bg-[#e06106]"
             >
               <CheckCircle2 className="w-4 h-4" />
               {submitting ? 'Initialisation...' : 'Valider et ouvrir le centre'}

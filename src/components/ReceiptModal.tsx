@@ -66,16 +66,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh]">
-        <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+      <div className="w-full max-w-lg bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+        <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
           <h3 className="text-sm font-bold text-[#0B254E]">
             {payment ? `Reçu de paiement ${payment.receiptNumber}` : `Reçu de remboursement ${refund?.refundReceiptNumber}`}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-lg cursor-pointer"
+            className="min-h-[38px] min-w-[38px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
             aria-label="Fermer"
           >
             <X className="w-5 h-5" />
@@ -109,6 +109,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 src="/assets/aistudio/1001140628_858f34db.jpg"
                 alt="CAP SAVOIR"
                 className="h-14 w-auto object-contain rounded"
+                referrerPolicy="no-referrer"
               />
               <div>
                 <p className="text-base font-extrabold text-[#0B254E]">

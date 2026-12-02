@@ -163,7 +163,7 @@ export const ProspectsView: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowCreate(true)}
-          className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white cursor-pointer"
+          className="cs-btn min-h-[44px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106] shadow-xs"
         >
           <Plus className="w-4 h-4" />
           Nouveau prospect
@@ -171,22 +171,22 @@ export const ProspectsView: React.FC = () => {
       </div>
 
       {actionMsg && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between">
+        <div className="cs-panel px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between gap-3">
           <span>{actionMsg}</span>
-          <button type="button" onClick={() => setActionMsg(null)} className="text-slate-400 hover:text-slate-700 font-semibold">
+          <button type="button" onClick={() => setActionMsg(null)} className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer">
             Fermer
           </button>
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      <div className="cs-seg">
         <button
           type="button"
           onClick={() => setStageFilter('ALL')}
-          className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+          className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
             stageFilter === 'ALL'
-              ? 'bg-[#0B254E] text-white border-[#0B254E]'
-              : 'bg-white text-slate-700 border-slate-200'
+              ? 'bg-white text-[#0B254E] shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           Tous ({prospects.length})
@@ -196,10 +196,10 @@ export const ProspectsView: React.FC = () => {
             key={st}
             type="button"
             onClick={() => setStageFilter(st)}
-            className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+            className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
               stageFilter === st
-                ? 'bg-[#0B254E] text-white border-[#0B254E]'
-                : 'bg-white text-slate-700 border-slate-200'
+                ? 'bg-white text-[#0B254E] shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             {STAGE_LABELS[st]} ({stageCounts[st]})
@@ -209,8 +209,17 @@ export const ProspectsView: React.FC = () => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.length === 0 ? (
-          <div className="md:col-span-2 bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
-            Aucun prospect dans cette étape.
+          <div className="md:col-span-2 cs-panel p-8 text-center text-sm text-slate-500 space-y-3">
+            <p>Aucun prospect dans cette étape.</p>
+            {stageFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setStageFilter('ALL')}
+                className="cs-btn min-h-[36px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E]"
+              >
+                Afficher tous les prospects
+              </button>
+            )}
           </div>
         ) : (
           filtered.map((p) => {
@@ -222,65 +231,67 @@ export const ProspectsView: React.FC = () => {
               `Bonjour, suite à votre demande de renseignements auprès de CAP SAVOIR pour ${p.firstName} ${p.lastName} (${p.targetLevel})...`
             );
             return (
-              <div key={p.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-[#0B254E]">
-                      {p.firstName} {p.lastName}
-                    </h3>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Source : {p.acquisitionChannel}</p>
-                  </div>
-                  <select
-                    value={p.stage}
-                    disabled={p.stage === 'converti'}
-                    onChange={(e) =>
-                      updateProspectStage({
-                        prospectId: p.id,
-                        stage: e.target.value as ProspectStage,
-                      }).catch((err) =>
-                        setActionMsg(
-                          err instanceof Error ? err.message : 'Impossible de modifier l’étape du prospect.'
+              <div key={p.id} className="cs-panel p-5 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-[#0B254E]">
+                        {p.firstName} {p.lastName}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
+                      </p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">Source : {p.acquisitionChannel}</p>
+                    </div>
+                    <select
+                      value={p.stage}
+                      disabled={p.stage === 'converti'}
+                      onChange={(e) =>
+                        updateProspectStage({
+                          prospectId: p.id,
+                          stage: e.target.value as ProspectStage,
+                        }).catch((err) =>
+                          setActionMsg(
+                            err instanceof Error ? err.message : 'Impossible de modifier l’étape du prospect.'
+                          )
                         )
-                      )
-                    }
-                    className="min-h-[34px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold"
-                  >
-                    {(Object.keys(STAGE_LABELS) as ProspectStage[]).map((st) => (
-                      <option key={st} value={st}>
-                        {STAGE_LABELS[st]}
-                      </option>
-                    ))}
-                  </select>
+                      }
+                      className="cs-input min-h-[36px] px-2.5 text-xs font-semibold"
+                    >
+                      {(Object.keys(STAGE_LABELS) as ProspectStage[]).map((st) => (
+                        <option key={st} value={st}>
+                          {STAGE_LABELS[st]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {p.nextFollowUpDate && p.stage !== 'converti' && p.stage !== 'sans_suite' && (
+                    <p
+                      className={`text-xs flex items-center gap-1.5 tabular-nums ${
+                        isOverdue ? 'text-[#F26B0A] font-semibold' : 'text-slate-600'
+                      }`}
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
+                      {isOverdue ? ' (À relancer)' : ''}
+                    </p>
+                  )}
+
+                  {followUps.length > 0 && (
+                    <div className="cs-inset p-3 text-xs space-y-1">
+                      <p className="font-semibold text-slate-700">Dernière relance ({formatDateFr(followUps[0].contactDate)}) :</p>
+                      <p className="text-slate-600">{followUps[0].summary}</p>
+                    </div>
+                  )}
                 </div>
 
-                {p.nextFollowUpDate && p.stage !== 'converti' && p.stage !== 'sans_suite' && (
-                  <p
-                    className={`text-xs flex items-center gap-1.5 ${
-                      isOverdue ? 'text-[#F26B0A] font-semibold' : 'text-slate-600'
-                    }`}
-                  >
-                    <Calendar className="w-3.5 h-3.5" />
-                    Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
-                    {isOverdue ? ' (À relancer)' : ''}
-                  </p>
-                )}
-
-                {followUps.length > 0 && (
-                  <div className="bg-slate-50 rounded-xl p-3 text-xs space-y-1 border border-slate-100">
-                    <p className="font-semibold text-slate-700">Dernière relance ({formatDateFr(followUps[0].contactDate)}) :</p>
-                    <p className="text-slate-600">{followUps[0].summary}</p>
-                  </div>
-                )}
-
                 {p.stage !== 'converti' && (
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap gap-2">
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap gap-2">
                     {telHref && (
                       <a
                         href={telHref}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
                       >
                         <Phone className="w-3.5 h-3.5" />
                         Appeler
@@ -291,7 +302,7 @@ export const ProspectsView: React.FC = () => {
                         href={waHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                        className="cs-btn min-h-[38px] border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-900 hover:bg-emerald-100"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
                         WhatsApp
@@ -304,7 +315,7 @@ export const ProspectsView: React.FC = () => {
                         setFuSummary('');
                         setFuNextDate(today);
                       }}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                      className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
                     >
                       <PhoneCall className="w-3.5 h-3.5" />
                       Ajouter relance
@@ -319,7 +330,7 @@ export const ProspectsView: React.FC = () => {
                         setConvGuardianPhone(p.phone);
                         setConvCourseStart(today);
                       }}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer whitespace-nowrap shrink-0"
+                      className="cs-btn min-h-[38px] bg-emerald-700 px-3 text-xs text-white hover:bg-emerald-800"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       Convertir en élève

@@ -196,170 +196,173 @@ export const ReportsView: React.FC = () => {
             type="date"
             value={dateStart}
             onChange={(e) => setDateStart(e.target.value)}
-            className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 tabular-nums"
+            className="cs-input min-h-[40px] px-2.5 tabular-nums"
           />
-          <span>→</span>
+          <span className="text-slate-400">→</span>
           <input
             type="date"
             value={dateEnd}
             onChange={(e) => setDateEnd(e.target.value)}
-            className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-2.5 tabular-nums"
+            className="cs-input min-h-[40px] px-2.5 tabular-nums"
           />
         </div>
       </div>
 
       {/* Strict Financial Breakdown */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <span className="text-xs text-slate-500">Total facturé (période)</span>
-          <p className="text-lg font-bold text-[#0B254E] tabular-nums mt-1">{formatFCFA(fin.totalBilled)}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <span className="text-xs text-slate-500">Encaissé initial / Complémentaire</span>
-          <p className="text-lg font-bold text-emerald-700 tabular-nums mt-1">
-            {formatFCFA(fin.initialCashIn)} / {formatFCFA(fin.complementaryCashIn)}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <span className="text-xs text-slate-500">Remboursements / Net écolage</span>
-          <p className="text-lg font-bold text-slate-900 tabular-nums mt-1">
-            -{formatFCFA(fin.totalRefunds)} / {formatFCFA(fin.netTuitionCashIn)}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <span className="text-xs text-slate-500">Résultat d’exploitation (net + autres - dép.)</span>
+        <div className="rounded-2xl bg-[#0B254E] text-white p-4 shadow-[0_6px_18px_rgba(11,37,78,0.16)]">
+          <span className="text-xs text-slate-300">Résultat d’exploitation</span>
           <p
-            className={`text-lg font-bold tabular-nums mt-1 ${
-              fin.operatingResult >= 0 ? 'text-emerald-700' : 'text-red-700'
+            className={`text-xl font-extrabold tabular-nums mt-1.5 ${
+              fin.operatingResult >= 0 ? 'text-emerald-300' : 'text-amber-300'
             }`}
           >
             {formatFCFA(fin.operatingResult)}
+          </p>
+          <p className="text-[11px] text-slate-300 mt-1">Net + autres recettes − dépenses</p>
+        </div>
+        <div className="cs-panel p-4">
+          <span className="text-xs text-slate-500">Total facturé (période)</span>
+          <p className="text-lg font-bold text-[#0B254E] tabular-nums mt-1.5">{formatFCFA(fin.totalBilled)}</p>
+        </div>
+        <div className="cs-panel p-4">
+          <span className="text-xs text-slate-500">Encaissé initial / Complémentaire</span>
+          <p className="text-lg font-bold text-emerald-700 tabular-nums mt-1.5">
+            {formatFCFA(fin.initialCashIn)} / {formatFCFA(fin.complementaryCashIn)}
+          </p>
+        </div>
+        <div className="cs-panel p-4">
+          <span className="text-xs text-slate-500">Remboursements / Net écolage</span>
+          <p className="text-lg font-bold text-slate-900 tabular-nums mt-1.5">
+            -{formatFCFA(fin.totalRefunds)} / {formatFCFA(fin.netTuitionCashIn)}
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Channels + Other Revenues/Expenses */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 text-xs">
+        <div className="cs-panel p-5 space-y-3 text-xs">
           <h2 className="text-base font-bold text-[#0B254E]">Détail financier & canaux de paiement</h2>
-          <div className="space-y-2 border-b border-slate-100 pb-3">
-            <div className="flex justify-between">
+          <div className="divide-y divide-slate-100">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Autres recettes validées</span>
               <strong className="tabular-nums text-emerald-700">{formatFCFA(fin.totalOtherRevenues)}</strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Dépenses validées</span>
               <strong className="tabular-nums text-red-700">-{formatFCFA(fin.totalExpenses)}</strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Taux de recouvrement écolage (période)</span>
               <strong className="tabular-nums text-[#0B254E]">
                 {collectionRate !== null ? `${collectionRate}%` : '—'}
               </strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Créances impayées totales (toutes périodes)</span>
               <strong className="tabular-nums text-[#F26B0A]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
             </div>
           </div>
-          <p className="font-semibold text-slate-700">Encaissements écolage par canal (période)</p>
-          <div className="space-y-1.5">
+          <p className="font-semibold text-slate-700 pt-1">Encaissements écolage par canal (période)</p>
+          <div className="divide-y divide-slate-100">
             {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
-              <div key={m} className="flex justify-between">
+              <div key={m} className="py-1.5 flex justify-between">
                 <span className="text-slate-600">{PAYMENT_METHOD_LABELS[m]}</span>
-                <span className="font-semibold tabular-nums">{formatFCFA(fin.cashInByMethod[m])}</span>
+                <span className="font-semibold tabular-nums text-slate-900">{formatFCFA(fin.cashInByMethod[m])}</span>
               </div>
             ))}
           </div>
         </div>
 
         {/* Attendance & Conversion */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 text-xs">
+        <div className="cs-panel p-5 space-y-3 text-xs">
           <h2 className="text-base font-bold text-[#0B254E]">Assiduité & Conversion prospects</h2>
-          <div className="space-y-2">
-            <div className="flex justify-between">
+          <div className="divide-y divide-slate-100">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Taux d’assiduité global (séances annulées exclues)</span>
               <strong className="tabular-nums text-[#0B254E]">{attStats.attendanceRatePercent}%</strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Séances réalisées / prévues / annulées</span>
               <strong className="tabular-nums">
                 {attStats.realizedSessions} / {attStats.plannedSessions} / {attStats.cancelledSessions}
               </strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Présents + retards vs absences</span>
               <strong className="tabular-nums">
                 {attStats.presentCount + attStats.lateCount} vs {attStats.absentJustifiedCount + attStats.absentUnjustifiedCount}
               </strong>
             </div>
-            <div className="flex justify-between pt-2 border-t border-slate-100">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Taux de conversion prospects → élèves</span>
               <strong className="tabular-nums text-emerald-700">{conversionRate}%</strong>
             </div>
-            <div className="flex justify-between">
+            <div className="py-2 flex justify-between">
               <span className="text-slate-600">Relances parents journalisées (période)</span>
               <strong className="tabular-nums text-[#0B254E]">{reminderCountInPeriod}</strong>
             </div>
-            {groupHoursSummary.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 space-y-1">
-                <p className="font-semibold text-slate-700">Volume horaire réalisé par groupe</p>
-                {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
-                  <div key={group.id} className="flex justify-between text-slate-600">
-                    <span>
-                      {group.code} — {group.name}
-                      {group.teacherName ? ` (${group.teacherName})` : ''}
-                    </span>
-                    <span className="tabular-nums font-medium text-slate-800">
-                      {sessionsCount} séance(s) · {hoursLabel}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
+          {groupHoursSummary.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              <p className="font-semibold text-slate-700">Volume horaire réalisé par groupe</p>
+              {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
+                <div key={group.id} className="flex justify-between text-slate-600">
+                  <span>
+                    <span className="font-mono text-[#0B254E]">{group.code}</span> — {group.name}
+                    {group.teacherName ? ` (${group.teacherName})` : ''}
+                  </span>
+                  <span className="tabular-nums font-medium text-slate-800">
+                    {sessionsCount} séance(s) · {hoursLabel}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
       {/* Manual Exports (CSV + Full JSON without secrets) */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-        <h2 className="text-base font-bold text-[#0B254E]">Exports manuels (CSV Excel & JSON intégral)</h2>
-        <p className="text-xs text-slate-600">
-          Les fichiers exportés ne contiennent aucun jeton d’authentification ni secret technique.
-        </p>
+      <div className="cs-panel p-5 space-y-4">
+        <div>
+          <h2 className="text-base font-bold text-[#0B254E]">Exports manuels (CSV Excel & JSON intégral)</h2>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Les fichiers exportés ne contiennent aucun jeton d’authentification ni secret technique.
+          </p>
+        </div>
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
             onClick={exportStudentsCsv}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-4 text-xs text-slate-800 hover:bg-slate-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" /> Élèves (CSV)
           </button>
           <button
             type="button"
             onClick={exportInvoicesCsv}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-4 text-xs text-slate-800 hover:bg-slate-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" /> Échéances (CSV)
           </button>
           <button
             type="button"
             onClick={exportPaymentsCsv}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-4 text-xs text-slate-800 hover:bg-slate-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" /> Paiements (CSV)
           </button>
           <button
             type="button"
             onClick={exportExpensesRevenuesCsv}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-4 text-xs text-slate-800 hover:bg-slate-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" /> Dépenses & Recettes (CSV)
           </button>
           <button
             type="button"
             onClick={downloadFullJsonBackup}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0B254E] px-4 text-xs font-semibold text-white hover:bg-[#0B254E]/90 cursor-pointer"
+            className="cs-btn min-h-[42px] bg-[#0B254E] px-4 text-xs text-white hover:bg-[#0B254E]/90"
           >
             <Download className="w-4 h-4" /> Export complet signé SHA-256 (JSON)
           </button>

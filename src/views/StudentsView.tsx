@@ -17,6 +17,7 @@ import {
   Copy,
   BellRing,
   MessageCircle,
+  ArrowLeft,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -47,14 +48,14 @@ const STATUS_LABELS: Record<StudentStatus, string> = {
   archive: 'Archivé',
 };
 
-const STATUS_STYLE: Record<StudentStatus, string> = {
-  preinscrit: 'text-slate-700 bg-slate-100',
-  inscrit: 'text-blue-800 bg-blue-50',
-  actif: 'text-emerald-800 bg-emerald-50',
-  suspendu: 'text-red-800 bg-red-50',
-  en_pause: 'text-amber-800 bg-amber-50',
-  parti: 'text-slate-600 bg-slate-100',
-  archive: 'text-slate-500 bg-slate-100',
+const STATUS_TEXT_TONE: Record<StudentStatus, string> = {
+  preinscrit: 'text-slate-600',
+  inscrit: 'text-blue-700',
+  actif: 'text-emerald-700',
+  suspendu: 'text-red-700',
+  en_pause: 'text-amber-700',
+  parti: 'text-slate-500',
+  archive: 'text-slate-400',
 };
 
 interface StudentsViewProps {
@@ -446,7 +447,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
         <button
           type="button"
           onClick={openCreateForm}
-          className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#F26B0A] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer"
+          className="cs-btn min-h-[44px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106] shadow-xs"
         >
           <Plus className="w-4 h-4" />
           Inscrire un élève
@@ -454,7 +455,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       </div>
 
       {/* Filters Bar */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col md:flex-row gap-3">
+      <div className="cs-panel p-3.5 flex flex-col xl:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
@@ -462,38 +463,40 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Rechercher par nom, matricule, téléphone ou quartier..."
-            className="w-full min-h-[42px] pl-10 pr-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#0B254E]"
+            className="cs-input w-full min-h-[42px] pl-10 pr-3 text-sm"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              ['actifs', 'Suivis'],
-              ['a_signaler', `À signaler J-${leadDays}`],
-              ['impayes', 'Solde dû'],
-              ['archives', 'Partis / Archivés'],
-              ['tous', 'Tous'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilterScope(key)}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                filterScope === key
-                  ? 'bg-[#0B254E] text-white border-[#0B254E]'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          <div className="cs-seg">
+            {(
+              [
+                ['actifs', 'Suivis'],
+                ['a_signaler', `À signaler J-${leadDays}`],
+                ['impayes', 'Solde dû'],
+                ['archives', 'Partis / Archivés'],
+                ['tous', 'Tous'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilterScope(key)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                  filterScope === key
+                    ? 'bg-white text-[#0B254E] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
           <select
             value={filterGroupId}
             onChange={(e) => setFilterGroupId(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+            className="cs-input min-h-[42px] px-3 text-xs font-semibold text-slate-700"
           >
             <option value="ALL">Tous les groupes</option>
             {groups.map((g) => (
@@ -506,8 +509,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       </div>
 
       {/* Master-Detail List */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div
+          className={`lg:col-span-7 cs-panel overflow-hidden ${
+            selectedStudent ? 'hidden lg:block' : 'block'
+          }`}
+        >
           {filteredStudents.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-500 space-y-3">
               <p>
@@ -519,7 +526,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 <button
                   type="button"
                   onClick={openCreateForm}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white cursor-pointer"
+                  className="cs-btn min-h-[40px] bg-[#F26B0A] px-4 text-xs text-white"
                 >
                   <Plus className="w-4 h-4" />
                   Inscrire le premier élève
@@ -532,7 +539,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     setFilterScope('tous');
                     setFilterGroupId('ALL');
                   }}
-                  className="min-h-[36px] inline-flex items-center rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer"
+                  className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E] hover:bg-slate-50"
                 >
                   Réinitialiser les filtres
                 </button>
@@ -552,26 +559,26 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     key={s.id}
                     type="button"
                     onClick={() => setSelectedStudentId(s.id)}
-                    className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer ${
-                      isSelected ? 'bg-slate-50' : ''
+                    className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/90 transition cursor-pointer ${
+                      isSelected ? 'bg-[#0B254E]/[0.04]' : ''
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-sm text-slate-900 truncate">
                           {s.lastName.toUpperCase()} {s.firstName}
                         </span>
-                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${STATUS_STYLE[s.status]}`}>
-                          {STATUS_LABELS[s.status]}
+                        <span className={`text-[11px] font-semibold ${STATUS_TEXT_TONE[s.status]}`}>
+                          · {STATUS_LABELS[s.status]}
                         </span>
                         {hasApproaching && (
-                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 inline-flex items-center gap-1">
-                            <BellRing className="w-3 h-3" /> À signaler J-{leadDays}
+                          <span className="text-[11px] font-semibold text-amber-800 inline-flex items-center gap-1">
+                            · <BellRing className="w-3 h-3 text-[#F26B0A]" /> À signaler J-{leadDays}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
-                        <span className="font-mono">{s.matricule}</span>
+                      <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap tabular-nums">
+                        <span className="font-mono text-slate-600">{s.matricule}</span>
                         <span>·</span>
                         <span>{s.level}</span>
                         <span>·</span>
@@ -590,7 +597,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           ? formatFCFA(standing.totalBalanceDue)
                           : 'À jour'}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
                         Début {formatDateFr(s.courseStartDate)}
                       </p>
                     </div>
@@ -602,13 +609,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
         </div>
 
         {/* Detailed Student Dossier */}
-        <div className="lg:col-span-5">
+        <div
+          className={`lg:col-span-5 lg:sticky lg:top-20 ${
+            selectedStudent ? 'block' : 'hidden lg:block'
+          }`}
+        >
           {!selectedStudent ? (
-            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-sm text-slate-500">
+            <div className="cs-panel p-8 text-center text-sm text-slate-500">
               Sélectionnez un élève pour afficher sa fiche complète, ses échéances, paiements et présences.
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="cs-panel p-5 space-y-4">
+              <button
+                type="button"
+                onClick={() => setSelectedStudentId(null)}
+                className="lg:hidden cs-btn min-h-[38px] border border-slate-200 bg-slate-50 px-3 text-xs text-[#0B254E] mb-1"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Retour à la liste ({filteredStudents.length})
+              </button>
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-xs font-mono text-slate-500">{selectedStudent.matricule}</p>
@@ -618,13 +637,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   <p className="text-xs text-slate-600 mt-0.5">
                     Niveau {selectedStudent.level} · Groupe{' '}
                     {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
-                    <span className="font-semibold">{STATUS_LABELS[selectedStudent.status]}</span>
+                    <span className={`font-semibold ${STATUS_TEXT_TONE[selectedStudent.status]}`}>
+                      {STATUS_LABELS[selectedStudent.status]}
+                    </span>
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => openEditForm(selectedStudent)}
-                  className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="cs-btn min-h-[38px] border border-slate-200 px-3 text-xs text-slate-700 hover:bg-slate-50"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
                   Modifier
@@ -657,7 +678,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
 
               {dossierTab === 'infos' && (
                 <div className="space-y-3 text-xs">
-                  <div className="grid grid-cols-2 gap-3 bg-slate-50 rounded-xl p-3.5 border border-slate-100">
+                  <div className="grid grid-cols-2 gap-3 cs-inset p-3.5">
                     <div>
                       <span className="text-slate-500 block">Date d’inscription</span>
                       <strong className="tabular-nums text-slate-900">
@@ -929,7 +950,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     : null;
                 return (
                 <div className="space-y-3 text-xs">
-                  <div className="rounded-xl bg-slate-50 p-3 border border-slate-200 space-y-2">
+                  <div className="cs-inset p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-700 flex items-center gap-1.5">
                         <Wallet className="w-4 h-4 text-[#0B254E]" />
@@ -945,7 +966,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           <button
                             type="button"
                             onClick={() => onOpenPaymentForStudent(selectedStudent.id)}
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[#F26B0A] px-3 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[36px] bg-[#F26B0A] px-3 text-xs text-white hover:bg-[#e06106]"
                           >
                             <Wallet className="w-3.5 h-3.5" /> Encaisser cet élève
                           </button>
@@ -955,7 +976,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                             href={indivWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[36px] border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-900 hover:bg-emerald-100"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                             WhatsApp tuteur
@@ -965,7 +986,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           <button
                             type="button"
                             onClick={() => handleCopyReminder(selectedStudent)}
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[36px] border border-slate-200 bg-white px-3 text-xs text-slate-700 hover:bg-slate-100"
                           >
                             <Copy className="w-3.5 h-3.5" />
                             {copiedReminder ? 'Rappel copié !' : 'Copier rappel'}
@@ -976,7 +997,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                             href={familyWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[36px] border border-emerald-300 bg-white px-3 text-xs text-emerald-800 hover:bg-emerald-50"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                             WhatsApp fratrie
@@ -986,7 +1007,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           <button
                             type="button"
                             onClick={() => handleCopyFamilyReminder(selectedStudent)}
-                            className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 text-xs font-semibold text-[#0B254E] hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[36px] border border-blue-300 bg-white px-3 text-xs text-[#0B254E] hover:bg-blue-50"
                           >
                             <Copy className="w-3.5 h-3.5" />
                             {copiedFamilyReminder ? 'Rappel fratrie copié !' : 'Copier fratrie'}
@@ -997,7 +1018,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   </div>
 
                   {upcomingCycle && (
-                    <div className="rounded-xl bg-blue-50/70 border border-blue-200 p-3 space-y-0.5">
+                    <div className="rounded-xl bg-blue-50/70 p-3 space-y-0.5">
                       <p className="font-semibold text-[#0B254E]">
                         Prochain signal & création d’échéance (J-{leadDays})
                       </p>
@@ -1012,7 +1033,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   )}
 
                   <p className="font-semibold text-slate-700">Échéances créées (J-{leadDays} avant fin de cycle)</p>
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
                     {[...stuInvoices]
                       .sort((a, b) => b.cycleStartDate.localeCompare(a.cycleStartDate))
                       .map((inv) => {
@@ -1021,16 +1042,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                         return (
                         <div
                           key={inv.id}
-                          className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
-                            approaching ? 'border-amber-300 bg-amber-50/60' : 'border-slate-200'
+                          className={`flex items-center justify-between py-2.5 px-2 rounded-lg ${
+                            approaching ? 'bg-amber-50/60' : ''
                           }`}
                         >
                           <div>
                             <p className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                               <span>{inv.invoiceNumber} ({inv.levelAtGeneration})</span>
                               {approaching && (
-                                <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded">
-                                  Signal J-{leadDays} · Fin dans {daysLeft} j
+                                <span className="text-[11px] font-bold text-amber-800">
+                                  · Signal J-{leadDays} ({daysLeft} j)
                                 </span>
                               )}
                             </p>
@@ -1038,7 +1059,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                               Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)} · Créée le {formatDateFr(inv.generatedDate)}
                             </p>
                           </div>
-                          <div className="text-right tabular-nums">
+                          <div className="text-right tabular-nums shrink-0">
                             <p className="font-bold text-slate-900">{formatFCFA(inv.amountDue)}</p>
                             <p className={inv.remainingAmount > 0 ? 'text-[#F26B0A]' : 'text-emerald-700'}>
                               Reste : {formatFCFA(inv.remainingAmount)}
@@ -1050,14 +1071,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   </div>
 
                   <p className="font-semibold text-slate-700 pt-2">Paiements enregistrés</p>
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
                     {payments
                       .filter((p) => p.studentId === selectedStudent.id)
                       .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
                       .map((p) => (
                         <div
                           key={p.id}
-                          className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2"
+                          className="flex items-center justify-between py-2 px-1"
                         >
                           <div>
                             <p className="font-mono font-semibold text-slate-800">{p.receiptNumber}</p>

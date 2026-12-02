@@ -262,7 +262,7 @@ export const GroupsView: React.FC = () => {
           <button
             type="button"
             onClick={handleGenerateWeekSessions}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E] hover:bg-slate-50"
           >
             <CalendarPlus className="w-4 h-4" />
             Générer planning (14j)
@@ -274,7 +274,7 @@ export const GroupsView: React.FC = () => {
               setClosureError(null);
               setShowClosureModal(true);
             }}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+            className="cs-btn min-h-[42px] border border-amber-300 bg-amber-50 px-3.5 text-xs text-amber-900 hover:bg-amber-100"
           >
             <CalendarX2 className="w-4 h-4" />
             Fermeture centre
@@ -282,7 +282,7 @@ export const GroupsView: React.FC = () => {
           <button
             type="button"
             onClick={openCreate}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#F26B0A] px-4 text-xs font-semibold text-white hover:bg-[#F26B0A]/90 cursor-pointer whitespace-nowrap shrink-0"
+            className="cs-btn min-h-[42px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106] shadow-xs"
           >
             <Plus className="w-4 h-4" />
             Nouveau groupe
@@ -291,9 +291,9 @@ export const GroupsView: React.FC = () => {
       </div>
 
       {bannerMsg && (
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-800 flex items-center justify-between">
+        <div className="cs-panel px-4 py-3 text-xs text-slate-800 flex items-center justify-between gap-3">
           <span>{bannerMsg}</span>
-          <button type="button" onClick={() => setBannerMsg(null)} className="text-slate-400 font-semibold">
+          <button type="button" onClick={() => setBannerMsg(null)} className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer">
             Fermer
           </button>
         </div>
@@ -307,9 +307,10 @@ export const GroupsView: React.FC = () => {
           .map((g) => {
             const count = studentCountByGroup.get(g.id) || 0;
             const historyCount = historyCountByGroup.get(g.id) || 0;
+            const pct = g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
 
             return (
-              <div key={g.id} className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+              <div key={g.id} className="cs-panel p-5 flex flex-col justify-between space-y-4">
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -319,7 +320,7 @@ export const GroupsView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => openEdit(g)}
-                      className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-[#0B254E] cursor-pointer"
+                      className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:text-[#0B254E] hover:bg-slate-50 cursor-pointer"
                       aria-label={`Modifier ${g.code}`}
                     >
                       <Edit3 className="w-4 h-4" />
@@ -335,15 +336,23 @@ export const GroupsView: React.FC = () => {
                     {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
-                    En vigueur depuis le {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s) d’horaire
+                    Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
                   </p>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <span className="text-slate-600">Effectif actuel</span>
-                  <strong className="tabular-nums text-[#0B254E]">
-                    {count} / {g.capacity} places
-                  </strong>
+                <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-600">Effectif actuel</span>
+                    <strong className="tabular-nums text-[#0B254E]">
+                      {count} / {g.capacity} places ({pct}%)
+                    </strong>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F26B0A]' : 'bg-[#0B254E]'}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
                 </div>
               </div>
             );
@@ -352,7 +361,7 @@ export const GroupsView: React.FC = () => {
 
       {/* Sessions & Schedule History */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5">
+        <div className="lg:col-span-7 cs-panel p-5">
           <h2 className="text-base font-bold text-[#0B254E] mb-3">
             Séances récentes & à venir (gestion des exceptions)
           </h2>
@@ -366,7 +375,7 @@ export const GroupsView: React.FC = () => {
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
                     <p className="font-semibold text-slate-900">
-                      {s.groupCode} · {formatDateFr(s.date)} ({s.startTime}–{s.endTime})
+                      <span className="font-mono text-[#0B254E] mr-1">{s.groupCode}</span> · {formatDateFr(s.date)} ({s.startTime}–{s.endTime})
                     </p>
                     <p className="text-slate-500 mt-0.5">
                       {SESSION_STATUS_LABELS[s.status]}
@@ -383,7 +392,7 @@ export const GroupsView: React.FC = () => {
                       setNewEndTime(s.endTime);
                       setSessReason(s.reason || '');
                     }}
-                    className="min-h-[34px] rounded-lg border border-slate-200 px-2.5 font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                    className="cs-btn min-h-[36px] border border-slate-200 px-3 text-xs text-slate-700 hover:bg-slate-50"
                   >
                     Exception
                   </button>
@@ -393,19 +402,19 @@ export const GroupsView: React.FC = () => {
           )}
         </div>
 
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5">
+        <div className="lg:col-span-5 cs-panel p-5">
           <div className="flex items-center gap-2 mb-3">
             <History className="w-4 h-4 text-[#0B254E]" />
             <h2 className="text-base font-bold text-[#0B254E]">Historique des horaires</h2>
           </div>
-          <div className="space-y-2.5 max-h-96 overflow-y-auto text-xs">
+          <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto text-xs">
             {[...groupScheduleHistory]
               .sort((a, b) => b.effectiveFromDate.localeCompare(a.effectiveFromDate))
               .map((h) => (
-                <div key={h.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div key={h.id} className="py-3">
                   <div className="flex justify-between font-semibold text-slate-900">
-                    <span>{h.groupCode}</span>
-                    <span className="tabular-nums">Effet {formatDateFr(h.effectiveFromDate)}</span>
+                    <span className="font-mono text-[#0B254E]">{h.groupCode}</span>
+                    <span className="tabular-nums text-slate-600">Effet {formatDateFr(h.effectiveFromDate)}</span>
                   </div>
                   <p className="text-slate-700 mt-1">
                     {formatGroupScheduleText(h.days, h.startTime, h.endTime)} · {h.capacity} pl.
