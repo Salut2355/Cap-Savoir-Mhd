@@ -27,6 +27,9 @@ import {
 } from '../engine/billingEngine';
 import {
   computeCashReconciliationSummary,
+  computeCollectionRatePercent,
+  computeFinancialReport,
+  distributeFundsAcrossInvoicesFifo,
   getMaxRefundableAmount,
   getSuggestedOpeningCashBalance,
   PAYMENT_METHOD_LABELS,
@@ -41,7 +44,7 @@ import type {
   ReminderKind,
 } from '../types/domain';
 
-type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse';
+type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse' | 'synthese';
 type UnpaidFilter = 'tous' | 'a_signaler' | 'en_retard' | 'suspendus';
 
 interface FinancesPreset {
@@ -97,7 +100,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [creditToUse, setCreditToUse] = useState<number>(0);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [allocInputs, setAllocInputs] = useState<Record<string, number>>({});
+  const [manualAllocMode, setManualAllocMode] = useState(false);
   const [selectedFamilyKey, setSelectedFamilyKey] = useState<string>('');
   const [familyEntriesState, setFamilyEntriesState] = useState<
     Record<string, { included: boolean; cashAmount: number; invoiceIds: string[] }>
@@ -129,6 +134,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [refundMethod, setRefundMethod] = useState<PaymentMethod>('especes');
   const [refundReason, setRefundReason] = useState('');
   const [refundError, setRefundError] = useState<string | null>(null);
+  const [submittingRefund, setSubmittingRefund] = useState(false);
 
   // Corrective adjustment modal
   const [adjustTarget, setAdjustTarget] = useState<{
@@ -138,6 +144,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   } | null>(null);
   const [adjustReason, setAdjustReason] = useState('');
   const [adjustError, setAdjustError] = useState<string | null>(null);
+  const [submittingAdjust, setSubmittingAdjust] = useState(false);
 
   // Expense / Other Revenue form
   const [entryKind, setEntryKind] = useState<'depense' | 'recette'>('depense');
@@ -148,6 +155,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [entryDate, setEntryDate] = useState(today);
   const [entryMsg, setEntryMsg] = useState<string | null>(null);
   const [entryError, setEntryError] = useState<string | null>(null);
+  const [submittingEntry, setSubmittingEntry] = useState(false);
   const [billingSyncMsg, setBillingSyncMsg] = useState<string | null>(null);
 
   // Cash closing form
@@ -158,12 +166,31 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
   const suggestedOpening = useMemo(() => getSuggestedOpeningCashBalance(cashClosings), [cashClosings]);
   const [closingStartDate, setClosingStartDate] = useState(lastClosingDate === '1970-01-01' ? today : lastClosingDate);
+  const [closingStartEdited, setClosingStartEdited] = useState(false);
   const [closingEndDate, setClosingEndDate] = useState(today);
   const [openingCash, setOpeningCash] = useState<number>(suggestedOpening);
+  const [openingCashEdited, setOpeningCashEdited] = useState(false);
   const [countedCash, setCountedCash] = useState<number>(0);
   const [varianceJustif, setVarianceJustif] = useState('');
   const [closingError, setClosingError] = useState<string | null>(null);
   const [closingMsg, setClosingMsg] = useState<string | null>(null);
+  const [submittingClosing, setSubmittingClosing] = useState(false);
+
+  useEffect(() => {
+    if (!closingStartEdited) {
+      setClosingStartDate(lastClosingDate === '1970-01-01' ? today : lastClosingDate);
+    }
+  }, [lastClosingDate, today, closingStartEdited]);
+
+  useEffect(() => {
+    if (!openingCashEdited) {
+      setOpeningCash(suggestedOpening);
+    }
+  }, [suggestedOpening, openingCashEdited]);
+
+  // Synthèse financière period selector
+  const [summaryStartDate, setSummaryStartDate] = useState(`${today.slice(0, 7)}-01`);
+  const [summaryEndDate, setSummaryEndDate] = useState(today);
 
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
@@ -269,18 +296,36 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     setPayError(null);
     setPaySuccess(null);
     setCreditToUse(0);
+    setManualAllocMode(false);
     const invs = (invoicesByStudentId.get(stuId) || [])
       .filter((i) => i.status !== 'annulee' && i.remainingAmount > 0)
       .sort((a, b) => a.cycleStartDate.localeCompare(b.cycleStartDate));
-    const defaults: Record<string, number> = {};
     if (invs.length > 0) {
-      defaults[invs[0].id] = invs[0].remainingAmount;
+      setSelectedInvoiceIds([invs[0].id]);
       setCashReceived(invs[0].remainingAmount);
+      setAllocInputs({ [invs[0].id]: invs[0].remainingAmount });
     } else {
+      setSelectedInvoiceIds([]);
       setCashReceived(0);
+      setAllocInputs({});
     }
-    setAllocInputs(defaults);
   };
+
+  // Synchronisation automatique FIFO dès que les fonds disponibles ou échéances cochées changent (sauf saisie manuelle explicite)
+  useEffect(() => {
+    if (manualAllocMode || payMode !== 'individuel') return;
+    const selectedSet = new Set(selectedInvoiceIds);
+    const checkedInvoices = studentUnpaidInvoices.filter((inv) => selectedSet.has(inv.id));
+    if (checkedInvoices.length === 0) {
+      setAllocInputs({});
+      return;
+    }
+    const nextFifo = distributeFundsAcrossInvoicesFifo(
+      checkedInvoices,
+      Math.max(0, cashReceived) + Math.max(0, creditToUse)
+    );
+    setAllocInputs(nextFifo);
+  }, [manualAllocMode, payMode, selectedInvoiceIds, studentUnpaidInvoices, cashReceived, creditToUse]);
 
   useEffect(() => {
     if (!preset) return;
@@ -346,16 +391,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     }
   };
 
-  const toggleInvoiceAllocation = (invId: string, maxRem: number) => {
-    setAllocInputs((prev) => {
-      const next = { ...prev };
-      if (next[invId] && next[invId] > 0) {
-        delete next[invId];
-      } else {
-        next[invId] = maxRem;
-      }
-      return next;
-    });
+  const toggleInvoiceAllocation = (invId: string) => {
+    setManualAllocMode(false);
+    setSelectedInvoiceIds((prev) =>
+      prev.includes(invId) ? prev.filter((id) => id !== invId) : [...prev, invId]
+    );
   };
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
@@ -475,7 +515,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setReceiptReprint(false);
       setExternalRef('');
       setPayNotes('');
+      setSelectedInvoiceIds([]);
       setAllocInputs({});
+      setManualAllocMode(false);
       setCashReceived(0);
       setCreditToUse(0);
     } catch (err) {
@@ -487,8 +529,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
   const handleConfirmRefund = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!refundTargetPayment) return;
+    if (!refundTargetPayment || submittingRefund) return;
     setRefundError(null);
+    setSubmittingRefund(true);
     try {
       const created = await recordRefund({
         paymentId: refundTargetPayment.id,
@@ -503,13 +546,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setReceiptReprint(false);
     } catch (err) {
       setRefundError(err instanceof Error ? err.message : 'Erreur remboursement.');
+    } finally {
+      setSubmittingRefund(false);
     }
   };
 
   const handleConfirmAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustTarget) return;
+    if (!adjustTarget || submittingAdjust) return;
     setAdjustError(null);
+    setSubmittingAdjust(true);
     try {
       await createFinancialAdjustment({
         targetCollection: adjustTarget.collection,
@@ -520,13 +566,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setAdjustReason('');
     } catch (err) {
       setAdjustError(err instanceof Error ? err.message : 'Erreur lors de l’écriture corrective.');
+    } finally {
+      setSubmittingAdjust(false);
     }
   };
 
   const handleSubmitEntry = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingEntry) return;
     setEntryMsg(null);
     setEntryError(null);
+    setSubmittingEntry(true);
     try {
       if (entryKind === 'depense') {
         const res = await recordExpense({
@@ -559,6 +609,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setEntryAmount(0);
     } catch (err) {
       setEntryError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
+    } finally {
+      setSubmittingEntry(false);
     }
   };
 
@@ -576,10 +628,27 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     [openingCash, payments, refunds, expenses, otherRevenues, closingStartDate, closingEndDate]
   );
 
+  const financeSummaryReport = useMemo(
+    () =>
+      computeFinancialReport({
+        invoices,
+        payments,
+        refunds,
+        expenses,
+        otherRevenues,
+        dateStart: summaryStartDate,
+        dateEnd: summaryEndDate,
+      }),
+    [invoices, payments, refunds, expenses, otherRevenues, summaryStartDate, summaryEndDate]
+  );
+  const summaryCollectionRate = computeCollectionRatePercent(financeSummaryReport);
+
   const handleConfirmCashClosing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingClosing) return;
     setClosingError(null);
     setClosingMsg(null);
+    setSubmittingClosing(true);
     try {
       const created = await createCashClosing({
         closingDate: closingEndDate,
@@ -596,9 +665,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         checkTotal: cashSummary.checkTotal,
       });
       setClosingMsg(`Clôture ${created.reference} enregistrée définitivement.`);
+      setClosingStartDate(created.closingDate);
+      setClosingStartEdited(false);
+      setOpeningCash(created.countedCashBalance);
+      setOpeningCashEdited(false);
+      setCountedCash(0);
       setVarianceJustif('');
     } catch (err) {
       setClosingError(err instanceof Error ? err.message : 'Erreur de clôture.');
+    } finally {
+      setSubmittingClosing(false);
     }
   };
 
@@ -741,8 +817,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[#0B254E]">Finances & Trésorerie</h1>
-          <p className="text-xs text-slate-500">
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Finances & Trésorerie</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
             Affectation choisie par échéance, versements complémentaires rattachés à l’échéance d’origine et clôture de caisse stricte.
           </p>
         </div>
@@ -761,7 +837,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur d’actualisation des échéances.');
             }
           }}
-          className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E] hover:bg-slate-50"
+          className="cs-btn min-h-[40px] border border-slate-300 bg-white px-3.5 text-xs text-[#0F5E59] hover:bg-slate-50"
         >
           Actualiser les échéances à date
         </button>
@@ -776,24 +852,25 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         </div>
       )}
 
-      {/* Sub-navigation */}
-      <div className="cs-seg">
+      {/* Editorial Underline Sub-navigation */}
+      <div className="flex items-center gap-6 border-b border-slate-200 overflow-x-auto no-scrollbar">
         {(
           [
             ['encaissements', 'Encaissements & Reçus'],
             ['echeances', `Échéances & Impayés (${allUnpaidStudents.length})`],
             ['depenses', 'Dépenses & Autres recettes'],
             ['caisse', 'Rapprochement & Clôture caisse'],
+            ['synthese', 'Synthèse financière'],
           ] as const
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[40px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
               tab === id
-                ? 'bg-white text-[#0B254E] shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'border-[#0F5E59] text-[#0F5E59]'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
             {label}
@@ -809,9 +886,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             className="lg:col-span-6 cs-panel p-5 space-y-4"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#0B254E]">Enregistrer un encaissement</h2>
+              <h2 className="text-base font-bold text-slate-900">Enregistrer un encaissement</h2>
               {multiStudentFamilies.length > 0 && (
-                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -819,9 +896,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       setPayError(null);
                       setPaySuccess(null);
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition ${
+                    className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition ${
                       payMode === 'individuel'
-                        ? 'bg-[#0B254E] text-white'
+                        ? 'bg-[#0F5E59] text-white'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -834,9 +911,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       setPayError(null);
                       setPaySuccess(null);
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                    className={`px-2.5 py-1 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
                       payMode === 'fratrie'
-                        ? 'bg-[#0B254E] text-white'
+                        ? 'bg-[#0F5E59] text-white'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -873,7 +950,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       <span className="font-semibold text-slate-700">
                         Ventilation par enfant ({selectedFamily.students.length})
                       </span>
-                      <span className="font-bold text-[#0B254E] tabular-nums">
+                      <span className="font-bold text-[#0F5E59] tabular-nums">
                         Total fratrie : {formatFCFA(familyTotalCash)}
                       </span>
                     </div>
@@ -891,8 +968,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         return (
                           <div
                             key={stu.id}
-                            className={`rounded-xl border p-3 text-xs space-y-2 ${
-                              cfg.included ? 'border-[#0B254E] bg-slate-50' : 'border-slate-200 bg-white'
+                            className={`rounded-lg border p-3 text-xs space-y-2 ${
+                              cfg.included ? 'border-[#0F5E59] bg-emerald-50/30' : 'border-slate-200 bg-white'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -912,7 +989,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                       },
                                     }))
                                   }
-                                  className="w-4 h-4 accent-[#0B254E]"
+                                  className="w-4 h-4 accent-[#0F5E59]"
                                 />
                                 <span>
                                   {stu.firstName} {stu.lastName} ({stu.level})
@@ -993,66 +1070,85 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         Aucune échéance impayée. Tout versement générera un crédit élève disponible pour ses prochains cycles.
                       </p>
                     ) : (
-                      <div className="space-y-2 max-h-60 overflow-y-auto">
-                        {studentUnpaidInvoices.map((inv) => {
-                          const delinq = evaluateInvoiceDelinquency(inv, today, lateDays, suspensionDays);
-                          const approaching = isInvoiceApproachingDue(inv, today);
-                          const allocated = allocInputs[inv.id] || 0;
-                          const checked = allocated > 0;
-                          return (
-                            <div
-                              key={inv.id}
-                              className={`rounded-xl border p-3 text-xs space-y-2 ${
-                                checked ? 'border-[#0B254E] bg-slate-50' : 'border-slate-200 bg-white'
-                              }`}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>
+                            {manualAllocMode
+                              ? 'Répartition manuelle activée'
+                              : 'Répartition automatique FIFO selon le montant versé'}
+                          </span>
+                          {manualAllocMode && (
+                            <button
+                              type="button"
+                              onClick={() => setManualAllocMode(false)}
+                              className="font-semibold text-[#0F5E59] hover:underline cursor-pointer"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleInvoiceAllocation(inv.id, inv.remainingAmount)}
-                                    className="w-4 h-4 accent-[#0B254E]"
-                                  />
-                                  <span>
-                                    {inv.invoiceNumber} · Créée {formatDateFr(inv.generatedDate)} ({formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)})
-                                    {inv.amountPaid > 0 ? ' (complément)' : ''}
+                              Répartir auto (FIFO)
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-2 max-h-60 overflow-y-auto">
+                          {studentUnpaidInvoices.map((inv) => {
+                            const delinq = evaluateInvoiceDelinquency(inv, today, lateDays, suspensionDays);
+                            const approaching = isInvoiceApproachingDue(inv, today);
+                            const isChecked = selectedInvoiceIds.includes(inv.id);
+                            const allocated = allocInputs[inv.id] || 0;
+                            return (
+                              <div
+                                key={inv.id}
+                                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                                  isChecked ? 'border-[#0F5E59] bg-emerald-50/30' : 'border-slate-200 bg-white'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={() => toggleInvoiceAllocation(inv.id)}
+                                      className="w-4 h-4 accent-[#0F5E59]"
+                                    />
+                                    <span>
+                                      {inv.invoiceNumber} · Créée {formatDateFr(inv.generatedDate)} ({formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)})
+                                      {inv.amountPaid > 0 ? ' (complément)' : ''}
+                                    </span>
+                                  </label>
+                                  <span className="tabular-nums font-bold text-amber-700">
+                                    Reste : {formatFCFA(inv.remainingAmount)}
                                   </span>
-                                </label>
-                                <span className="tabular-nums font-bold text-[#F26B0A]">
-                                  Reste : {formatFCFA(inv.remainingAmount)}
-                                </span>
-                              </div>
+                                </div>
 
-                              <div className="flex items-center justify-between gap-3 pl-6">
-                                <span className={approaching ? 'font-semibold text-amber-900' : 'text-slate-500'}>
-                                  {delinq.isSuspensionTrigger
-                                    ? `Suspension J+${delinq.daysSinceGeneration}`
-                                    : delinq.isLate
-                                      ? `En retard (fin cycle dépassée)`
-                                      : approaching
-                                        ? `Signal J-${leadDays} · Fin cycle le ${formatDateFr(inv.cycleEndDate)}`
-                                        : `Dans le délai`}
-                                </span>
-                                {checked && (
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={inv.remainingAmount}
-                                    value={allocated}
-                                    onChange={(e) =>
-                                      setAllocInputs((prev) => ({
-                                        ...prev,
-                                        [inv.id]: Math.min(inv.remainingAmount, Math.max(0, Number(e.target.value))),
-                                      }))
-                                    }
-                                    className="w-32 min-h-[34px] rounded-lg border border-slate-300 px-2 text-right font-semibold tabular-nums"
-                                  />
-                                )}
+                                <div className="flex items-center justify-between gap-3 pl-6">
+                                  <span className={approaching ? 'font-semibold text-amber-900' : 'text-slate-500'}>
+                                    {delinq.isSuspensionTrigger
+                                      ? `Suspension J+${delinq.daysSinceGeneration}`
+                                      : delinq.isLate
+                                        ? `En retard (fin cycle dépassée)`
+                                        : approaching
+                                          ? `Signal J-${leadDays} · Fin cycle le ${formatDateFr(inv.cycleEndDate)}`
+                                          : `Dans le délai`}
+                                  </span>
+                                  {isChecked && (
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={inv.remainingAmount}
+                                      value={allocated}
+                                      onChange={(e) => {
+                                        setManualAllocMode(true);
+                                        setAllocInputs((prev) => ({
+                                          ...prev,
+                                          [inv.id]: Math.min(inv.remainingAmount, Math.max(0, Number(e.target.value))),
+                                        }));
+                                      }}
+                                      className="w-32 min-h-[34px] rounded-lg border border-slate-300 px-2 text-right font-semibold tabular-nums bg-white"
+                                    />
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1138,10 +1234,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
 
             {payMode === 'individuel' && selectedStudentId && indivPreview.totalEntered > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs space-y-1">
                 <div className="flex items-center justify-between text-slate-700">
                   <span>Ventilation sur {indivPreview.selectedCount} échéance(s)</span>
-                  <strong className="tabular-nums text-[#0B254E]">{formatFCFA(indivPreview.allocatedTotal)}</strong>
+                  <strong className="tabular-nums text-[#0F5E59]">{formatFCFA(indivPreview.allocatedTotal)}</strong>
                 </div>
                 {indivPreview.surplusToCredit > 0 && (
                   <div className="flex items-center justify-between text-emerald-700">
@@ -1153,27 +1249,34 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             )}
 
             {payMode === 'individuel' &&
+              indivPreview.allocatedTotal > indivPreview.totalEntered && (
+                <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-800">
+                  <strong>Affectation supérieure aux fonds :</strong> le total affecté ({formatFCFA(indivPreview.allocatedTotal)}) dépasse le montant versé + crédit ({formatFCFA(indivPreview.totalEntered)}). Cliquez sur « Répartir auto (FIFO) » ou ajustez les montants.
+                </div>
+              )}
+
+            {payMode === 'individuel' &&
               studentUnpaidInvoices.length > 0 &&
               indivPreview.totalEntered > 0 &&
               indivPreview.allocatedTotal === 0 && (
-                <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                   <strong>Attention :</strong> aucune échéance ouverte n’est cochée. La totalité du versement ({formatFCFA(indivPreview.totalEntered)}) sera enregistrée en crédit élève sans solder les factures ci-dessus.
                 </div>
               )}
 
             {isCashPayInClosedPeriod && (
-              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
                 <strong>Période clôturée :</strong> la date choisie ({formatDateFr(payDate)}) est antérieure ou égale à la dernière clôture de caisse ({formatDateFr(lastClosingDate)}). Pour un encaissement espèces du jour, vérifiez la date sélectionnée.
               </div>
             )}
 
             {payError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-800">
+              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800">
                 {payError}
               </div>
             )}
             {paySuccess && (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-900">
                 {paySuccess}
               </div>
             )}
@@ -1181,7 +1284,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <button
               type="submit"
               disabled={submittingPay}
-              className="cs-btn w-full min-h-[46px] bg-[#F26B0A] text-white text-sm hover:bg-[#e06106] shadow-xs"
+              className="cs-btn w-full min-h-[44px] bg-[#0F5E59] hover:bg-[#0B4642] text-white text-sm"
             >
               {submittingPay ? 'Validation...' : 'Valider l’encaissement et générer le reçu'}
             </button>
@@ -1190,7 +1293,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           {/* Payment History */}
           <div className="lg:col-span-6 cs-panel p-5 flex flex-col">
             <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <h2 className="text-base font-bold text-slate-900">
                 Journal des encaissements ({filteredPayments.length}
                 {filteredPayments.length !== payments.length ? ` / ${payments.length}` : ''})
               </h2>
@@ -1205,13 +1308,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     value={paymentSearch}
                     onChange={(e) => setPaymentSearch(e.target.value)}
                     placeholder="Reçu, nom élève ou matricule..."
-                    className="w-full min-h-[36px] pl-8 pr-2.5 rounded-xl border border-slate-200 text-xs"
+                    className="cs-input w-full min-h-[36px] pl-8 pr-2.5 text-xs"
                   />
                 </div>
                 <select
                   value={paymentMethodFilter}
                   onChange={(e) => setPaymentMethodFilter(e.target.value as PaymentMethod | 'ALL')}
-                  className="min-h-[36px] rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium"
+                  className="cs-input min-h-[36px] px-2.5 text-xs font-medium"
                 >
                   <option value="ALL">Tous modes</option>
                   {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
@@ -1239,7 +1342,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-mono font-bold text-[#0B254E]">
+                              <span className="font-mono font-bold text-[#0F5E59]">
                                 {p.receiptNumber}
                               </span>
                               <span className="text-slate-600">
@@ -1328,7 +1431,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         <div className="cs-panel p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <h2 className="text-base font-bold text-slate-900">
                 Suivi des échéances (J-{leadDays}), retards (J+{lateDays}) et suspensions (J+{suspensionDays})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -1341,7 +1444,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 onClick={handleCopyBatchApproaching}
                 className="cs-btn min-h-[38px] border border-amber-300 bg-amber-50 px-3 text-xs text-amber-950 hover:bg-amber-100 self-start sm:self-auto"
               >
-                <BellRing className="w-3.5 h-3.5 text-[#F26B0A]" />
+                <BellRing className="w-3.5 h-3.5 text-amber-700" />
                 {copiedBatchList
                   ? 'Liste à signaler copiée !'
                   : `Copier la liste à signaler (${approachingStudents.length})`}
@@ -1350,9 +1453,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           </div>
 
           {familiesWithDebt.length > 0 && (
-            <div className="rounded-xl bg-blue-50/65 p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#0B254E]">
-                <Users className="w-4 h-4 text-[#0B254E]" />
+            <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/40 p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#0F5E59]">
+                <Users className="w-4 h-4 text-[#0F5E59]" />
                 Fratries / familles avec solde dû ({familiesWithDebt.length})
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1361,7 +1464,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   return (
                   <div
                     key={item.family.familyKey}
-                    className="rounded-xl bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs shadow-2xs"
+                    className="rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-slate-900 truncate">
@@ -1372,7 +1475,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <span className="font-bold text-[#F26B0A] tabular-nums mr-1">
+                      <span className="font-bold text-amber-700 tabular-nums mr-1">
                         {formatFCFA(item.totalDue)}
                       </span>
                       {famWaHref && (
@@ -1400,7 +1503,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           handleSelectFamily(item.family.familyKey);
                           setTab('encaissements');
                         }}
-                        className="cs-btn min-h-[34px] px-2.5 bg-[#0B254E] text-[11px] text-white hover:bg-[#0B254E]/90"
+                        className="cs-btn min-h-[34px] px-2.5 bg-[#0F5E59] hover:bg-[#0B4642] text-[11px] text-white"
                       >
                         Encaisser
                       </button>
@@ -1412,7 +1515,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           )}
 
-          <div className="cs-seg">
+          <div className="flex items-center gap-5 border-b border-slate-200 overflow-x-auto no-scrollbar">
             {(
               [
                 ['tous', `Tous (${allUnpaidStudents.length})`],
@@ -1431,10 +1534,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 key={fId}
                 type="button"
                 onClick={() => setUnpaidFilter(fId)}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[38px] pb-2 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
                   unpaidFilter === fId
-                    ? 'bg-white text-[#0B254E] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'border-[#0F5E59] text-[#0F5E59]'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
                 }`}
               >
                 {fLabel}
@@ -1453,7 +1556,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setUnpaidFilter('tous')}
-                  className="cs-btn min-h-[36px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E] hover:bg-slate-50"
+                  className="cs-btn min-h-[36px] border border-slate-300 bg-white px-3.5 text-xs text-[#0F5E59] hover:bg-slate-50"
                 >
                   Afficher toutes les échéances dues
                 </button>
@@ -1489,7 +1592,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           )}
                           {approachingInvoices.length > 0 && (
                             <span className="text-[11px] font-semibold text-amber-800 inline-flex items-center gap-1">
-                              · <BellRing className="w-3 h-3 text-[#F26B0A]" />
+                              · <BellRing className="w-3 h-3 text-amber-700" />
                               Signal J-{leadDays}
                             </span>
                           )}
@@ -1536,7 +1639,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <span className="text-base font-bold text-[#F26B0A] tabular-nums mr-1">
+                        <span className="text-base font-bold text-amber-700 tabular-nums mr-1">
                           {formatFCFA(standing.totalBalanceDue)}
                         </span>
                         {stuWaHref && (
@@ -1544,7 +1647,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             href={stuWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                            className="cs-btn min-h-[38px] border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
                           >
                             <MessageCircle className="w-3.5 h-3.5" />
                             WhatsApp
@@ -1553,7 +1656,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopyStudentReminder(student, standing)}
-                          className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                          className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                         >
                           <Copy className="w-3.5 h-3.5" />
                           {copiedStudentId === student.id
@@ -1583,7 +1686,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               );
                             }
                           }}
-                          className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                          className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-[#0F5E59] hover:bg-slate-50 whitespace-nowrap shrink-0"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           Journaliser
@@ -1594,7 +1697,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             handleSelectStudent(student.id);
                             setTab('encaissements');
                           }}
-                          className="min-h-[38px] rounded-xl bg-[#0B254E] px-3.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap shrink-0"
+                          className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-3.5 text-xs text-white whitespace-nowrap shrink-0"
                         >
                           Encaisser
                         </button>
@@ -1602,11 +1705,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     </div>
 
                     {isRemOpen && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
                         <select
                           value={remChannel}
                           onChange={(e) => setRemChannel(e.target.value as ReminderChannel)}
-                          className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5"
+                          className="cs-input min-h-[36px] px-2.5"
                         >
                           <option value="whatsapp">WhatsApp</option>
                           <option value="appel">Appel</option>
@@ -1616,7 +1719,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <select
                           value={remKind}
                           onChange={(e) => setRemKind(e.target.value as ReminderKind)}
-                          className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5"
+                          className="cs-input min-h-[36px] px-2.5"
                         >
                           <option value="pre_echeance">Pré-échéance J-{leadDays}</option>
                           <option value="retard">Retard</option>
@@ -1628,13 +1731,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           value={remSummary}
                           onChange={(e) => setRemSummary(e.target.value)}
                           placeholder="Résumé court (ex. Promesse règlement samedi)"
-                          className="flex-1 min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5"
+                          className="cs-input flex-1 min-h-[36px] px-2.5"
                         />
                         <button
                           type="button"
                           disabled={remSaving || !remSummary.trim()}
                           onClick={() => handleSaveInlineReminder(student, standing)}
-                          className="min-h-[36px] rounded-lg bg-[#0B254E] px-3 font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          className="cs-btn min-h-[36px] bg-[#0F5E59] hover:bg-[#0B4642] px-3 text-white disabled:opacity-50 whitespace-nowrap"
                         >
                           {remSaving ? 'Enregistrement...' : 'Enregistrer'}
                         </button>
@@ -1655,15 +1758,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             onSubmit={handleSubmitEntry}
             className="lg:col-span-5 cs-panel p-5 space-y-4 text-xs"
           >
-            <h2 className="text-base font-bold text-[#0B254E]">Saisir une dépense ou autre recette</h2>
+            <h2 className="text-base font-bold text-slate-900">Saisir une dépense ou autre recette</h2>
 
-            <div className="cs-seg w-full grid grid-cols-2">
+            <div className="grid w-full grid-cols-2 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setEntryKind('depense')}
-                className={`min-h-[38px] rounded-lg font-semibold cursor-pointer transition ${
+                className={`min-h-[36px] rounded-md font-semibold cursor-pointer transition ${
                   entryKind === 'depense'
-                    ? 'bg-white text-[#0B254E] shadow-xs'
+                    ? 'bg-white text-[#0F5E59] shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1672,9 +1775,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setEntryKind('recette')}
-                className={`min-h-[38px] rounded-lg font-semibold cursor-pointer transition ${
+                className={`min-h-[36px] rounded-md font-semibold cursor-pointer transition ${
                   entryKind === 'recette'
-                    ? 'bg-white text-[#0B254E] shadow-xs'
+                    ? 'bg-white text-[#0F5E59] shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1762,15 +1865,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             <button
               type="submit"
-              className="cs-btn w-full min-h-[44px] bg-[#F26B0A] text-white hover:bg-[#e06106]"
+              disabled={submittingEntry}
+              className="cs-btn w-full min-h-[42px] bg-[#0F5E59] hover:bg-[#0B4642] text-white disabled:opacity-60"
             >
               <Plus className="w-4 h-4" />
-              Enregistrer
+              {submittingEntry ? 'Enregistrement...' : 'Enregistrer'}
             </button>
           </form>
 
           <div className="lg:col-span-7 cs-panel p-5 space-y-4">
-            <h2 className="text-base font-bold text-[#0B254E]">
+            <h2 className="text-base font-bold text-slate-900">
               Historique dépenses ({expenses.length}) & autres recettes ({otherRevenues.length})
             </h2>
             <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto text-xs">
@@ -1834,8 +1938,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs"
           >
             <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#0B254E]" />
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <Lock className="w-4 h-4 text-[#0F5E59]" />
+              <h2 className="text-base font-bold text-slate-900">
                 Rapprochement et clôture de caisse (immuable)
               </h2>
             </div>
@@ -1846,7 +1950,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <input
                   type="date"
                   value={closingStartDate}
-                  onChange={(e) => setClosingStartDate(e.target.value)}
+                  onChange={(e) => {
+                    setClosingStartEdited(true);
+                    setClosingStartDate(e.target.value);
+                  }}
                   className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums"
                 />
               </div>
@@ -1862,13 +1969,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
 
             <div className="cs-inset p-4 space-y-2">
-              <p className="font-bold text-[#0B254E]">Caisse Espèces physique</p>
+              <p className="font-bold text-slate-900">Caisse Espèces physique</p>
               <div className="flex justify-between items-center">
                 <span>Solde d’ouverture espèces</span>
                 <input
                   type="number"
                   value={openingCash}
-                  onChange={(e) => setOpeningCash(Number(e.target.value))}
+                  onChange={(e) => {
+                    setOpeningCashEdited(true);
+                    setOpeningCash(Number(e.target.value));
+                  }}
                   className="cs-input w-32 px-2 py-1 text-right font-semibold tabular-nums"
                 />
               </div>
@@ -1880,14 +1990,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <span>- Sorties espèces (dépenses & remboursements)</span>
                 <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
               </div>
-              <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#0B254E]">
+              <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#0F5E59]">
                 <span>Solde théorique espèces</span>
                 <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
               </div>
             </div>
 
             <div className="cs-inset p-4 space-y-1.5">
-              <p className="font-bold text-[#0B254E] mb-1">Canaux électroniques & bancaires (hors caisse espèces)</p>
+              <p className="font-bold text-slate-900 mb-1">Canaux électroniques & bancaires (hors caisse espèces)</p>
               <div className="flex justify-between">
                 <span>Wave</span>
                 <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.waveTotal)}</span>
@@ -1918,11 +2028,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 required
                 value={countedCash}
                 onChange={(e) => setCountedCash(Number(e.target.value))}
-                className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3 text-base font-bold tabular-nums"
+                className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-xl border border-slate-200 px-4 py-3">
+            <div className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
               <span className="font-semibold text-slate-700">Écart constaté</span>
               <span
                 className={`text-sm font-bold tabular-nums ${
@@ -1946,16 +2056,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   value={varianceJustif}
                   onChange={(e) => setVarianceJustif(e.target.value)}
                   placeholder="Expliquez la cause de l'écart avant clôture..."
-                  className="w-full rounded-xl border border-red-300 p-3 text-sm"
+                  className="w-full rounded-lg border border-red-300 p-3 text-sm"
                 />
               </div>
             )}
 
             {closingError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800">{closingError}</div>
+              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800">{closingError}</div>
             )}
             {closingMsg && (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 flex items-center gap-2">
+              <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-emerald-900 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4" />
                 {closingMsg}
               </div>
@@ -1963,16 +2073,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[46px] rounded-xl bg-[#0B254E] text-white text-sm font-semibold hover:bg-[#0B254E]/90 cursor-pointer"
+              disabled={submittingClosing}
+              className="cs-btn w-full min-h-[44px] bg-[#0F5E59] hover:bg-[#0B4642] text-white text-sm disabled:opacity-60"
             >
-              Valider et figer la clôture de caisse
+              {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
             </button>
           </form>
 
           <div className="lg:col-span-6 cs-panel p-5">
             <div className="flex items-center gap-2 mb-3">
-              <Receipt className="w-4 h-4 text-[#0B254E]" />
-              <h2 className="text-base font-bold text-[#0B254E]">Clôtures de caisse archivées</h2>
+              <Receipt className="w-4 h-4 text-[#0F5E59]" />
+              <h2 className="text-base font-bold text-slate-900">Clôtures de caisse archivées</h2>
             </div>
             {cashClosings.length === 0 ? (
               <p className="text-sm text-slate-500 py-8 text-center">Aucune clôture enregistrée.</p>
@@ -1983,7 +2094,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   .map((c) => (
                     <div key={c.id} className="py-3.5 space-y-1">
                       <div className="flex justify-between font-bold text-slate-900">
-                        <span className="font-mono text-[#0B254E]">{c.reference}</span>
+                        <span className="font-mono text-[#0F5E59]">{c.reference}</span>
                         <span className="tabular-nums">{formatDateFr(c.closingDate)}</span>
                       </div>
                       <div className="flex justify-between text-slate-600 tabular-nums">
@@ -2011,6 +2122,114 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         </div>
       )}
 
+      {/* TAB 5: Synthèse financière (formules partagées Accueil / Finances / Rapports) */}
+      {tab === 'synthese' && (
+        <div className="space-y-5">
+          <div className="cs-panel p-4 flex flex-wrap items-end justify-between gap-3 text-xs">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Synthèse financière consolidée</h2>
+              <p className="text-slate-500">
+                Indicateurs alignés sur les mêmes formules que l’Accueil et les Rapports.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryStartDate(`${today.slice(0, 7)}-01`);
+                  setSummaryEndDate(today);
+                }}
+                className="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-3 font-semibold text-[#0F5E59] hover:bg-slate-100 cursor-pointer"
+              >
+                Ce mois
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryStartDate(`${today.slice(0, 4)}-01-01`);
+                  setSummaryEndDate(today);
+                }}
+                className="min-h-[36px] rounded-lg border border-slate-200 bg-slate-50 px-3 font-semibold text-[#0F5E59] hover:bg-slate-100 cursor-pointer"
+              >
+                Année {today.slice(0, 4)}
+              </button>
+              <input
+                type="date"
+                value={summaryStartDate}
+                onChange={(e) => setSummaryStartDate(e.target.value)}
+                className="cs-input min-h-[36px] px-2.5 tabular-nums"
+              />
+              <span className="text-slate-400">→</span>
+              <input
+                type="date"
+                value={summaryEndDate}
+                onChange={(e) => setSummaryEndDate(e.target.value)}
+                className="cs-input min-h-[36px] px-2.5 tabular-nums"
+              />
+            </div>
+          </div>
+
+          <section className="cs-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 overflow-hidden">
+            <div className="p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Facturé sur la période</p>
+              <p className="text-xl font-bold text-slate-900 mt-2 tabular-nums">
+                {formatFCFA(financeSummaryReport.totalBilled)}
+              </p>
+            </div>
+            <div className="p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Encaissements nets écolage</p>
+              <p className="text-xl font-bold text-[#0F5E59] mt-2 tabular-nums">
+                {formatFCFA(financeSummaryReport.netTuitionCashIn)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                Initiaux : {formatFCFA(financeSummaryReport.initialCashIn)} · Compl. :{' '}
+                {formatFCFA(financeSummaryReport.complementaryCashIn)}
+              </p>
+            </div>
+            <div className="p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Taux de recouvrement</p>
+              <p className="text-xl font-bold text-slate-900 mt-2 tabular-nums">
+                {summaryCollectionRate === null ? '—' : `${summaryCollectionRate}%`}
+              </p>
+              <p className="text-[11px] text-amber-700 font-medium mt-1 tabular-nums">
+                Créances ouvertes totales : {formatFCFA(financeSummaryReport.totalOutstandingReceivables)}
+              </p>
+            </div>
+            <div className="p-5 bg-[#0F5E59]/[0.03]">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0F5E59]">Résultat d’exploitation net</p>
+              <p
+                className={`text-xl font-bold mt-2 tabular-nums ${
+                  financeSummaryReport.operatingResult >= 0 ? 'text-[#0F5E59]' : 'text-rose-700'
+                }`}
+              >
+                {formatFCFA(financeSummaryReport.operatingResult)}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                Autres rec. +{formatFCFA(financeSummaryReport.totalOtherRevenues)} · Dép. -
+                {formatFCFA(financeSummaryReport.totalExpenses)}
+              </p>
+            </div>
+          </section>
+
+          <div className="cs-panel p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">
+              Encaissements bruts par mode de paiement ({formatDateFr(summaryStartDate)} →{' '}
+              {formatDateFr(summaryEndDate)})
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+              {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                <div key={m} className="cs-inset p-3">
+                  <p className="text-slate-500">{PAYMENT_METHOD_LABELS[m]}</p>
+                  <p className="font-bold text-slate-900 mt-1 tabular-nums">
+                    {formatFCFA(financeSummaryReport.cashInByMethod[m])}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Receipt Modal */}
       <ReceiptModal
         payment={receiptPayment}
@@ -2025,12 +2244,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {/* Refund Modal */}
       {refundTargetPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#0B254E]">
+              <h3 className="text-base font-bold text-slate-900">
                 Remboursement sur {refundTargetPayment.receiptNumber}
               </h3>
-              <button type="button" onClick={() => setRefundTargetPayment(null)} className="p-1 text-slate-500">
+              <button type="button" onClick={() => setRefundTargetPayment(null)} className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2046,7 +2265,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   required
                   value={refundAmount}
                   onChange={(e) => setRefundAmount(Number(e.target.value))}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm font-bold tabular-nums"
+                  className="cs-input w-full min-h-[42px] px-3 text-sm font-bold tabular-nums"
                 />
               </div>
               <div>
@@ -2054,7 +2273,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <select
                   value={refundMethod}
                   onChange={(e) => setRefundMethod(e.target.value as PaymentMethod)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
+                  className="cs-input w-full min-h-[42px] px-3 text-sm"
                 >
                   {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
                     <option key={m} value={m}>
@@ -2070,16 +2289,20 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   value={refundReason}
                   onChange={(e) => setRefundReason(e.target.value)}
                   placeholder="Ex. Erreur de double règlement"
-                  className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm"
+                  className="cs-input w-full min-h-[42px] px-3 text-sm"
                 />
               </div>
               {refundError && <p className="text-red-700">{refundError}</p>}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setRefundTargetPayment(null)} className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold">
+                <button type="button" onClick={() => setRefundTargetPayment(null)} className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50">
                   Annuler
                 </button>
-                <button type="submit" className="min-h-[38px] rounded-xl bg-amber-700 px-4 font-semibold text-white">
-                  Confirmer le remboursement
+                <button
+                  type="submit"
+                  disabled={submittingRefund}
+                  className="cs-btn min-h-[38px] bg-amber-700 px-4 text-white disabled:opacity-60"
+                >
+                  {submittingRefund ? 'Validation...' : 'Confirmer le remboursement'}
                 </button>
               </div>
             </form>
@@ -2090,7 +2313,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {/* Corrective Adjustment Modal */}
       {adjustTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl space-y-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
             <h3 className="text-base font-bold text-red-800">{adjustTarget.label}</h3>
             <p className="text-xs text-slate-600">
               Les opérations validées ne sont jamais supprimées : une écriture corrective officielle sera enregistrée dans le grand livre.
@@ -2122,8 +2345,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 >
                   Annuler
                 </button>
-                <button type="submit" className="min-h-[38px] rounded-xl bg-red-700 px-4 font-semibold text-white">
-                  Passer l’écriture corrective
+                <button
+                  type="submit"
+                  disabled={submittingAdjust}
+                  className="min-h-[38px] rounded-xl bg-red-700 px-4 font-semibold text-white disabled:opacity-60"
+                >
+                  {submittingAdjust ? 'Traitement...' : 'Passer l’écriture corrective'}
                 </button>
               </div>
             </form>

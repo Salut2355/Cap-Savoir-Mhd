@@ -18,8 +18,8 @@ export default defineConfig(() => {
           name: 'CAP SAVOIR MANAGER',
           short_name: 'CAP SAVOIR',
           description: 'Gestion administrative, pédagogique, commerciale et financière du centre éducatif CAP SAVOIR (Abidjan, FCFA/XOF).',
-          theme_color: '#0B254E',
-          background_color: '#F8FAFC',
+          theme_color: '#0F5E59',
+          background_color: '#F6F8FA',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -94,8 +94,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -105,7 +105,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

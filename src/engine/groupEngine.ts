@@ -5,7 +5,7 @@ import type {
   Group,
   GroupScheduleHistory,
 } from '../types/domain';
-import { DAY_SHORT_FR } from './abidjanDate';
+import { addDaysToIsoDate, DAY_SHORT_FR } from './abidjanDate';
 
 export interface InitialGroupSeed {
   id: string;
@@ -69,6 +69,67 @@ export function formatGroupScheduleText(days: number[], startTime: string, endTi
   });
   const dayNames = ordered.map((d) => DAY_SHORT_FR[d] || '').filter(Boolean).join(', ');
   return `${dayNames} · ${startTime.replace(':', 'h')}–${endTime.replace(':', 'h')}`;
+}
+
+/**
+ * Vérifie strictement qu'un groupe existe, n'est pas archivé et accepte le niveau scolaire de l'élève.
+ */
+export function validateGroupLevelCompatibility(
+  level: AcademicLevel,
+  group: Group | undefined | null
+): { ok: true } | { ok: false; message: string } {
+  if (!group) {
+    return { ok: false, message: 'Le groupe sélectionné est introuvable.' };
+  }
+  if (group.isArchived) {
+    return {
+      ok: false,
+      message: `Le groupe ${group.code} (${group.name}) est archivé et ne peut plus recevoir d’élèves.`,
+    };
+  }
+  if (!group.levels.includes(level)) {
+    return {
+      ok: false,
+      message: `Affectation impossible : le niveau ${level} n’est pas accepté dans ${group.code} (${group.name} accepte uniquement : ${group.levels.join(', ')}).`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Retourne la fenêtre exacte de 14 jours calendaires [J .. J+13].
+ */
+export function compute14DayPlanningWindow(startDate: string): {
+  dateStart: string;
+  dateEnd: string;
+  totalDays: number;
+} {
+  return {
+    dateStart: startDate,
+    dateEnd: addDaysToIsoDate(startDate, 13),
+    totalDays: 14,
+  };
+}
+
+/**
+ * Sélectionne la séance prioritaire d'un groupe à une date donnée :
+ * priorise les séances actives/réalisées (realisee > prevue > deplacee) avant les séances reportées ou annulées.
+ */
+export function resolveSessionForGroupDate(
+  sessions: CourseSession[],
+  groupId: string,
+  date: string
+): CourseSession | undefined {
+  const matches = sessions.filter((s) => s.groupId === groupId && s.date === date);
+  if (matches.length <= 1) return matches[0];
+  const priority: Record<CourseSession['status'], number> = {
+    realisee: 0,
+    prevue: 1,
+    deplacee: 2,
+    reportee: 3,
+    annulee: 4,
+  };
+  return [...matches].sort((a, b) => priority[a.status] - priority[b.status])[0];
 }
 
 /**

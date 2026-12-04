@@ -1,8 +1,6 @@
 import React, { useMemo } from 'react';
 import {
-  Users,
   Wallet,
-  AlertCircle,
   HardDrive,
   UserPlus,
   CalendarCheck,
@@ -21,7 +19,7 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
-import { computeFinancialReport } from '../engine/financeEngine';
+import { computeCollectionRatePercent, computeFinancialReport } from '../engine/financeEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
 import { ACADEMIC_LEVELS } from '../types/domain';
@@ -213,9 +211,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const buildPreDueMessage = (row: (typeof approachingRows)[number]) =>
     `Bonjour ${row.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : le cycle mensuel de ${row.student.firstName} ${row.student.lastName} (${row.student.matricule}) du ${formatDateFr(row.invoice.cycleStartDate)} au ${formatDateFr(row.invoice.cycleEndDate)} arrive à terme dans ${row.daysLeft} jour(s) (le ${formatDateFr(row.invoice.cycleEndDate)}).\nMontant à prévoir (${row.invoice.invoiceNumber}) : ${formatFCFA(row.invoice.remainingAmount)}.\nMerci par avance.`;
 
-  const handleCopyPreDueNotice = async (
-    row: (typeof approachingRows)[number]
-  ) => {
+  const handleCopyPreDueNotice = async (row: (typeof approachingRows)[number]) => {
     const msg = buildPreDueMessage(row);
     try {
       await navigator.clipboard.writeText(msg);
@@ -266,36 +262,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  const collectionRatePct =
-    monthReport.totalBilled > 0
-      ? Math.min(100, Math.round((monthReport.netTuitionCashIn / monthReport.totalBilled) * 100))
-      : null;
+  const collectionRatePct = computeCollectionRatePercent(monthReport);
 
   return (
     <div className="space-y-6">
-      {/* Header & Quick Actions */}
+      {/* Header & Command Strip (1 Primary CTA + 2 Quiet Secondary Links) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#0B254E]">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
             Tableau de bord — {centerSettings?.centerName || 'CAP SAVOIR'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Abidjan · <strong className="tabular-nums text-slate-800">{formatDateFr(today)}</strong>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Situation au <strong className="tabular-nums text-slate-800">{formatDateFr(today)}</strong> · Africa/Abidjan
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('eleves')}
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-slate-800 hover:bg-slate-50"
+          >
+            <UserPlus className="w-4 h-4 text-slate-600" />
+            Inscrire un élève
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('presences')}
-            className="cs-btn min-h-[44px] border border-slate-300 bg-white px-4 text-xs text-[#0B254E] hover:bg-slate-50"
+            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-slate-800 hover:bg-slate-50"
           >
-            <CalendarCheck className="w-4 h-4 text-[#F26B0A]" />
+            <CalendarCheck className="w-4 h-4 text-slate-600" />
             Pointer les présences
           </button>
           <button
             type="button"
             onClick={() => onNavigate('finances')}
-            className="cs-btn min-h-[44px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106] shadow-xs"
+            className="cs-btn min-h-[42px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642]"
           >
             <Wallet className="w-4 h-4" />
             Nouvel encaissement
@@ -316,29 +317,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* Primary KPI Strip with Executive Navy Focal Anchor */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-2xl bg-[#0B254E] text-white p-5 shadow-[0_6px_18px_rgba(11,37,78,0.16)] flex flex-col justify-between">
+      {/* Unified Architectural 4-Column KPI Ledger Strip */}
+      <section className="cs-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 overflow-hidden">
+        {/* Focal Anchor: Net Tuition Cash In */}
+        <div className="p-5 bg-[#0F5E59]/[0.03] flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-slate-300 text-xs font-medium">
-              <span>Encaissé net réel (mois)</span>
-              <Wallet className="w-4 h-4 text-[#F26B0A]" />
-            </div>
-            <p className="mt-2.5 text-2xl font-extrabold tracking-tight text-white tabular-nums">
+            <p className="text-xs font-medium text-slate-600">Encaissé net réel (mois)</p>
+            <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#0F5E59] tabular-nums">
               {formatFCFA(monthReport.netTuitionCashIn)}
             </p>
           </div>
-          <div className="mt-3 pt-3 border-t border-white/10 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-slate-300 tabular-nums">
+          <div className="mt-3 pt-3 border-t border-slate-200/70 space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
               <span>Facturé : {formatFCFA(monthReport.totalBilled)}</span>
               {collectionRatePct !== null && (
-                <span className="font-bold text-emerald-300">{collectionRatePct}%</span>
+                <span className="font-bold text-[#0F5E59]">{collectionRatePct}%</span>
               )}
             </div>
             {collectionRatePct !== null && (
-              <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+              <div className="h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-[#F26B0A] transition-all"
+                  className="h-full rounded-full bg-[#0F5E59] transition-all"
                   style={{ width: `${collectionRatePct}%` }}
                 />
               </div>
@@ -346,13 +345,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="cs-panel p-5 flex flex-col justify-between">
+        <div className="p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>Élèves suivis (actifs)</span>
-              <Users className="w-4 h-4 text-[#0B254E]" />
-            </div>
-            <p className="mt-2.5 text-2xl font-extrabold text-[#0B254E] tabular-nums">
+            <p className="text-xs font-medium text-slate-600">Élèves suivis (actifs)</p>
+            <p className="mt-2 text-2xl font-extrabold text-slate-900 tabular-nums">
               {activeStudents.length}
             </p>
           </div>
@@ -361,13 +357,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
 
-        <div className="cs-panel p-5 flex flex-col justify-between">
+        <div className="p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>Créances impayées</span>
-              <AlertCircle className="w-4 h-4 text-[#F26B0A]" />
-            </div>
-            <p className="mt-2.5 text-2xl font-extrabold text-[#F26B0A] tabular-nums">
+            <p className="text-xs font-medium text-slate-600">Créances impayées</p>
+            <p
+              className={`mt-2 text-2xl font-extrabold tabular-nums ${
+                monthReport.totalOutstandingReceivables > 0 ? 'text-amber-700' : 'text-emerald-700'
+              }`}
+            >
               {formatFCFA(monthReport.totalOutstandingReceivables)}
             </p>
           </div>
@@ -376,48 +373,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
 
-        <div className="cs-panel p-5 flex flex-col justify-between">
+        <div className="p-5 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>Sauvegarde Drive</span>
-              <HardDrive className="w-4 h-4 text-[#0B254E]" />
+            <div className="flex items-center justify-between text-xs font-medium text-slate-600">
+              <span>Sauvegarde</span>
+              <HardDrive className="w-4 h-4 text-slate-400" />
             </div>
-            <p className="mt-2.5 text-sm font-bold text-slate-900">
+            <p className="mt-2 text-sm font-bold text-slate-900 tabular-nums">
               {centerSettings?.lastSuccessfulBackupAt
                 ? centerSettings.lastSuccessfulBackupAt
                 : 'Aucune sauvegarde Drive'}
             </p>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-            <span className="text-xs text-slate-500">
-              {driveTokenActive ? 'Drive prêt (0 FCFA)' : 'Optionnel · Export JSON'}
+          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+            <span className="text-slate-500">
+              {driveTokenActive ? 'Drive connecté' : 'Export JSON prêt'}
             </span>
             <button
               type="button"
               disabled={backupInProgress}
               onClick={handleQuickBackup}
-              className="text-xs font-semibold text-[#0B254E] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              className="font-semibold text-[#0F5E59] hover:underline cursor-pointer whitespace-nowrap shrink-0"
             >
               {backupInProgress ? 'Envoi...' : 'Sauvegarder'}
             </button>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Signal J-N : Échéances créées N jours avant la fin de cycle */}
       {approachingRows.length > 0 && (
-        <div className="cs-panel border-amber-300/80 overflow-hidden">
-          <div className="px-5 py-4 bg-amber-50/70 border-b border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="cs-panel border-amber-200 overflow-hidden">
+          <div className="px-5 py-3.5 bg-amber-50/55 border-b border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#F26B0A]/12 flex items-center justify-center shrink-0">
-                <BellRing className="w-4 h-4 text-[#F26B0A]" />
-              </div>
+              <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
               <div>
-                <h2 className="text-sm sm:text-base font-bold text-[#0B254E]">
+                <h2 className="text-sm font-bold text-slate-900">
                   Signal J-{leadDays} : {approachingRows.length} échéance(s) à signaler aux parents
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Créées {leadDays} jour(s) avant la fin de cycle pour prévenir les tuteurs avant l’exigibilité.
+                  Échéances générées {leadDays} jour(s) avant la fin de cycle pour prévenir les tuteurs.
                 </p>
               </div>
             </div>
@@ -426,7 +421,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() =>
                 onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
               }
-              className="cs-btn min-h-[38px] bg-[#0B254E] px-3.5 text-xs text-white hover:bg-[#0B254E]/90 self-start sm:self-auto"
+              className="cs-btn min-h-[36px] bg-[#0F5E59] px-3.5 text-xs text-white hover:bg-[#0B4642] self-start sm:self-auto"
             >
               Ouvrir dans Finances
             </button>
@@ -462,7 +457,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span className="font-bold text-[#F26B0A] tabular-nums mr-1">
+                    <span className="font-bold text-amber-800 tabular-nums mr-1">
                       {formatFCFA(row.invoice.remainingAmount)}
                     </span>
                     {waHref && (
@@ -488,7 +483,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       type="button"
                       disabled={loggingInvId === row.invoice.id}
                       onClick={() => handleQuickLogPreDueReminder(row)}
-                      className="cs-btn min-h-[36px] border border-slate-200 bg-white px-2.5 text-[#0B254E] hover:bg-slate-50"
+                      className="cs-btn min-h-[36px] border border-slate-200 bg-white px-2.5 text-slate-800 hover:bg-slate-50"
                     >
                       {loggingInvId === row.invoice.id ? 'Enreg...' : 'Relance faite'}
                     </button>
@@ -496,7 +491,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenPaymentForStudent(row.student.id)}
-                        className="cs-btn min-h-[36px] bg-[#F26B0A] px-3 text-white hover:bg-[#e06106]"
+                        className="cs-btn min-h-[36px] bg-[#0F5E59] px-3 text-white hover:bg-[#0B4642]"
                       >
                         Encaisser
                       </button>
@@ -511,22 +506,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             )}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Group Occupancy + Operational Alerts */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Group Occupancy + Operational Priorities */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-stretch">
         {/* Groups occupancy */}
         <div className="lg:col-span-2 cs-panel p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <h2 className="text-base font-bold text-slate-900">
                 Effectifs & Taux d’occupation par groupe
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('groupes')}
-                className="text-xs font-semibold text-[#0B254E] inline-flex items-center gap-1 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                className="text-xs font-semibold text-[#0F5E59] inline-flex items-center gap-1 hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Gérer <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
@@ -543,7 +538,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <div key={g.id} className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs sm:text-sm">
                         <span className="font-semibold text-slate-900">
-                          <span className="font-mono text-[#F26B0A] mr-1.5">{g.code}</span>
+                          <span className="font-mono text-[#0F5E59] mr-1.5">{g.code}</span>
                           {g.name}
                         </span>
                         <span className="tabular-nums text-slate-600 text-xs font-semibold">
@@ -553,7 +548,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all ${
-                            pct >= 90 ? 'bg-[#F26B0A]' : 'bg-[#0B254E]'
+                            pct >= 90 ? 'bg-amber-600' : 'bg-[#0F5E59]'
                           }`}
                           style={{ width: `${pct}%` }}
                         />
@@ -565,21 +560,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {/* Breakdown by Academic Level (unboxed surface tiles) */}
+          {/* Hairline Level Matrix (no nested mini-card boxes) */}
           <div className="mt-6 pt-5 border-t border-slate-100">
-            <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-3">
+            <p className="text-xs font-semibold text-slate-500 mb-2.5">
               Répartition par niveau scolaire
             </p>
-            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 divide-x divide-y md:divide-y-0 divide-slate-200/80 border border-slate-200/80 rounded-lg bg-slate-50/40 overflow-hidden">
               {ACADEMIC_LEVELS.map((lvl) => {
                 const c = levelStudentCount.get(lvl) || 0;
                 return (
-                  <div
-                    key={lvl}
-                    className="cs-inset px-2 py-2.5 text-center"
-                  >
-                    <p className="text-[11px] font-semibold text-slate-500">{lvl}</p>
-                    <p className="text-sm font-bold text-[#0B254E] tabular-nums mt-0.5">{c}</p>
+                  <div key={lvl} className="px-2 py-2 text-center">
+                    <p className="text-[11px] font-medium text-slate-500">{lvl}</p>
+                    <p className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{c}</p>
                   </div>
                 );
               })}
@@ -587,11 +579,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Operational Alerts & Actions (Hairline rows, zero nested card clutter) */}
+        {/* Operational Priorities */}
         <div className="cs-panel p-5 flex flex-col justify-between space-y-4">
           <div>
-            <h2 className="text-base font-bold text-[#0B254E] mb-2">
-              Alertes & Actions rapides
+            <h2 className="text-base font-bold text-slate-900 mb-2">
+              Priorités & Actions rapides
             </h2>
             <div className="divide-y divide-slate-100 text-xs">
               <div className="py-3 flex items-start justify-between gap-3">
@@ -606,7 +598,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('finances')}
-                  className="font-semibold text-[#F26B0A] hover:underline shrink-0 cursor-pointer"
+                  className="font-semibold text-amber-700 hover:underline shrink-0 cursor-pointer"
                 >
                   Voir
                 </button>
@@ -626,7 +618,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('prospects')}
-                  className="font-semibold text-[#0B254E] hover:underline shrink-0 cursor-pointer"
+                  className="font-semibold text-[#0F5E59] hover:underline shrink-0 cursor-pointer"
                 >
                   Ouvrir
                 </button>
@@ -642,7 +634,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={handleSyncBilling}
-                  className="font-semibold text-[#0B254E] hover:underline shrink-0 cursor-pointer"
+                  className="font-semibold text-[#0F5E59] hover:underline shrink-0 cursor-pointer"
                 >
                   Vérifier
                 </button>
@@ -653,7 +645,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <p className="font-semibold text-slate-900">
                     Prochains signaux J-{leadDays} (7 j) : {upcoming7Days.length}
                   </p>
-                  <span className="font-bold text-[#0B254E] tabular-nums">
+                  <span className="font-bold text-[#0F5E59] tabular-nums">
                     {formatFCFA(upcoming7DaysTotal)}
                   </span>
                 </div>
@@ -682,19 +674,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-2.5">
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => onNavigate('eleves')}
-              className="cs-btn min-h-[42px] border border-slate-200 bg-slate-50/70 px-3 text-xs text-[#0B254E] hover:bg-slate-100"
+              className="cs-btn min-h-[40px] border border-slate-200 bg-white px-3 text-xs text-slate-800 hover:bg-slate-50"
             >
-              <UserPlus className="w-3.5 h-3.5" />
+              <UserPlus className="w-3.5 h-3.5 text-[#0F5E59]" />
               Nouvel élève
             </button>
             <button
               type="button"
               onClick={() => onNavigate('rapports')}
-              className="cs-btn min-h-[42px] border border-slate-200 bg-slate-50/70 px-3 text-xs text-[#0B254E] hover:bg-slate-100"
+              className="cs-btn min-h-[40px] border border-slate-200 bg-white px-3 text-xs text-slate-800 hover:bg-slate-50"
             >
               {monthReport.operatingResult >= 0 ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />

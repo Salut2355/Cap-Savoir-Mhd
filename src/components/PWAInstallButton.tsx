@@ -79,8 +79,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
         onClick={install}
         className={
           variant === 'card'
-            ? 'min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#0B254E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B254E]/90 transition whitespace-nowrap shrink-0'
-            : 'min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
+            ? 'min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#0F5E59] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B4642] transition whitespace-nowrap shrink-0'
+            : 'min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
         }
       >
         <Download className="w-4 h-4 shrink-0" />
@@ -97,8 +97,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
           onClick={() => setShowIOSGuide(true)}
           className={
             variant === 'card'
-              ? 'min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#0B254E] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
-              : 'min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0B254E] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
+              ? 'min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
+              : 'min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
           }
         >
           <Smartphone className="w-4 h-4 shrink-0" />
@@ -107,7 +107,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
 
         {showIOSGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl border border-slate-200">
+            <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl border border-slate-200">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-base font-bold text-slate-900">Installer sur iPhone / iPad</h3>
                 <button
@@ -127,7 +127,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full min-h-[44px] rounded-xl bg-[#0B254E] text-white text-sm font-semibold"
+                className="mt-5 w-full min-h-[44px] rounded-lg bg-[#0F5E59] text-white text-sm font-semibold hover:bg-[#0B4642]"
               >
                 Compris
               </button>

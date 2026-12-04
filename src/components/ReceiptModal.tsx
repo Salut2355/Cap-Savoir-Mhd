@@ -23,39 +23,45 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     centerSettings,
     students,
     invoices,
+    payments,
     paymentAllocations,
     incrementPaymentPrintCount,
   } = useCapSavoir();
 
-  if (!payment && !refund) return null;
+  const livePayment =
+    payment && !payment.pendingServer
+      ? payments.find((p) => p.id === payment.id) || payment
+      : payment;
 
-  const student = students.find((s) => s.id === (payment?.studentId || refund?.studentId));
-  const linkedAllocs = payment
-    ? paymentAllocations.filter((a) => a.paymentId === payment.id)
+  if (!livePayment && !refund) return null;
+
+  const student = students.find((s) => s.id === (livePayment?.studentId || refund?.studentId));
+  const linkedAllocs = livePayment
+    ? paymentAllocations.filter((a) => a.paymentId === livePayment.id)
     : [];
-  const primaryInv = payment
-    ? invoices.find((i) => i.id === payment.primaryInvoiceId)
+  const primaryInv = livePayment
+    ? invoices.find((i) => i.id === livePayment.primaryInvoiceId)
     : undefined;
 
-  const showDuplicata = isReprint || (payment ? payment.printCount > 1 : false);
-  const isProvisional = !!payment?.pendingServer;
+  const showDuplicata = isReprint || (livePayment ? livePayment.printCount > 1 : false);
+  const isProvisional = !!livePayment?.pendingServer;
 
-  const receiptSummaryText = payment
-    ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${payment.receiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(payment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[payment.method]}\nDate : ${payment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
+  const receiptSummaryText = livePayment
+    ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${livePayment.receiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(livePayment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[livePayment.method]}\nDate : ${livePayment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
     : `${centerSettings?.centerName || 'CAP SAVOIR'} — Remboursement ${refund?.refundReceiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName}` : ''}\nMontant remboursé : ${formatFCFA(refund?.amount || 0)}\nMotif : ${refund?.reason || ''}`;
 
   const whatsappUrl = buildWhatsAppUrl(student?.guardianPhone, receiptSummaryText);
 
   const handlePrint = async () => {
-    if (payment && !payment.pendingServer) {
-      await incrementPaymentPrintCount(payment.id).catch(() => {});
+    if (livePayment && !livePayment.pendingServer) {
+      await incrementPaymentPrintCount(livePayment.id).catch(() => {});
     }
     window.print();
   };
 
   const handleShare = async () => {
-    const title = payment
-      ? `Reçu CAP SAVOIR ${payment.receiptNumber}`
+    const title = livePayment
+      ? `Reçu CAP SAVOIR ${livePayment.receiptNumber}`
       : `Reçu remboursement ${refund?.refundReceiptNumber}`;
 
     if (navigator.share) {
@@ -69,8 +75,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
       <div className="w-full max-w-lg bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
-          <h3 className="text-sm font-bold text-[#0B254E]">
-            {payment ? `Reçu de paiement ${payment.receiptNumber}` : `Reçu de remboursement ${refund?.refundReceiptNumber}`}
+          <h3 className="text-sm font-bold text-slate-900">
+            {livePayment ? `Reçu de paiement ${livePayment.receiptNumber}` : `Reçu de remboursement ${refund?.refundReceiptNumber}`}
           </h3>
           <button
             type="button"
@@ -112,7 +118,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 referrerPolicy="no-referrer"
               />
               <div>
-                <p className="text-base font-extrabold text-[#0B254E]">
+                <p className="text-base font-extrabold text-slate-900">
                   {centerSettings?.centerName || 'CAP SAVOIR'}
                 </p>
                 <p className="text-xs text-slate-600">
@@ -125,10 +131,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
             <div className="text-right text-xs">
               <p className="font-mono font-bold text-slate-900">
-                {payment ? payment.receiptNumber : refund?.refundReceiptNumber}
+                {livePayment ? livePayment.receiptNumber : refund?.refundReceiptNumber}
               </p>
               <p className="text-slate-500 mt-0.5">
-                {payment ? payment.paymentDateTimeAbidjan : formatDateFr(refund?.refundDate)}
+                {livePayment ? livePayment.paymentDateTimeAbidjan : formatDateFr(refund?.refundDate)}
               </p>
             </div>
           </div>
@@ -147,12 +153,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </span>
             </div>
 
-            {payment && (
+            {livePayment && (
               <>
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Nature du règlement :</span>
                   <span className="font-medium text-slate-900">
-                    {payment.paymentType === 'complementaire'
+                    {livePayment.paymentType === 'complementaire'
                       ? 'Versement complémentaire'
                       : 'Encaissement initial'}
                   </span>
@@ -160,8 +166,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Mode de paiement :</span>
                   <span className="font-medium text-slate-900">
-                    {PAYMENT_METHOD_LABELS[payment.method]}
-                    {payment.externalRef ? ` (${payment.externalRef})` : ''}
+                    {PAYMENT_METHOD_LABELS[livePayment.method]}
+                    {livePayment.externalRef ? ` (${livePayment.externalRef})` : ''}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
@@ -191,48 +197,69 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             )}
           </div>
 
-          {payment && linkedAllocs.length > 0 && (
+          {livePayment && (linkedAllocs.length > 0 || primaryInv) && (
             <div className="py-3 border-b border-slate-200">
               <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
                 Détail des échéances réglées
               </p>
               <div className="space-y-1.5 text-xs">
-                {linkedAllocs.map((alloc) => {
-                  const inv = invoices.find((i) => i.id === alloc.invoiceId);
-                  return (
-                    <div key={alloc.id} className="flex justify-between text-slate-700">
-                      <span>
-                        {inv ? `${inv.invoiceNumber} (${formatDateFr(inv.cycleStartDate)} → ${formatDateFr(inv.cycleEndDate)}, éch. ${formatDateFr(inv.generatedDate)})` : alloc.invoiceId}
-                        {inv ? ` — Reste après paiement : ${formatFCFA(inv.remainingAmount)}` : ''}
-                      </span>
-                      <span className="font-semibold tabular-nums">
-                        {formatFCFA(alloc.amountAllocated)}
-                      </span>
-                    </div>
-                  );
-                })}
+                {linkedAllocs.length > 0 ? (
+                  linkedAllocs.map((alloc) => {
+                    const inv = invoices.find((i) => i.id === alloc.invoiceId);
+                    return (
+                      <div key={alloc.id} className="flex justify-between gap-3 text-slate-700">
+                        <span>
+                          {inv
+                            ? `${inv.invoiceNumber} (${formatDateFr(inv.cycleStartDate)} → ${formatDateFr(inv.cycleEndDate)}, éch. ${formatDateFr(inv.generatedDate)})`
+                            : alloc.invoiceId}
+                          {inv
+                            ? inv.remainingAmount === 0
+                              ? ' — Soldée'
+                              : ` — Reste dû : ${formatFCFA(inv.remainingAmount)}`
+                            : ''}
+                        </span>
+                        <span className="font-semibold tabular-nums shrink-0">
+                          {formatFCFA(alloc.amountAllocated)}
+                        </span>
+                      </div>
+                    );
+                  })
+                ) : primaryInv ? (
+                  <div className="flex justify-between gap-3 text-slate-700">
+                    <span>
+                      {primaryInv.invoiceNumber} ({formatDateFr(primaryInv.cycleStartDate)} →{' '}
+                      {formatDateFr(primaryInv.cycleEndDate)}, éch. {formatDateFr(primaryInv.generatedDate)})
+                      {primaryInv.remainingAmount === 0
+                        ? ' — Soldée'
+                        : ` — Reste dû : ${formatFCFA(primaryInv.remainingAmount)}`}
+                    </span>
+                    <span className="font-semibold tabular-nums shrink-0">
+                      {formatFCFA(livePayment.totalSettled)}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
 
           <div className="pt-4 space-y-2">
-            {payment ? (
+            {livePayment ? (
               <>
-                <div className="flex justify-between text-base font-bold text-[#0B254E]">
+                <div className="flex justify-between text-base font-bold text-[#0F5E59]">
                   <span>Montant réellement encaissé</span>
-                  <span className="tabular-nums">{formatFCFA(payment.amountCashReceived)}</span>
+                  <span className="tabular-nums">{formatFCFA(livePayment.amountCashReceived)}</span>
                 </div>
-                {payment.creditApplied > 0 && (
+                {livePayment.creditApplied > 0 && (
                   <div className="flex justify-between text-xs text-slate-600">
                     <span>Crédit élève antérieur appliqué</span>
-                    <span className="tabular-nums">{formatFCFA(payment.creditApplied)}</span>
+                    <span className="tabular-nums">{formatFCFA(livePayment.creditApplied)}</span>
                   </div>
                 )}
-                {payment.overpaymentCreditGenerated > 0 && (
+                {livePayment.overpaymentCreditGenerated > 0 && (
                   <div className="flex justify-between text-xs text-emerald-700 font-medium">
                     <span>Crédit élève disponible généré (trop-perçu)</span>
                     <span className="tabular-nums">
-                      +{formatFCFA(payment.overpaymentCreditGenerated)}
+                      +{formatFCFA(livePayment.overpaymentCreditGenerated)}
                     </span>
                   </div>
                 )}
@@ -273,7 +300,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           <button
             type="button"
             onClick={handlePrint}
-            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-[#0B254E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B254E]/90 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[42px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F5E59] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B4642] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
             Imprimer {showDuplicata ? '(Duplicata)' : ''}

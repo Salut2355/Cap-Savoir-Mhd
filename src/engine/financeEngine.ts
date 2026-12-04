@@ -134,6 +134,14 @@ export function buildValidatedPaymentPlan(input: PaymentPlanInput): ComputedPaym
     throw new Error('Sélectionnez au moins une échéance ou saisissez un encaissement réel.');
   }
 
+  // Trier les affectations validées de la plus ancienne à la plus récente échéance pour un reçu déterministe
+  normalizedAllocations.sort((a, b) => {
+    const invA = invoiceMap.get(a.invoiceId);
+    const invB = invoiceMap.get(b.invoiceId);
+    const cmp = (invA?.cycleStartDate || '').localeCompare(invB?.cycleStartDate || '');
+    return cmp !== 0 ? cmp : a.invoiceId.localeCompare(b.invoiceId);
+  });
+
   // Déterminer s'il s'agit d'un paiement initial ou d'un versement complémentaire sur une échéance déjà partiellement réglée
   const primaryAlloc = normalizedAllocations[0];
   const isComplementary = normalizedAllocations.some((a) => a.previousPaid > 0);
@@ -389,6 +397,41 @@ export function computeFinancialReport(params: {
     totalOutstandingReceivables,
     cashInByMethod,
   };
+}
+
+/**
+ * Calcule le taux de recouvrement partagé entre Accueil, Finances et Rapports.
+ */
+export function computeCollectionRatePercent(
+  report: Pick<FinancialReportSummary, 'totalBilled' | 'netTuitionCashIn'>
+): number | null {
+  if (report.totalBilled <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((report.netTuitionCashIn / report.totalBilled) * 100)));
+}
+
+/**
+ * Répartit un montant disponible (espèces + crédit) en ordre chronologique (FIFO)
+ * sur une liste d'échéances ouvertes sélectionnées.
+ */
+export function distributeFundsAcrossInvoicesFifo(
+  openInvoices: Invoice[],
+  totalFunds: number
+): Record<string, number> {
+  const result: Record<string, number> = {};
+  let remaining = Math.max(0, Math.floor(totalFunds));
+  const sorted = [...openInvoices]
+    .filter((i) => i.status !== 'annulee' && i.remainingAmount > 0)
+    .sort((a, b) => a.cycleStartDate.localeCompare(b.cycleStartDate));
+
+  for (const inv of sorted) {
+    if (remaining <= 0) break;
+    const alloc = Math.min(remaining, inv.remainingAmount);
+    if (alloc > 0) {
+      result[inv.id] = alloc;
+      remaining -= alloc;
+    }
+  }
+  return result;
 }
 
 export function getSuggestedOpeningCashBalance(closings: CashClosing[]): number {

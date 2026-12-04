@@ -59,11 +59,11 @@ export const FirstRunWizard: React.FC = () => {
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
-            className="h-16 w-auto object-contain rounded-lg self-start"
+            className="h-14 w-auto object-contain rounded-lg self-start border border-slate-200 bg-white p-0.5"
             referrerPolicy="no-referrer"
           />
           <div>
-            <h1 className="text-xl font-bold text-[#0B254E]">
+            <h1 className="text-xl font-bold text-slate-900">
               Mise en service initiale de CAP SAVOIR MANAGER
             </h1>
             <p className="text-sm text-slate-600 mt-1">
@@ -162,8 +162,8 @@ export const FirstRunWizard: React.FC = () => {
           </div>
 
           <div className="cs-inset p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#0B254E] uppercase tracking-wider">
-              <Clock className="w-4 h-4 text-[#F26B0A]" />
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#0F5E59]">
+              <Clock className="w-4 h-4 text-[#0F5E59]" />
               Configuration automatique créée à l’initialisation
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-700">
@@ -187,7 +187,7 @@ export const FirstRunWizard: React.FC = () => {
           </div>
 
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
               {error}
             </div>
           )}
@@ -200,7 +200,7 @@ export const FirstRunWizard: React.FC = () => {
             <button
               type="submit"
               disabled={submitting}
-              className="cs-btn min-h-[46px] bg-[#F26B0A] px-6 py-3 text-sm text-white hover:bg-[#e06106]"
+              className="cs-btn min-h-[46px] bg-[#0F5E59] px-6 py-3 text-sm text-white hover:bg-[#0B4642]"
             >
               <CheckCircle2 className="w-4 h-4" />
               {submitting ? 'Initialisation...' : 'Valider et ouvrir le centre'}

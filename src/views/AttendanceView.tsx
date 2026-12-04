@@ -1,24 +1,60 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCheck, Clock, History, ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  CalendarClock,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  History,
+  X,
+} from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { addDaysToIsoDate, formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
-import type { AttendanceStatus } from '../types/domain';
+import { resolveScheduleForDate, resolveSessionForGroupDate } from '../engine/groupEngine';
+import type { AttendanceStatus, SessionStatus } from '../types/domain';
 
 const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
   { value: 'present', label: 'Présent', activeCls: 'bg-emerald-700 text-white border-emerald-700' },
   { value: 'en_retard', label: 'Retard', activeCls: 'bg-amber-600 text-white border-amber-600' },
   { value: 'absent_justifie', label: 'Abs. just.', activeCls: 'bg-blue-700 text-white border-blue-700' },
-  { value: 'absent_non_justifie', label: 'Abs. injust.', activeCls: 'bg-red-700 text-white border-red-700' },
+  {
+    value: 'absent_non_justifie',
+    label: 'Abs. injust.',
+    activeCls: 'bg-red-700 text-white border-red-700',
+  },
+];
+
+const STATUS_LABELS_FR: Record<AttendanceStatus, string> = {
+  present: 'Présent',
+  en_retard: 'Retard',
+  absent_justifie: 'Abs. justifié',
+  absent_non_justifie: 'Abs. non justifié',
+  non_pointe: 'Non pointé',
+};
+
+const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
+  prevue: 'Prévue',
+  realisee: 'Réalisée',
+  annulee: 'Annulée',
+  reportee: 'Reportée',
+  deplacee: 'Déplacée',
+};
+
+const QUICK_CORRECTION_REASONS = [
+  'Erreur de saisie',
+  'Arrivée tardive confirmée',
+  'Justificatif parent reçu',
 ];
 
 export const AttendanceView: React.FC = () => {
   const {
     groups,
+    groupScheduleHistory,
     students,
     sessions,
     attendances,
     attendanceCorrections,
-    ensureSessionsForRange,
+    ensureSessionForDate,
     markAttendance,
     markAllPresentForSession,
   } = useCapSavoir();
@@ -30,15 +66,45 @@ export const AttendanceView: React.FC = () => {
   );
 
   const [selectedDate, setSelectedDate] = useState(today);
-  const [selectedGroupId, setSelectedGroupId] = useState<string>(activeGroups[0]?.id || '');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [busyStudentId, setBusyStudentId] = useState<string | null>(null);
 
-  const currentGroupId = selectedGroupId || activeGroups[0]?.id || '';
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.groupId === currentGroupId && s.date === selectedDate) || null,
-    [sessions, currentGroupId, selectedDate]
-  );
+  // Demande explicite de motif lors de la modification d'un pointage déjà enregistré
+  const [pendingCorrection, setPendingCorrection] = useState<{
+    studentId: string;
+    studentName: string;
+    previousStatus: AttendanceStatus;
+    nextStatus: AttendanceStatus;
+  } | null>(null);
+  const [correctionReason, setCorrectionReason] = useState('Erreur de saisie');
+
+  const currentGroup = useMemo(() => {
+    return (
+      activeGroups.find((g) => g.id === selectedGroupId) ||
+      activeGroups[0] ||
+      null
+    );
+  }, [activeGroups, selectedGroupId]);
+
+  const currentGroupId = currentGroup?.id || '';
+
+  const activeSession = useMemo(() => {
+    if (!currentGroupId) return null;
+    return resolveSessionForGroupDate(sessions, currentGroupId, selectedDate) || null;
+  }, [sessions, currentGroupId, selectedDate]);
+
+  const regularScheduleInfo = useMemo(() => {
+    if (!currentGroup) return null;
+    const sched = resolveScheduleForDate(currentGroup, groupScheduleHistory, selectedDate);
+    const dow = new Date(Date.parse(`${selectedDate}T00:00:00Z`)).getUTCDay();
+    return {
+      isRegularDay: sched.days.includes(dow),
+      sched,
+    };
+  }, [currentGroup, groupScheduleHistory, selectedDate]);
 
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
@@ -73,38 +139,39 @@ export const AttendanceView: React.FC = () => {
   const sessionRollSummary = useMemo(() => {
     let present = 0;
     let late = 0;
-    let absent = 0;
+    let absentJust = 0;
+    let absentUnjust = 0;
     let unmarked = 0;
     for (const stu of groupStudents) {
       const st = attendanceByStudentId.get(stu.id)?.status;
       if (st === 'present') present += 1;
       else if (st === 'en_retard') late += 1;
-      else if (st === 'absent_justifie' || st === 'absent_non_justifie') absent += 1;
+      else if (st === 'absent_justifie') absentJust += 1;
+      else if (st === 'absent_non_justifie') absentUnjust += 1;
       else unmarked += 1;
     }
-    return { present, late, absent, unmarked };
+    return { present, late, absentJust, absentUnjust, unmarked };
   }, [groupStudents, attendanceByStudentId]);
 
-  const handleEnsureSessionForDate = async () => {
+  const handleOpenSessionForDate = async () => {
+    if (!currentGroupId || creatingSession) return;
     setCreatingSession(true);
+    setFeedback(null);
     try {
-      const created = await ensureSessionsForRange(selectedDate, selectedDate);
-      if (created === 0) {
-        setFeedback(
-          'Aucune séance régulière prévue à cette date pour ce groupe selon son horaire. Vous pouvez planifier une séance exceptionnelle dans Groupes.'
-        );
-      } else {
-        setFeedback('Séance créée selon l’horaire du groupe.');
-      }
+      const sess = await ensureSessionForDate(currentGroupId, selectedDate);
+      setFeedback(
+        `Séance ${sess.groupCode} du ${formatDateFr(selectedDate)} (${sess.startTime}–${sess.endTime}) prête pour le pointage.`
+      );
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Erreur lors de la création de la séance.');
+      setFeedback(err instanceof Error ? err.message : 'Erreur lors de l’ouverture de la séance.');
     } finally {
       setCreatingSession(false);
     }
   };
 
-  const handleMarkOne = async (studentId: string, status: AttendanceStatus) => {
-    if (!activeSession) return;
+  const executeMark = async (studentId: string, status: AttendanceStatus, reason?: string) => {
+    if (!activeSession || busyStudentId === studentId) return;
+    setBusyStudentId(studentId);
     try {
       const res = await markAttendance({
         sessionId: activeSession.id,
@@ -112,6 +179,7 @@ export const AttendanceView: React.FC = () => {
         studentId,
         date: selectedDate,
         status,
+        correctionReason: reason,
       });
       if (res.queuedOffline) {
         setFeedback('Pointage enregistré hors ligne (en attente de confirmation serveur).');
@@ -122,11 +190,40 @@ export const AttendanceView: React.FC = () => {
           ? err.message.replace(/^CONFLICT:/, 'Conflit de synchronisation : ')
           : 'Erreur lors du pointage.'
       );
+    } finally {
+      setBusyStudentId(null);
     }
   };
 
-  const handleMarkAll = async () => {
+  const handleMarkClick = (studentId: string, nextStatus: AttendanceStatus) => {
     if (!activeSession) return;
+    const existing = attendanceByStudentId.get(studentId);
+    if (existing && existing.status !== 'non_pointe' && existing.status !== nextStatus) {
+      const stu = studentById.get(studentId);
+      setPendingCorrection({
+        studentId,
+        studentName: stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : studentId,
+        previousStatus: existing.status,
+        nextStatus,
+      });
+      setCorrectionReason('Erreur de saisie');
+      return;
+    }
+    void executeMark(studentId, nextStatus);
+  };
+
+  const handleConfirmCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingCorrection) return;
+    const reason = correctionReason.trim() || 'Correction de pointage';
+    const target = pendingCorrection;
+    setPendingCorrection(null);
+    await executeMark(target.studentId, target.nextStatus, reason);
+  };
+
+  const handleMarkAll = async () => {
+    if (!activeSession || markingAll) return;
+    setMarkingAll(true);
     try {
       const res = await markAllPresentForSession(activeSession);
       setFeedback(
@@ -138,26 +235,34 @@ export const AttendanceView: React.FC = () => {
           ? err.message.replace(/^CONFLICT:/, 'Conflit de synchronisation : ')
           : 'Erreur lors du pointage groupé.'
       );
+    } finally {
+      setMarkingAll(false);
     }
   };
+
+  const canMarkSession =
+    activeSession &&
+    activeSession.status !== 'annulee' &&
+    activeSession.status !== 'reportee';
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[#0B254E]">Présences</h1>
+          <h1 className="text-xl font-bold text-slate-900">Présences</h1>
           <p className="text-xs text-slate-500">
             Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
           </p>
         </div>
-        {activeSession && activeSession.status !== 'annulee' && groupStudents.length > 0 && (
+        {canMarkSession && groupStudents.length > 0 && (
           <button
             type="button"
+            disabled={markingAll}
             onClick={handleMarkAll}
-            className="cs-btn min-h-[44px] bg-emerald-700 px-4 text-xs text-white hover:bg-emerald-800 shadow-xs"
+            className="cs-btn min-h-[42px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642] disabled:opacity-60"
           >
             <CheckCheck className="w-4 h-4" />
-            Tous présents ({groupStudents.length})
+            {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
           </button>
         )}
       </div>
@@ -205,7 +310,7 @@ export const AttendanceView: React.FC = () => {
                   setSelectedDate(today);
                   setFeedback(null);
                 }}
-                className="cs-btn min-h-[42px] border border-slate-300 bg-slate-50 px-3 text-xs text-[#0B254E] hover:bg-slate-100"
+                className="cs-btn min-h-[42px] border border-slate-300 bg-slate-50 px-3 text-xs text-[#0F5E59] hover:bg-slate-100"
               >
                 Aujourd’hui
               </button>
@@ -246,32 +351,83 @@ export const AttendanceView: React.FC = () => {
 
       {!activeSession ? (
         <div className="cs-panel p-8 text-center space-y-3">
-          <p className="text-sm text-slate-700 font-medium">
-            Aucune séance initialisée pour ce groupe le {formatDateFr(selectedDate)}.
+          <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#0F5E59]/10 text-[#0F5E59]">
+            <CalendarClock className="w-5 h-5" />
+          </div>
+          <p className="text-sm text-slate-900 font-semibold">
+            Aucune séance initialisée pour {currentGroup?.code || 'ce groupe'} le {formatDateFr(selectedDate)}.
           </p>
+          {regularScheduleInfo && (
+            <p className="text-xs text-slate-500">
+              {regularScheduleInfo.isRegularDay
+                ? `Séance régulière prévue selon l’horaire (${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}).`
+                : 'Jour hors horaire régulier : vous pouvez tout de même ouvrir une séance exceptionnelle ou de rattrapage.'}
+            </p>
+          )}
           <button
             type="button"
-            disabled={creatingSession}
-            onClick={handleEnsureSessionForDate}
-            className="cs-btn min-h-[44px] bg-[#0B254E] px-5 text-xs text-white hover:bg-[#0B254E]/90"
+            disabled={creatingSession || !currentGroupId}
+            onClick={handleOpenSessionForDate}
+            className="cs-btn min-h-[42px] bg-[#0F5E59] px-5 text-xs text-white hover:bg-[#0B4642] disabled:opacity-60"
           >
-            {creatingSession ? 'Vérification...' : 'Charger / créer la séance du jour'}
+            {creatingSession ? 'Ouverture en cours...' : 'Ouvrir la séance du jour'}
           </button>
         </div>
       ) : activeSession.status === 'annulee' ? (
-        <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 text-sm text-amber-950">
-          Cette séance du {formatDateFr(selectedDate)} a été <strong>annulée</strong> ({activeSession.reason || 'Fermeture'}). Elle est automatiquement exclue des taux de présence.
+        <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 text-sm text-amber-950">
+          Cette séance du {formatDateFr(selectedDate)} a été <strong>annulée</strong> (
+          {activeSession.reason || 'Fermeture'}). Elle est automatiquement exclue des taux de présence.
+        </div>
+      ) : activeSession.status === 'reportee' ? (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 space-y-3 text-sm text-amber-950">
+          <p>
+            Cette séance du {formatDateFr(selectedDate)} a été <strong>reportée</strong> (
+            {activeSession.reason || 'Report exceptionnel'}).
+          </p>
+          {activeSession.rescheduledToDate && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDate(activeSession.rescheduledToDate!);
+                setFeedback(null);
+              }}
+              className="cs-btn min-h-[40px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642]"
+            >
+              Aller à la séance reportée ({formatDateFr(activeSession.rescheduledToDate)})
+            </button>
+          )}
         </div>
       ) : (
         <div className="cs-panel overflow-hidden">
-          {groupStudents.length > 0 && (
-            <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
-              <span className="font-semibold text-emerald-700">{sessionRollSummary.present} présent(s)</span>
-              <span className="font-semibold text-amber-700">{sessionRollSummary.late} retard(s)</span>
-              <span className="font-semibold text-red-700">{sessionRollSummary.absent} absent(s)</span>
-              <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
+          <div className="px-4 py-3 bg-slate-50/75 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <span>
+                {activeSession.groupCode} · {formatDateFr(activeSession.date)} ({activeSession.startTime}–
+                {activeSession.endTime})
+              </span>
+              {activeSession.room && <span className="text-slate-500 font-normal">· {activeSession.room}</span>}
+              <span className="font-mono text-[11px] text-[#0F5E59] font-semibold">
+                · {SESSION_STATUS_LABELS[activeSession.status]}
+              </span>
             </div>
-          )}
+            {groupStudents.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                <span className="font-semibold text-emerald-700">
+                  {sessionRollSummary.present} présent(s)
+                </span>
+                <span className="font-semibold text-amber-700">
+                  {sessionRollSummary.late} retard(s)
+                </span>
+                <span className="font-semibold text-blue-700">
+                  {sessionRollSummary.absentJust} abs. just.
+                </span>
+                <span className="font-semibold text-red-700">
+                  {sessionRollSummary.absentUnjust} abs. injust.
+                </span>
+                <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
+              </div>
+            )}
+          </div>
           <div className="divide-y divide-slate-100">
             {groupStudents.length === 0 ? (
               <p className="p-6 text-center text-sm text-slate-500">
@@ -281,6 +437,7 @@ export const AttendanceView: React.FC = () => {
               groupStudents.map((stu) => {
                 const record = attendanceByStudentId.get(stu.id);
                 const currentStatus = record?.status || 'non_pointe';
+                const rowBusy = busyStudentId === stu.id;
                 return (
                   <div
                     key={stu.id}
@@ -314,8 +471,9 @@ export const AttendanceView: React.FC = () => {
                           <button
                             key={opt.value}
                             type="button"
-                            onClick={() => handleMarkOne(stu.id, opt.value)}
-                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                            disabled={rowBusy}
+                            onClick={() => handleMarkClick(stu.id, opt.value)}
+                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                               active
                                 ? opt.activeCls
                                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
@@ -338,24 +496,91 @@ export const AttendanceView: React.FC = () => {
       {attendanceCorrections.length > 0 && (
         <div className="cs-panel p-5">
           <div className="flex items-center gap-2 mb-3">
-            <History className="w-4 h-4 text-[#0B254E]" />
-            <h2 className="text-sm font-bold text-[#0B254E]">
+            <History className="w-4 h-4 text-[#0F5E59]" />
+            <h2 className="text-sm font-bold text-slate-900">
               Historique des corrections de pointage
             </h2>
           </div>
           <div className="divide-y divide-slate-100 text-xs">
-            {attendanceCorrections.slice(0, 8).map((c) => {
+            {[...attendanceCorrections].slice(0, 10).map((c) => {
               const stu = studentById.get(c.studentId);
               return (
-                <div key={c.id} className="flex items-center justify-between py-2.5">
+                <div key={c.id} className="flex items-center justify-between py-2.5 gap-3">
                   <span>
                     <strong>{stu ? `${stu.firstName} ${stu.lastName}` : c.studentId}</strong> :{' '}
-                    {c.previousStatus} → {c.newStatus} ({c.reason})
+                    {STATUS_LABELS_FR[c.previousStatus as AttendanceStatus] || c.previousStatus} →{' '}
+                    {STATUS_LABELS_FR[c.newStatus as AttendanceStatus] || c.newStatus} ({c.reason})
                   </span>
-                  <span className="text-slate-400">{c.correctedBy}</span>
+                  <span className="text-slate-400 shrink-0">{c.correctedBy}</span>
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Modal motif de correction d'un pointage existant */}
+      {pendingCorrection && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Motif de correction</h3>
+              <button
+                type="button"
+                onClick={() => setPendingCorrection(null)}
+                className="p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Modification pour <strong>{pendingCorrection.studentName}</strong> :{' '}
+              <strong>{STATUS_LABELS_FR[pendingCorrection.previousStatus]}</strong> →{' '}
+              <strong>{STATUS_LABELS_FR[pendingCorrection.nextStatus]}</strong>
+            </p>
+            <form onSubmit={handleConfirmCorrection} className="space-y-3 text-xs">
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_CORRECTION_REASONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setCorrectionReason(r)}
+                    className={`min-h-[32px] px-2.5 rounded-lg border cursor-pointer ${
+                      correctionReason === r
+                        ? 'bg-[#0F5E59] text-white border-[#0F5E59]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Motif écrit *</label>
+                <input
+                  required
+                  value={correctionReason}
+                  onChange={(e) => setCorrectionReason(e.target.value)}
+                  placeholder="Préciser la raison de la correction"
+                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingCorrection(null)}
+                  className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="cs-btn min-h-[38px] bg-[#0F5E59] px-4 text-white hover:bg-[#0B4642]"
+                >
+                  Confirmer la correction
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

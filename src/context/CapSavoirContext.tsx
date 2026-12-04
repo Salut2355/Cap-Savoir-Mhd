@@ -85,7 +85,12 @@ import {
   validateFamilyGroupedEntries,
   type AllocationSelection,
 } from '../engine/financeEngine';
-import { INITIAL_GROUPS_SEED, resolveScheduleForDate } from '../engine/groupEngine';
+import {
+  INITIAL_GROUPS_SEED,
+  resolveScheduleForDate,
+  resolveSessionForGroupDate,
+  validateGroupLevelCompatibility,
+} from '../engine/groupEngine';
 import type {
   AcademicLevel,
   AttendanceCorrection,
@@ -326,6 +331,7 @@ export interface CapSavoirContextValue {
     reason: string;
   }) => Promise<void>;
   ensureSessionsForRange: (dateStart: string, dateEnd: string) => Promise<number>;
+  ensureSessionForDate: (groupId: string, date: string) => Promise<CourseSession>;
   updateSessionStatus: (input: {
     sessionId: string;
     status: SessionStatus;
@@ -534,6 +540,19 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [offlineQueue, setOfflineQueue] = useState<OfflineOperation[]>([]);
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [pendingServerIds, setPendingServerIds] = useState<Set<string>>(new Set());
+  const [optimisticPaymentSnapshots, setOptimisticPaymentSnapshots] = useState<
+    Record<
+      string,
+      {
+        payment: Payment;
+        allocations: PaymentAllocation[];
+        invoiceUpdates: Record<
+          string,
+          { amountPaid: number; remainingAmount: number; status: Invoice['status'] }
+        >;
+      }
+    >
+  >({});
 
   // Drive backup state
   const [driveTokenActive, setDriveTokenActive] = useState<boolean>(!!getCachedDriveToken());
@@ -1871,6 +1890,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       forceAllowDuplicate?: boolean;
     }): Promise<Student> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (!input.groupId) {
+        throw new Error('Veuillez sélectionner un groupe compatible avec le niveau de l’élève.');
+      }
+      const targetGroup = groups.find((g) => g.id === input.groupId);
+      const compat = validateGroupLevelCompatibility(input.level, targetGroup);
+      if (!compat.ok) {
+        throw new Error(compat.message);
+      }
+
       await ensureDeviceRegisteredForWrite();
       const normName = normalizeName(input.firstName, input.lastName);
       const normGuardianPhone = normalizePhone(input.guardianPhone);
@@ -1982,6 +2010,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         ),
         deviceId,
       };
+
+      if (updates.groupId !== undefined || updates.level !== undefined) {
+        if (!merged.groupId) {
+          throw new Error('Veuillez sélectionner un groupe compatible avec le niveau de l’élève.');
+        }
+        const targetGroup = groups.find((g) => g.id === merged.groupId);
+        const compat = validateGroupLevelCompatibility(merged.level, targetGroup);
+        if (!compat.ok) {
+          throw new Error(compat.message);
+        }
+      }
 
       const batch = writeBatch(db);
       batch.update(
@@ -2344,6 +2383,51 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [ensureSessionsForRangeInternal]
   );
 
+  const ensureSessionForDate = useCallback(
+    async (groupId: string, date: string): Promise<CourseSession> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const existing = resolveSessionForGroupDate(sessions, groupId, date);
+      if (existing) {
+        if (existing.status === 'annulee' || existing.status === 'reportee') {
+          throw new Error(
+            `Une séance ${existing.status === 'annulee' ? 'annulée' : 'reportée'} existe déjà pour ${existing.groupCode} le ${date}. Gérez-la dans Groupes & Séances.`
+          );
+        }
+        return existing;
+      }
+      const grp = groups.find((g) => g.id === groupId);
+      if (!grp || grp.isArchived) {
+        throw new Error('Groupe introuvable ou archivé.');
+      }
+      await ensureDeviceRegisteredForWrite();
+      const sched = resolveScheduleForDate(grp, groupScheduleHistory, date);
+      const sessionId = `sess_${grp.id}_${date.replace(/-/g, '')}`;
+      const newSession: CourseSession = {
+        id: sessionId,
+        tenantId: TENANT_ID,
+        groupId: grp.id,
+        groupCode: grp.code,
+        date,
+        startTime: sched.startTime,
+        endTime: sched.endTime,
+        room: sched.room,
+        status: 'prevue',
+        deviceId,
+      };
+      await setDoc(
+        doc(db, 'sessions', sessionId),
+        stripUndefined({
+          ...newSession,
+          id: undefined,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      return newSession;
+    },
+    [user, deviceId, sessions, groups, groupScheduleHistory, ensureDeviceRegisteredForWrite]
+  );
+
   const updateSessionStatus = useCallback(
     async (input: {
       sessionId: string;
@@ -2358,6 +2442,31 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await ensureDeviceRegisteredForWrite();
       const sess = sessions.find((s) => s.id === input.sessionId);
       if (!sess) throw new Error('Séance introuvable.');
+
+      if (input.status === 'reportee') {
+        if (!input.rescheduledToDate) {
+          throw new Error('Veuillez choisir une date de report.');
+        }
+        if (input.rescheduledToDate === sess.date) {
+          throw new Error('La date de report doit être différente de la date initiale de la séance.');
+        }
+        const conflictSession = resolveSessionForGroupDate(
+          sessions,
+          sess.groupId,
+          input.rescheduledToDate
+        );
+        if (
+          conflictSession &&
+          conflictSession.id !== sess.id &&
+          (conflictSession.status === 'prevue' ||
+            conflictSession.status === 'realisee' ||
+            conflictSession.status === 'deplacee')
+        ) {
+          throw new Error(
+            `Le groupe ${sess.groupCode} a déjà une séance active le ${input.rescheduledToDate}. Choisissez une autre date.`
+          );
+        }
+      }
 
       const batch = writeBatch(db);
       batch.update(
@@ -2483,12 +2592,19 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await verifyExpressGate();
 
       const opRef = doc(db, 'operations', payload.operationId);
-      const createdPayment = await runTransaction(db, async (tx) => {
+      const txResult = await runTransaction(db, async (tx) => {
         const existingOp = await tx.get(opRef);
         if (existingOp.exists()) {
           const existingPaySnap = await tx.get(doc(db, 'payments', payload.paymentId));
           if (existingPaySnap.exists()) {
-            return { ...(existingPaySnap.data() as Payment), id: existingPaySnap.id };
+            return {
+              payDoc: { ...(existingPaySnap.data() as Payment), id: existingPaySnap.id },
+              createdAllocs: [] as PaymentAllocation[],
+              invUpdates: {} as Record<
+                string,
+                { amountPaid: number; remainingAmount: number; status: Invoice['status'] }
+              >,
+            };
           }
           throw new Error('Opération déjà enregistrée côté serveur.');
         }
@@ -2555,6 +2671,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           })
         );
 
+        const createdAllocs: PaymentAllocation[] = [];
+        const invUpdates: Record<
+          string,
+          { amountPaid: number; remainingAmount: number; status: Invoice['status'] }
+        > = {};
+
         for (const alloc of plan.normalizedAllocations) {
           tx.update(doc(db, 'invoices', alloc.invoiceId), {
             amountPaid: alloc.newPaid,
@@ -2563,7 +2685,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             deviceId,
             updatedAt: serverTimestamp(),
           });
+          invUpdates[alloc.invoiceId] = {
+            amountPaid: alloc.newPaid,
+            remainingAmount: alloc.newRemaining,
+            status: alloc.newStatus,
+          };
           const allocId = makeId('pal');
+          const allocDoc: PaymentAllocation = {
+            id: allocId,
+            tenantId: TENANT_ID,
+            paymentId: payload.paymentId,
+            invoiceId: alloc.invoiceId,
+            studentId: payload.studentId,
+            amountAllocated: alloc.amountAllocated,
+            allocationSource: 'payment',
+            deviceId,
+          };
+          createdAllocs.push(allocDoc);
           tx.set(doc(db, 'paymentAllocations', allocId), {
             tenantId: TENANT_ID,
             paymentId: payload.paymentId,
@@ -2612,23 +2750,35 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           createdAt: serverTimestamp(),
         });
 
-        return payDoc;
+        return { payDoc, createdAllocs, invUpdates };
       });
+
+      if (txResult.createdAllocs.length > 0) {
+        setOptimisticPaymentSnapshots((prev) => ({
+          ...prev,
+          [payload.paymentId]: {
+            payment: txResult.payDoc,
+            allocations: txResult.createdAllocs,
+            invoiceUpdates: txResult.invUpdates,
+          },
+        }));
+      }
 
       const stu = students.find((s) => s.id === payload.studentId);
       if (stu) {
-        const updatedInvs = invoices.map((inv) => {
-          const match = payload.allocations.find((a) => a.invoiceId === inv.id);
-          if (!match) return inv;
-          const nextPaid = inv.amountPaid + match.amount;
-          const nextRem = inv.amountDue - nextPaid;
-          return {
-            ...inv,
-            amountPaid: nextPaid,
-            remainingAmount: nextRem,
-            status: (nextRem === 0 ? 'payee' : 'partielle') as Invoice['status'],
-          };
-        });
+        const updatedInvs =
+          Object.keys(txResult.invUpdates).length > 0
+            ? invoices.map((inv) => {
+                const patch = txResult.invUpdates[inv.id];
+                if (!patch) return inv;
+                return {
+                  ...inv,
+                  amountPaid: patch.amountPaid,
+                  remainingAmount: patch.remainingAmount,
+                  status: patch.status,
+                };
+              })
+            : invoices;
         await syncStudentStandingFromInvoices(stu, updatedInvs);
       }
 
@@ -2639,7 +2789,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Encaissement ${payload.receiptNumber} (${payload.cashReceived} FCFA) pour ${stu ? `${stu.firstName} ${stu.lastName}` : payload.studentId}`,
       });
 
-      return createdPayment;
+      return txResult.payDoc;
     },
     [
       user,
@@ -2670,12 +2820,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!user || !deviceId) throw new Error('Non authentifié.');
       const opRef = doc(db, 'operations', payload.operationId);
       const attRef = doc(db, 'attendances', payload.attendanceId);
+      const sessRef = doc(db, 'sessions', payload.sessionId);
 
       await runTransaction(db, async (tx) => {
+        // Toujours exécuter TOUTES les lectures tx.get() avant toute écriture Firestore
         const existingOp = await tx.get(opRef);
         if (existingOp.exists()) return;
 
         const existingAttSnap = await tx.get(attRef);
+        const sessSnap = await tx.get(sessRef);
+
         if (!existingAttSnap.exists()) {
           tx.set(
             attRef,
@@ -2730,8 +2884,6 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         // Also mark session as 'realisee' if currently 'prevue'
-        const sessRef = doc(db, 'sessions', payload.sessionId);
-        const sessSnap = await tx.get(sessRef);
         if (sessSnap.exists() && (sessSnap.data() as CourseSession).status === 'prevue') {
           tx.update(sessRef, {
             status: 'realisee',
@@ -3378,6 +3530,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       await verifyExpressGate();
       await runTransaction(db, async (tx) => {
+        const opRef = doc(db, 'operations', operationId);
+        if ((await tx.get(opRef)).exists()) return;
         tx.set(
           doc(db, 'expenses', expenseId),
           stripUndefined({
@@ -3387,7 +3541,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           })
         );
-        tx.set(doc(db, 'operations', operationId), {
+        tx.set(opRef, {
           tenantId: TENANT_ID,
           operationId,
           operationType: 'expense_create',
@@ -3474,6 +3628,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       await verifyExpressGate();
       await runTransaction(db, async (tx) => {
+        const opRef = doc(db, 'operations', operationId);
+        if ((await tx.get(opRef)).exists()) return;
         tx.set(
           doc(db, 'otherRevenues', revenueId),
           stripUndefined({
@@ -3483,7 +3639,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           })
         );
-        tx.set(doc(db, 'operations', operationId), {
+        tx.set(opRef, {
           tenantId: TENANT_ID,
           operationId,
           operationType: 'revenue_create',
@@ -3808,6 +3964,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await verifyExpressGate();
 
       await runTransaction(db, async (tx) => {
+        const opRef = doc(db, 'operations', operationId);
+        if ((await tx.get(opRef)).exists()) return;
         tx.set(
           doc(db, 'parentReminders', reminderId),
           stripUndefined({
@@ -3816,7 +3974,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             createdAt: serverTimestamp(),
           })
         );
-        tx.set(doc(db, 'operations', operationId), {
+        tx.set(opRef, {
           tenantId: TENANT_ID,
           operationId,
           operationType: 'reminder_create',
@@ -4498,58 +4656,197 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [user, deviceId, ensureDeviceRegisteredForWrite, buildAllCollectionsPayload, writeAuditLog]
   );
 
-  // Merge offline pending operations with live collections for transparent provisional UI rendering
-  const mergedPayments = useMemo(() => {
-    const offlinePayments = offlineQueue
-      .filter((o) => o.kind === 'payment_create')
-      .map((o) => {
-        const p = o.payload as {
-          paymentId: string;
-          receiptNumber: string;
-          studentId: string;
-          cashReceived: number;
-          creditToUse: number;
-          method: PaymentMethod;
-          externalRef?: string;
-          paymentDate: string;
-          paymentDateTimeAbidjan: string;
-          notes?: string;
-        };
-        return {
-          id: p.paymentId,
-          tenantId: TENANT_ID,
-          receiptNumber: p.receiptNumber,
-          studentId: p.studentId,
-          paymentType: 'initial' as const,
-          primaryInvoiceId: '',
-          amountCashReceived: p.cashReceived,
-          creditApplied: p.creditToUse,
-          totalSettled: p.cashReceived + p.creditToUse,
-          overpaymentCreditGenerated: 0,
-          refundedAmount: 0,
-          method: p.method,
-          externalRef: p.externalRef,
-          paymentDate: p.paymentDate,
-          paymentDateTimeAbidjan: p.paymentDateTimeAbidjan,
-          printCount: 1,
-          status: 'valide' as const,
-          notes: p.notes,
-          operationId: o.operationId,
-          deviceId: deviceId || 'local',
-          createdBy: user?.email || OWNER_EMAIL,
-          pendingServer: true,
-        } satisfies Payment;
-      })
-      .filter((op) => !payments.some((live) => live.id === op.id));
+  // Merge offline pending & optimistic online payment operations with live financial collections
+  const mergedFinancialState = useMemo(() => {
+    const invoiceMap = new Map<string, Invoice>(invoices.map((inv) => [inv.id, { ...inv }]));
+    const creditMap = new Map<string, StudentCredit>(
+      studentCredits.map((c) => [c.id, { ...c }])
+    );
+    const livePaymentIds = new Set(payments.map((p) => p.id));
+    const liveAllocPaymentIds = new Set(paymentAllocations.map((a) => a.paymentId));
 
-    return [
-      ...offlinePayments,
-      ...payments.map((p) => ({
-        ...p,
-        pendingServer: pendingServerIds.has(p.id),
-      })),
-    ];
-  }, [offlineQueue, payments, pendingServerIds, deviceId, user]);
+    const extraPayments: Payment[] = [];
+    const extraAllocations: PaymentAllocation[] = [];
+
+    // 1. Optimistic online payments waiting for Firestore allocations/invoices snapshot
+    for (const [payId, snap] of Object.entries(optimisticPaymentSnapshots)) {
+      const syncedAllocs = liveAllocPaymentIds.has(payId);
+      const syncedPay = livePaymentIds.has(payId);
+      if (syncedAllocs && syncedPay) continue;
+
+      if (!syncedPay) {
+        extraPayments.push(snap.payment);
+      }
+      if (!syncedAllocs) {
+        for (const alloc of snap.allocations) {
+          extraAllocations.push(alloc);
+        }
+        for (const [invId, upd] of Object.entries(snap.invoiceUpdates)) {
+          const cur = invoiceMap.get(invId);
+          if (cur) {
+            invoiceMap.set(invId, {
+              ...cur,
+              amountPaid: Math.max(cur.amountPaid, upd.amountPaid),
+              remainingAmount: Math.min(cur.remainingAmount, upd.remainingAmount),
+              status: upd.status,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Offline queued payments (calculate exact paymentType, primaryInvoiceId, allocations & invoice balances)
+    for (const o of offlineQueue) {
+      if (o.kind !== 'payment_create') continue;
+      const p = o.payload as {
+        paymentId: string;
+        receiptNumber: string;
+        studentId: string;
+        cashReceived: number;
+        creditToUse: number;
+        allocations: AllocationSelection[];
+        method: PaymentMethod;
+        externalRef?: string;
+        paymentDate: string;
+        paymentDateTimeAbidjan: string;
+        notes?: string;
+      };
+      if (livePaymentIds.has(p.paymentId)) continue;
+
+      let paymentType: Payment['paymentType'] = 'initial';
+      let primaryInvoiceId = p.allocations[0]?.invoiceId || '';
+      let overpaymentCreditGenerated = 0;
+
+      try {
+        const stuInvs = Array.from(invoiceMap.values()).filter(
+          (i) => i.studentId === p.studentId
+        );
+        const stuCreds = Array.from(creditMap.values()).filter(
+          (c) => c.studentId === p.studentId && c.status === 'disponible' && c.remainingAmount > 0
+        );
+        const plan = buildValidatedPaymentPlan({
+          studentId: p.studentId,
+          studentInvoices: stuInvs,
+          availableCredits: stuCreds,
+          cashReceived: p.cashReceived,
+          creditToUse: p.creditToUse,
+          allocations: p.allocations,
+        });
+        paymentType = plan.paymentType;
+        primaryInvoiceId = plan.primaryInvoiceId;
+        overpaymentCreditGenerated = plan.overpaymentCreditGenerated;
+
+        for (const alloc of plan.normalizedAllocations) {
+          const curInv = invoiceMap.get(alloc.invoiceId);
+          if (curInv) {
+            invoiceMap.set(alloc.invoiceId, {
+              ...curInv,
+              amountPaid: alloc.newPaid,
+              remainingAmount: alloc.newRemaining,
+              status: alloc.newStatus,
+            });
+          }
+          extraAllocations.push({
+            id: `off_pal_${p.paymentId}_${alloc.invoiceId}`,
+            tenantId: TENANT_ID,
+            paymentId: p.paymentId,
+            invoiceId: alloc.invoiceId,
+            studentId: p.studentId,
+            amountAllocated: alloc.amountAllocated,
+            allocationSource: 'payment',
+            deviceId: deviceId || 'local',
+          });
+        }
+        for (const ded of plan.creditDeductions) {
+          const curCred = creditMap.get(ded.creditId);
+          if (curCred) {
+            creditMap.set(ded.creditId, {
+              ...curCred,
+              remainingAmount: ded.newRemaining,
+              status: ded.newStatus,
+            });
+          }
+        }
+        if (plan.overpaymentCreditGenerated > 0) {
+          const offCredId = `off_cred_${p.paymentId}`;
+          creditMap.set(offCredId, {
+            id: offCredId,
+            tenantId: TENANT_ID,
+            studentId: p.studentId,
+            sourcePaymentId: p.paymentId,
+            initialAmount: plan.overpaymentCreditGenerated,
+            remainingAmount: plan.overpaymentCreditGenerated,
+            status: 'disponible',
+            deviceId: deviceId || 'local',
+          });
+        }
+      } catch {
+        // Fallback minimal pour rendu si échéance modifiée avant synchro
+        for (const sel of p.allocations) {
+          if (sel.amount > 0) {
+            extraAllocations.push({
+              id: `off_pal_${p.paymentId}_${sel.invoiceId}`,
+              tenantId: TENANT_ID,
+              paymentId: p.paymentId,
+              invoiceId: sel.invoiceId,
+              studentId: p.studentId,
+              amountAllocated: sel.amount,
+              allocationSource: 'payment',
+              deviceId: deviceId || 'local',
+            });
+          }
+        }
+      }
+
+      extraPayments.push({
+        id: p.paymentId,
+        tenantId: TENANT_ID,
+        receiptNumber: p.receiptNumber,
+        studentId: p.studentId,
+        paymentType,
+        primaryInvoiceId,
+        amountCashReceived: p.cashReceived,
+        creditApplied: p.creditToUse,
+        totalSettled: p.cashReceived + p.creditToUse,
+        overpaymentCreditGenerated,
+        refundedAmount: 0,
+        method: p.method,
+        externalRef: p.externalRef,
+        paymentDate: p.paymentDate,
+        paymentDateTimeAbidjan: p.paymentDateTimeAbidjan,
+        printCount: 1,
+        status: 'valide',
+        notes: p.notes,
+        operationId: o.operationId,
+        deviceId: deviceId || 'local',
+        createdBy: user?.email || OWNER_EMAIL,
+        pendingServer: true,
+      });
+    }
+
+    return {
+      invoices: Array.from(invoiceMap.values()),
+      studentCredits: Array.from(creditMap.values()),
+      payments: [
+        ...extraPayments,
+        ...payments.map((p) => ({
+          ...p,
+          pendingServer: pendingServerIds.has(p.id),
+        })),
+      ],
+      paymentAllocations: [...extraAllocations, ...paymentAllocations],
+    };
+  }, [
+    invoices,
+    studentCredits,
+    payments,
+    paymentAllocations,
+    optimisticPaymentSnapshots,
+    offlineQueue,
+    pendingServerIds,
+    deviceId,
+    user,
+  ]);
 
   const mergedAttendances = useMemo(() => {
     const offlineMap = new Map<string, AttendanceRecord>();
@@ -4844,10 +5141,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     sessions,
     attendances: mergedAttendances,
     attendanceCorrections,
-    invoices,
-    payments: mergedPayments,
-    paymentAllocations,
-    studentCredits,
+    invoices: mergedFinancialState.invoices,
+    payments: mergedFinancialState.payments,
+    paymentAllocations: mergedFinancialState.paymentAllocations,
+    studentCredits: mergedFinancialState.studentCredits,
     refunds,
     expenses: mergedExpenses,
     otherRevenues: mergedOtherRevenues,
@@ -4877,6 +5174,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     createGroup,
     updateGroupSchedule,
     ensureSessionsForRange,
+    ensureSessionForDate,
     updateSessionStatus,
     recordCenterClosure,
     markAttendance,

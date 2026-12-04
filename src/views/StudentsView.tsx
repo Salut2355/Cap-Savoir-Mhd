@@ -28,6 +28,7 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
+import { validateGroupLevelCompatibility } from '../engine/groupEngine';
 import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   ACADEMIC_LEVELS,
@@ -93,6 +94,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   const [search, setSearch] = useState('');
   const [filterScope, setFilterScope] = useState<'actifs' | 'a_signaler' | 'tous' | 'impayes' | 'archives'>('actifs');
   const [filterGroupId, setFilterGroupId] = useState<string>('ALL');
+  const [filterLevel, setFilterLevel] = useState<AcademicLevel | 'ALL'>('ALL');
 
   const [showForm, setShowForm] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -189,6 +191,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
           if (!st || st.totalBalanceDue <= 0) return false;
         }
         if (filterGroupId !== 'ALL' && s.groupId !== filterGroupId) return false;
+        if (filterLevel !== 'ALL' && s.level !== filterLevel) return false;
         if (!q) return true;
         return (
           s.firstName.toLowerCase().includes(q) ||
@@ -200,7 +203,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
         );
       })
       .sort((a, b) => a.lastName.localeCompare(b.lastName));
-  }, [students, filterScope, filterGroupId, search, standingByStudentId]);
+  }, [students, filterScope, filterGroupId, filterLevel, search, standingByStudentId, today]);
 
   const selectedStudent = students.find((s) => s.id === selectedStudentId) || null;
 
@@ -218,7 +221,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     setFirstName('');
     setLastName('');
     setLevel('CP1');
-    setGroupId(groups.find((g) => !g.isArchived)?.id || '');
+    const firstCompat = groups.find((g) => !g.isArchived && g.levels.includes('CP1'));
+    setGroupId(firstCompat?.id || '');
     setStatus('actif');
     setEnrollmentDate(today);
     setCourseStartDate(today);
@@ -259,7 +263,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     e.preventDefault();
     setFormError(null);
     if (!groupId) {
-      setFormError('Veuillez sélectionner un groupe.');
+      setFormError('Veuillez sélectionner un groupe compatible.');
+      return;
+    }
+    const targetGrp = groups.find((g) => g.id === groupId);
+    const compat = validateGroupLevelCompatibility(level, targetGrp);
+    if (!compat.ok) {
+      setFormError(compat.message);
       return;
     }
     setSaving(true);
@@ -439,72 +449,87 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[#0B254E]">Élèves ({filteredStudents.length})</h1>
-          <p className="text-xs text-slate-500">
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Élèves ({filteredStudents.length})</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
             Matricules uniques CS-AAAA-NNN, suivi de cycles individuels et historique conservé sans perte.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreateForm}
-          className="cs-btn min-h-[44px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106] shadow-xs"
+          className="cs-btn min-h-[42px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642]"
         >
           <Plus className="w-4 h-4" />
           Inscrire un élève
         </button>
       </div>
 
-      {/* Filters Bar */}
-      <div className="cs-panel p-3.5 flex flex-col xl:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Rechercher par nom, matricule, téléphone ou quartier..."
-            className="cs-input w-full min-h-[42px] pl-10 pr-3 text-sm"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="cs-seg">
-            {(
-              [
-                ['actifs', 'Suivis'],
-                ['a_signaler', `À signaler J-${leadDays}`],
-                ['impayes', 'Solde dû'],
-                ['archives', 'Partis / Archivés'],
-                ['tous', 'Tous'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilterScope(key)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                  filterScope === key
-                    ? 'bg-white text-[#0B254E] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+      {/* Filters & Scope Bar */}
+      <div className="cs-panel px-4 pt-3.5 pb-0 space-y-3">
+        <div className="flex flex-col md:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Rechercher par nom, matricule, téléphone ou quartier..."
+              className="cs-input w-full min-h-[40px] pl-10 pr-3 text-sm"
+            />
           </div>
 
-          <select
-            value={filterGroupId}
-            onChange={(e) => setFilterGroupId(e.target.value)}
-            className="cs-input min-h-[42px] px-3 text-xs font-semibold text-slate-700"
-          >
-            <option value="ALL">Tous les groupes</option>
-            {groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.code} — {g.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={filterLevel}
+              onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
+              className="cs-input min-h-[40px] px-3 text-xs font-semibold text-slate-700"
+            >
+              <option value="ALL">Tous niveaux</option>
+              {ACADEMIC_LEVELS.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={filterGroupId}
+              onChange={(e) => setFilterGroupId(e.target.value)}
+              className="cs-input min-h-[40px] px-3 text-xs font-semibold text-slate-700"
+            >
+              <option value="ALL">Tous les groupes</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.code} — {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-5 border-t border-slate-100 pt-1 overflow-x-auto no-scrollbar">
+          {(
+            [
+              ['actifs', 'Suivis'],
+              ['a_signaler', `À signaler J-${leadDays}`],
+              ['impayes', 'Solde dû'],
+              ['archives', 'Partis / Archivés'],
+              ['tous', 'Tous'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilterScope(key)}
+              className={`min-h-[38px] pb-2 pt-1.5 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                filterScope === key
+                  ? 'border-[#0F5E59] text-[#0F5E59]'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -526,7 +551,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 <button
                   type="button"
                   onClick={openCreateForm}
-                  className="cs-btn min-h-[40px] bg-[#F26B0A] px-4 text-xs text-white"
+                  className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-xs text-white"
                 >
                   <Plus className="w-4 h-4" />
                   Inscrire le premier élève
@@ -538,8 +563,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     setSearch('');
                     setFilterScope('tous');
                     setFilterGroupId('ALL');
+                    setFilterLevel('ALL');
                   }}
-                  className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3.5 text-xs text-[#0B254E] hover:bg-slate-50"
+                  className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3.5 text-xs text-[#0F5E59] hover:bg-slate-50"
                 >
                   Réinitialiser les filtres
                 </button>
@@ -560,7 +586,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     type="button"
                     onClick={() => setSelectedStudentId(s.id)}
                     className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/90 transition cursor-pointer ${
-                      isSelected ? 'bg-[#0B254E]/[0.04]' : ''
+                      isSelected ? 'bg-[#0F5E59]/[0.06] border-l-2 border-l-[#0F5E59]' : 'border-l-2 border-l-transparent'
                     }`}
                   >
                     <div className="min-w-0">
@@ -573,7 +599,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                         </span>
                         {hasApproaching && (
                           <span className="text-[11px] font-semibold text-amber-800 inline-flex items-center gap-1">
-                            · <BellRing className="w-3 h-3 text-[#F26B0A]" /> À signaler J-{leadDays}
+                            · <BellRing className="w-3 h-3 text-amber-700" /> À signaler J-{leadDays}
                           </span>
                         )}
                       </div>
@@ -590,7 +616,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     <div className="text-right shrink-0">
                       <p
                         className={`text-xs font-bold tabular-nums ${
-                          standing && standing.totalBalanceDue > 0 ? 'text-[#F26B0A]' : 'text-emerald-700'
+                          standing && standing.totalBalanceDue > 0 ? 'text-amber-700' : 'text-emerald-700'
                         }`}
                       >
                         {standing && standing.totalBalanceDue > 0
@@ -623,7 +649,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
               <button
                 type="button"
                 onClick={() => setSelectedStudentId(null)}
-                className="lg:hidden cs-btn min-h-[38px] border border-slate-200 bg-slate-50 px-3 text-xs text-[#0B254E] mb-1"
+                className="lg:hidden cs-btn min-h-[38px] border border-slate-200 bg-slate-50 px-3 text-xs text-[#0F5E59] mb-1"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Retour à la liste ({filteredStudents.length})
@@ -631,7 +657,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-xs font-mono text-slate-500">{selectedStudent.matricule}</p>
-                  <h2 className="text-lg font-bold text-[#0B254E]">
+                  <h2 className="text-lg font-bold text-slate-900">
                     {selectedStudent.firstName} {selectedStudent.lastName}
                   </h2>
                   <p className="text-xs text-slate-600 mt-0.5">
@@ -667,7 +693,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     onClick={() => setDossierTab(tId)}
                     className={`pb-2.5 border-b-2 transition cursor-pointer ${
                       dossierTab === tId
-                        ? 'border-[#F26B0A] text-[#0B254E]'
+                        ? 'border-[#0F5E59] text-[#0F5E59]'
                         : 'border-transparent text-slate-500 hover:text-slate-800'
                     }`}
                   >
@@ -706,7 +732,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                         {buildTelUrl(selectedStudent.guardianPhone) && (
                           <a
                             href={buildTelUrl(selectedStudent.guardianPhone)!}
-                            className="text-[11px] font-semibold text-[#0B254E] underline hover:no-underline"
+                            className="text-[11px] font-semibold text-[#0F5E59] underline hover:no-underline"
                           >
                             Appeler
                           </a>
@@ -742,7 +768,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     {selectedStudent.familyCode && (
                       <div className="col-span-2">
                         <span className="text-slate-500 block">Code famille / fratrie</span>
-                        <strong className="font-mono text-[#0B254E]">{selectedStudent.familyCode}</strong>
+                        <strong className="font-mono text-[#0F5E59]">{selectedStudent.familyCode}</strong>
                       </div>
                     )}
                     {selectedStudent.effectiveDepartureDate && (
@@ -753,12 +779,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   </div>
 
                   {selectedFamilySiblings.length > 0 && (
-                    <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-1.5">
+                    <div className="rounded-lg border border-emerald-200/80 bg-emerald-50/45 p-3 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#0B254E]">
+                        <span className="font-semibold text-[#0F5E59]">
                           Fratrie détectée ({selectedFamilySiblings.length + 1} élèves)
                         </span>
-                        <span className="font-bold text-[#0B254E] tabular-nums">
+                        <span className="font-bold text-[#0F5E59] tabular-nums">
                           Total foyer :{' '}
                           {formatFCFA(
                             [selectedStudent, ...selectedFamilySiblings].reduce(
@@ -776,7 +802,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                               key={sib.id}
                               type="button"
                               onClick={() => setSelectedStudentId(sib.id)}
-                              className="rounded-lg border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B254E] hover:bg-blue-50 cursor-pointer"
+                              className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F5E59] hover:bg-emerald-50 cursor-pointer"
                             >
                               {sib.firstName} {sib.lastName} ({sib.level})
                               {sibDue > 0 ? ` · ${formatFCFA(sibDue)}` : ' · À jour'}
@@ -953,10 +979,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   <div className="cs-inset p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-                        <Wallet className="w-4 h-4 text-[#0B254E]" />
+                        <Wallet className="w-4 h-4 text-[#0F5E59]" />
                         Solde restant dû
                       </span>
-                      <span className="text-sm font-bold text-[#F26B0A] tabular-nums">
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          (stStanding?.totalBalanceDue || 0) > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
                         {formatFCFA(stStanding?.totalBalanceDue || 0)}
                       </span>
                     </div>
@@ -966,7 +996,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           <button
                             type="button"
                             onClick={() => onOpenPaymentForStudent(selectedStudent.id)}
-                            className="cs-btn min-h-[36px] bg-[#F26B0A] px-3 text-xs text-white hover:bg-[#e06106]"
+                            className="cs-btn min-h-[36px] bg-[#0F5E59] px-3 text-xs text-white hover:bg-[#0B4642]"
                           >
                             <Wallet className="w-3.5 h-3.5" /> Encaisser cet élève
                           </button>
@@ -1007,7 +1037,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           <button
                             type="button"
                             onClick={() => handleCopyFamilyReminder(selectedStudent)}
-                            className="cs-btn min-h-[36px] border border-blue-300 bg-white px-3 text-xs text-[#0B254E] hover:bg-blue-50"
+                            className="cs-btn min-h-[36px] border border-emerald-200 bg-white px-3 text-xs text-[#0F5E59] hover:bg-emerald-50"
                           >
                             <Copy className="w-3.5 h-3.5" />
                             {copiedFamilyReminder ? 'Rappel fratrie copié !' : 'Copier fratrie'}
@@ -1018,8 +1048,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   </div>
 
                   {upcomingCycle && (
-                    <div className="rounded-xl bg-blue-50/70 p-3 space-y-0.5">
-                      <p className="font-semibold text-[#0B254E]">
+                    <div className="rounded-lg border border-emerald-200/70 bg-emerald-50/45 p-3 space-y-0.5">
+                      <p className="font-semibold text-[#0F5E59]">
                         Prochain signal & création d’échéance (J-{leadDays})
                       </p>
                       <p className="text-slate-700 tabular-nums">
@@ -1061,7 +1091,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           </div>
                           <div className="text-right tabular-nums shrink-0">
                             <p className="font-bold text-slate-900">{formatFCFA(inv.amountDue)}</p>
-                            <p className={inv.remainingAmount > 0 ? 'text-[#F26B0A]' : 'text-emerald-700'}>
+                            <p className={inv.remainingAmount > 0 ? 'text-amber-700 font-semibold' : 'text-emerald-700'}>
                               Reste : {formatFCFA(inv.remainingAmount)}
                             </p>
                           </div>
@@ -1131,12 +1161,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                       <button
                         type="submit"
                         disabled={remSaving}
-                        className="col-span-2 min-h-[34px] rounded-lg bg-[#0B254E] px-3 font-semibold text-white cursor-pointer disabled:opacity-60"
+                        className="col-span-2 min-h-[36px] rounded-lg bg-[#0F5E59] hover:bg-[#0B4642] px-3 font-semibold text-white cursor-pointer disabled:opacity-60"
                       >
                         {remSaving ? 'Enregistrement...' : 'Journaliser la relance'}
                       </button>
                     </form>
-                    {remFeedback && <p className="text-[11px] font-semibold text-[#0B254E]">{remFeedback}</p>}
+                    {remFeedback && <p className="text-[11px] font-semibold text-[#0F5E59]">{remFeedback}</p>}
                     {studentReminders.length > 0 && (
                       <div className="space-y-1.5 max-h-36 overflow-y-auto">
                         {studentReminders.map((r) => (
@@ -1185,12 +1215,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       {/* Create / Edit Student Modal */}
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+          <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <h2 className="text-base font-bold text-slate-900">
                 {editingStudent ? `Modifier ${editingStudent.firstName} ${editingStudent.lastName}` : 'Nouvelle inscription élève'}
               </h2>
-              <button type="button" onClick={() => setShowForm(false)} className="p-2 text-slate-500">
+              <button type="button" onClick={() => setShowForm(false)} className="p-2 text-slate-500 hover:text-slate-800 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1218,7 +1248,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Niveau *</label>
                   <select
                     value={level}
-                    onChange={(e) => setLevel(e.target.value as AcademicLevel)}
+                    onChange={(e) => {
+                      const nextLevel = e.target.value as AcademicLevel;
+                      setLevel(nextLevel);
+                      const curGrp = groups.find((g) => g.id === groupId && !g.isArchived);
+                      if (!curGrp || !curGrp.levels.includes(nextLevel)) {
+                        const firstCompat = groups.find(
+                          (g) => !g.isArchived && g.levels.includes(nextLevel)
+                        );
+                        setGroupId(firstCompat?.id || '');
+                      }
+                    }}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
                   >
                     {ACADEMIC_LEVELS.map((l) => (
@@ -1229,20 +1269,26 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Groupe *</label>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Groupe * (compatibilité niveau vérifiée)
+                  </label>
                   <select
                     value={groupId}
                     onChange={(e) => setGroupId(e.target.value)}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
                   >
-                    <option value="">Sélectionner...</option>
+                    <option value="">Sélectionner un groupe compatible...</option>
                     {groups
                       .filter((g) => !g.isArchived)
-                      .map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.code} — {g.name}
-                        </option>
-                      ))}
+                      .map((g) => {
+                        const compatible = g.levels.includes(level);
+                        return (
+                          <option key={g.id} value={g.id} disabled={!compatible}>
+                            {g.code} — {g.name} ({g.levels.join(', ')})
+                            {!compatible ? ' — Incompatible' : ''}
+                          </option>
+                        );
+                      })}
                   </select>
                 </div>
                 <div>
@@ -1376,14 +1422,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 <button
                   type="button"
                   onClick={() => setShowForm(false)}
-                  className="min-h-[42px] rounded-xl border border-slate-300 px-4 text-xs font-semibold text-slate-700"
+                  className="cs-btn min-h-[40px] border border-slate-300 px-4 text-xs text-slate-700 hover:bg-slate-50"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="min-h-[42px] rounded-xl bg-[#0B254E] px-5 text-xs font-semibold text-white hover:bg-[#0B254E]/90 cursor-pointer"
+                  className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-5 text-xs text-white"
                 >
                   {saving ? 'Enregistrement...' : 'Enregistrer'}
                 </button>
@@ -1396,8 +1442,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       {/* Departure Modal */}
       {departureModalStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-[#0B254E]">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
               Départ effectif — {departureModalStudent.firstName} {departureModalStudent.lastName}
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">

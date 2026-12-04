@@ -123,6 +123,12 @@ export const SettingsView: React.FC = () => {
   const [restoreResult, setRestoreResult] = useState<RestoreComparisonSummary | null>(null);
   const [restoring, setRestoring] = useState(false);
 
+  // Form submit guards
+  const [savingCenter, setSavingCenter] = useState(false);
+  const [savingRate, setSavingRate] = useState(false);
+  const [savingPin, setSavingPin] = useState(false);
+  const [savingUser, setSavingUser] = useState(false);
+
   // Owner full data cleanup
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [purgeWord, setPurgeWord] = useState('');
@@ -132,8 +138,10 @@ export const SettingsView: React.FC = () => {
 
   const handleSaveCenter = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingCenter) return;
     setCenterMsg(null);
     setCenterErr(null);
+    setSavingCenter(true);
     try {
       const normalizedLead = normalizePreBillingLeadDays(preBillingLeadDays);
       await updateCenterSettings({
@@ -148,13 +156,17 @@ export const SettingsView: React.FC = () => {
       setCenterMsg('Paramètres du centre mis à jour.');
     } catch (err) {
       setCenterErr(err instanceof Error ? err.message : 'Impossible d’enregistrer les paramètres.');
+    } finally {
+      setSavingCenter(false);
     }
   };
 
   const handleSaveRate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRate) return;
     setRateMsg(null);
     setRateErr(null);
+    setSavingRate(true);
     try {
       await updateTuitionRate({
         level: rateLevel,
@@ -166,34 +178,44 @@ export const SettingsView: React.FC = () => {
       setRateReason('');
     } catch (err) {
       setRateErr(err instanceof Error ? err.message : 'Erreur lors de la mise à jour du tarif.');
+    } finally {
+      setSavingRate(false);
     }
   };
 
   const handleConfigurePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPin) return;
     setPinMsg(null);
     setPinErr(null);
     if (pinInput.length < 4) {
       setPinErr('Le code PIN doit contenir au moins 4 chiffres.');
       return;
     }
+    setSavingPin(true);
     try {
       await configurePin(pinInput, pinTimeout);
       setPinInput('');
       setPinMsg('Verrouillage PIN local activé et clé de chiffrement AES-GCM mise à jour.');
     } catch (err) {
       setPinErr(err instanceof Error ? err.message : 'Impossible d’activer le verrouillage PIN.');
+    } finally {
+      setSavingPin(false);
     }
   };
 
   const handleRemovePin = async () => {
+    if (savingPin) return;
     setPinMsg(null);
     setPinErr(null);
+    setSavingPin(true);
     try {
       await removePin();
       setPinMsg('Verrouillage PIN local désactivé sur cet appareil.');
     } catch (err) {
       setPinErr(err instanceof Error ? err.message : 'Impossible de désactiver le code PIN.');
+    } finally {
+      setSavingPin(false);
     }
   };
 
@@ -251,8 +273,8 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold text-[#0B254E]">Paramètres, Sécurité & Sauvegardes</h1>
-        <p className="text-xs text-slate-500">
+        <h1 className="text-xl font-bold text-slate-900 tracking-tight">Paramètres, Sécurité & Sauvegardes</h1>
+        <p className="text-xs text-slate-500 mt-0.5">
           Tarifs par niveau, appareils autorisés, chiffrement local, export JSON vérifié (SHA-256 · 0 FCFA) et restauration sécurisée.
         </p>
       </div>
@@ -261,9 +283,9 @@ export const SettingsView: React.FC = () => {
       <div className="cs-panel p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-[#0B254E]" />
+            <HardDrive className="w-5 h-5 text-[#0F5E59]" />
             <div>
-              <h2 className="text-base font-bold text-[#0B254E]">
+              <h2 className="text-base font-bold text-slate-900">
                 Sauvegarde & Restauration complète (0 FCFA · SHA-256)
               </h2>
               <p className="text-xs text-slate-500">
@@ -276,7 +298,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={handleDownloadJsonBackup}
-              className="cs-btn min-h-[42px] bg-[#F26B0A] px-4 text-xs text-white hover:bg-[#e06106]"
+              className="cs-btn min-h-[42px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-xs text-white"
             >
               <Download className="w-4 h-4" /> Export JSON complet (Recommandé · Gratuit)
             </button>
@@ -303,7 +325,7 @@ export const SettingsView: React.FC = () => {
                     setBackupErr(e instanceof Error ? e.message : 'Erreur Drive.');
                   }
                 }}
-                className="cs-btn min-h-[42px] bg-[#0B254E] px-4 text-xs text-white"
+                className="cs-btn min-h-[42px] border border-slate-300 bg-white px-4 text-xs text-[#0F5E59] hover:bg-slate-50"
               >
                 <HardDrive className="w-4 h-4" />
                 {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder sur Drive'}
@@ -354,10 +376,10 @@ export const SettingsView: React.FC = () => {
                 {driveBackups.map((f) => (
                   <div key={f.id} className="flex items-center justify-between gap-2 bg-slate-50 rounded-lg px-2.5 py-1.5">
                     <span className="truncate font-mono text-[11px]">{f.name}</span>
-                    <button
+                      <button
                       type="button"
                       onClick={() => handleDriveFilePreview(f.id)}
-                      className="text-[11px] font-semibold text-[#0B254E] underline shrink-0 cursor-pointer"
+                      className="text-[11px] font-semibold text-[#0F5E59] underline shrink-0 cursor-pointer"
                     >
                       Vérifier & Restaurer
                     </button>
@@ -370,27 +392,43 @@ export const SettingsView: React.FC = () => {
 
         {/* Pending Restore Confirmation */}
         {pendingRestoreEnv && (
-          <div className="rounded-xl border-2 border-[#0B254E] bg-slate-50 p-4 space-y-3 text-xs">
-            <p className="font-bold text-[#0B254E]">
+          <div className="rounded-xl border-2 border-[#0F5E59] bg-emerald-50/25 p-4 space-y-3 text-xs">
+            <p className="font-bold text-[#0F5E59]">
               Sauvegarde vérifiée (empreinte SHA-256 valide)
             </p>
             <p className="text-slate-700">
               Date export : <strong>{pendingRestoreEnv.exportedAtAbidjan}</strong> ·{' '}
               <strong>{pendingRestoreEnv.recordCount}</strong> enregistrements. Une sauvegarde de sécurité de l’état actuel sera créée avant la restauration.
             </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-1">
+              {[
+                ['Élèves', pendingRestoreEnv.data.students?.length || 0],
+                ['Échéances', pendingRestoreEnv.data.invoices?.length || 0],
+                ['Paiements', pendingRestoreEnv.data.payments?.length || 0],
+                ['Présences', pendingRestoreEnv.data.attendances?.length || 0],
+                ['Groupes', pendingRestoreEnv.data.groups?.length || 0],
+                ['Prospects', pendingRestoreEnv.data.prospects?.length || 0],
+              ].map(([label, count]) => (
+                <div key={String(label)} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-center">
+                  <span className="block text-[11px] text-slate-500">{label}</span>
+                  <strong className="text-sm text-[#0F5E59] tabular-nums">{count}</strong>
+                </div>
+              ))}
+            </div>
             <div className="flex gap-2">
               <button
                 type="button"
                 disabled={restoring}
                 onClick={handleExecuteRestore}
-                className="min-h-[40px] rounded-xl bg-[#F26B0A] px-4 font-semibold text-white cursor-pointer"
+                className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60"
               >
                 {restoring ? 'Restauration...' : 'Confirmer la restauration'}
               </button>
               <button
                 type="button"
+                disabled={restoring}
                 onClick={() => setPendingRestoreEnv(null)}
-                className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 font-semibold"
+                className="cs-btn min-h-[40px] border border-slate-300 bg-white px-4 text-slate-700 hover:bg-slate-50 disabled:opacity-60"
               >
                 Annuler
               </button>
@@ -436,8 +474,8 @@ export const SettingsView: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="cs-panel p-5 space-y-4 text-xs">
           <div className="flex items-center gap-2">
-            <Shield className="w-5 h-5 text-[#0B254E]" />
-            <h2 className="text-base font-bold text-[#0B254E]">Appareils & Révocation (Multi-appareils KV)</h2>
+            <Shield className="w-5 h-5 text-[#0F5E59]" />
+            <h2 className="text-base font-bold text-slate-900">Appareils & Révocation (Multi-appareils KV)</h2>
           </div>
 
           <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
@@ -445,7 +483,7 @@ export const SettingsView: React.FC = () => {
               <div key={d.id} className="flex items-center justify-between gap-2 py-2.5">
                 <div className="min-w-0">
                   <p className="font-semibold text-slate-900 flex items-center gap-1.5">
-                    <Smartphone className="w-3.5 h-3.5 text-[#0B254E]" />
+                    <Smartphone className="w-3.5 h-3.5 text-[#0F5E59]" />
                     {d.label} {d.deviceId === deviceId ? '(Cet appareil)' : ''}
                   </p>
                   <p className="text-slate-500 truncate">
@@ -547,7 +585,7 @@ export const SettingsView: React.FC = () => {
                         setSecErr(err instanceof Error ? err.message : 'Erreur mise à jour collaborateur.');
                       }
                     }}
-                    className="font-semibold text-[#0B254E] underline cursor-pointer"
+                    className="font-semibold text-[#0F5E59] underline cursor-pointer"
                   >
                     {au.status === 'active' ? 'Révoquer' : 'Réactiver'}
                   </button>
@@ -558,8 +596,10 @@ export const SettingsView: React.FC = () => {
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (savingUser) return;
                   setSecErr(null);
                   setSecMsg(null);
+                  setSavingUser(true);
                   try {
                     await addAuthorizedUser(newUserEmail, newUserName, newUserRole);
                     setNewUserEmail('');
@@ -567,6 +607,8 @@ export const SettingsView: React.FC = () => {
                     setSecMsg('Compte autorisé ajouté.');
                   } catch (err) {
                     setSecErr(err instanceof Error ? err.message : 'Impossible d’ajouter ce compte.');
+                  } finally {
+                    setSavingUser(false);
                   }
                 }}
                 className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1"
@@ -577,28 +619,29 @@ export const SettingsView: React.FC = () => {
                   value={newUserEmail}
                   onChange={(e) => setNewUserEmail(e.target.value)}
                   placeholder="collaborateur@gmail.com"
-                  className="min-h-[38px] rounded-xl border border-slate-300 px-3"
+                  className="cs-input min-h-[38px] px-3"
                 />
                 <input
                   required
                   value={newUserName}
                   onChange={(e) => setNewUserName(e.target.value)}
                   placeholder="Nom affiché"
-                  className="min-h-[38px] rounded-xl border border-slate-300 px-3"
+                  className="cs-input min-h-[38px] px-3"
                 />
                 <select
                   value={newUserRole}
                   onChange={(e) => setNewUserRole(e.target.value as 'staff' | 'owner')}
-                  className="min-h-[38px] rounded-xl border border-slate-300 px-2.5 bg-white"
+                  className="cs-input min-h-[38px] px-2.5"
                 >
                   <option value="staff">Collaborateur</option>
                   <option value="owner">Co-directeur</option>
                 </select>
                 <button
                   type="submit"
-                  className="min-h-[38px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#0B254E] text-white font-semibold cursor-pointer"
+                  disabled={savingUser}
+                  className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] text-white disabled:opacity-60"
                 >
-                  <UserPlus className="w-3.5 h-3.5" /> Autoriser
+                  <UserPlus className="w-3.5 h-3.5" /> {savingUser ? 'Ajout...' : 'Autoriser'}
                 </button>
               </form>
             )}
@@ -611,8 +654,8 @@ export const SettingsView: React.FC = () => {
         <div className="space-y-6">
           <div className="cs-panel p-5 space-y-3 text-xs">
             <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-[#0B254E]" />
-              <h2 className="text-base font-bold text-[#0B254E]">Code PIN local & Application PWA</h2>
+              <Lock className="w-5 h-5 text-[#0F5E59]" />
+              <h2 className="text-base font-bold text-slate-900">Code PIN local & Application PWA</h2>
             </div>
             <form onSubmit={handleConfigurePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
@@ -621,12 +664,12 @@ export const SettingsView: React.FC = () => {
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="Nouveau PIN (4-8 chiffres)"
-                className="min-h-[40px] rounded-xl border border-slate-300 px-3"
+                className="cs-input min-h-[40px] px-3"
               />
               <select
                 value={pinTimeout}
                 onChange={(e) => setPinTimeout(Number(e.target.value))}
-                className="min-h-[40px] rounded-xl border border-slate-300 px-3 bg-white"
+                className="cs-input min-h-[40px] px-3"
               >
                 <option value={2}>Verrouillage 2 min</option>
                 <option value={5}>Verrouillage 5 min</option>
@@ -634,16 +677,18 @@ export const SettingsView: React.FC = () => {
               </select>
               <button
                 type="submit"
-                className="min-h-[40px] rounded-xl bg-[#0B254E] text-white font-semibold cursor-pointer"
+                disabled={savingPin}
+                className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] text-white disabled:opacity-60"
               >
-                {pinConfig?.enabled ? 'Modifier le PIN' : 'Activer le PIN'}
+                {savingPin ? 'Enregistrement...' : pinConfig?.enabled ? 'Modifier le PIN' : 'Activer le PIN'}
               </button>
             </form>
             {pinConfig?.enabled && (
               <button
                 type="button"
+                disabled={savingPin}
                 onClick={handleRemovePin}
-                className="text-red-700 font-semibold underline cursor-pointer"
+                className="text-red-700 font-semibold underline cursor-pointer disabled:opacity-60"
               >
                 Désactiver le verrouillage PIN sur cet appareil
               </button>
@@ -653,11 +698,11 @@ export const SettingsView: React.FC = () => {
             <div className="pt-3 border-t border-slate-100 space-y-3">
               <PWAInstallButton variant="card" />
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-[#0B254E]" />
-                    <span className="font-bold text-[#0B254E]">Notifications locales PWA (Signaux J-)</span>
+                    <Bell className="w-4 h-4 text-[#0F5E59]" />
+                    <span className="font-bold text-slate-900">Notifications locales PWA (Signaux J-)</span>
                   </div>
                   <span
                     className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
@@ -696,7 +741,7 @@ export const SettingsView: React.FC = () => {
                               : 'Autorisation refusée ou ignorée.'
                           );
                         }}
-                        className="min-h-[34px] rounded-lg bg-[#0B254E] px-3 font-semibold text-white cursor-pointer"
+                        className="cs-btn min-h-[34px] bg-[#0F5E59] hover:bg-[#0B4642] px-3 text-white"
                       >
                         Activer les notifications d’échéance
                       </button>
@@ -710,7 +755,7 @@ export const SettingsView: React.FC = () => {
                             setNotifEnabled(next);
                             setNotifMsg(next ? 'Notifications réactivées.' : 'Notifications mises en pause.');
                           }}
-                          className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-800 cursor-pointer"
+                          className="cs-btn min-h-[34px] border border-slate-300 bg-white px-3 text-slate-800 hover:bg-slate-50"
                         >
                           {notifEnabled ? 'Mettre en pause' : 'Réactiver'}
                         </button>
@@ -726,7 +771,7 @@ export const SettingsView: React.FC = () => {
                               ok ? 'Notification de test envoyée.' : 'Impossible d’afficher la notification sur ce navigateur.'
                             );
                           }}
-                          className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-[#0B254E] cursor-pointer"
+                          className="cs-btn min-h-[34px] border border-slate-300 bg-white px-3 text-[#0F5E59] hover:bg-slate-50"
                         >
                           Tester une notification
                         </button>
@@ -734,13 +779,13 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
                 )}
-                {notifMsg && <p className="text-[11px] font-semibold text-[#0B254E]">{notifMsg}</p>}
+                {notifMsg && <p className="text-[11px] font-semibold text-[#0F5E59]">{notifMsg}</p>}
               </div>
             </div>
           </div>
 
           <form onSubmit={handleSaveCenter} className="cs-panel p-5 space-y-3 text-xs">
-            <h2 className="text-base font-bold text-[#0B254E]">Identité du centre & Délais</h2>
+            <h2 className="text-base font-bold text-slate-900">Identité du centre & Délais</h2>
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">Nom du centre</label>
@@ -757,7 +802,7 @@ export const SettingsView: React.FC = () => {
               <div className="col-span-2 cs-inset p-3.5 space-y-2">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <label className="block font-semibold text-[#0B254E]">
+                    <label className="block font-semibold text-[#0F5E59]">
                       Pré-alerte avant fin de cycle (J-{preBillingLeadDays})
                     </label>
                     <p className="text-[11px] text-slate-500">
@@ -771,10 +816,10 @@ export const SettingsView: React.FC = () => {
                         type="button"
                         disabled={!isOwner}
                         onClick={() => setPreBillingLeadDays(presetDays)}
-                        className={`min-h-[34px] px-2.5 rounded-lg border font-semibold tabular-nums cursor-pointer disabled:opacity-50 ${
+                        className={`min-h-[34px] px-2.5 rounded-lg border font-semibold tabular-nums cursor-pointer disabled:opacity-50 transition ${
                           preBillingLeadDays === presetDays
-                            ? 'bg-[#0B254E] text-white border-[#0B254E]'
-                            : 'bg-white text-slate-700 border-slate-300'
+                            ? 'bg-[#0F5E59] text-white border-[#0F5E59]'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                         }`}
                       >
                         J-{presetDays}
@@ -804,8 +849,8 @@ export const SettingsView: React.FC = () => {
             {centerMsg && <p className="text-emerald-700 font-semibold">{centerMsg}</p>}
             {centerErr && <p className="text-red-700 font-semibold">{centerErr}</p>}
             {isOwner ? (
-              <button type="submit" className="cs-btn min-h-[40px] bg-[#0B254E] px-4 text-white hover:bg-[#0B254E]/90">
-                Enregistrer les paramètres
+              <button type="submit" disabled={savingCenter} className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60">
+                {savingCenter ? 'Enregistrement...' : 'Enregistrer les paramètres'}
               </button>
             ) : (
               <p className="text-slate-500">Seul un responsable autorisé peut modifier l’identité du centre.</p>
@@ -816,7 +861,7 @@ export const SettingsView: React.FC = () => {
 
       {/* SECTION 3: Tuition Rates by Level */}
       <div className="cs-panel p-5 space-y-4 text-xs">
-        <h2 className="text-base font-bold text-[#0B254E]">
+        <h2 className="text-base font-bold text-slate-900">
           Tarifs mensuels par niveau (effet sur futurs cycles uniquement)
         </h2>
         <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
@@ -825,7 +870,7 @@ export const SettingsView: React.FC = () => {
             return (
               <div key={lvl} className="cs-inset p-2.5 text-center">
                 <p className="font-bold text-slate-700">{lvl}</p>
-                <p className="font-semibold text-[#0B254E] tabular-nums mt-0.5">{formatFCFA(current)}</p>
+                <p className="font-semibold text-[#0F5E59] tabular-nums mt-0.5">{formatFCFA(current)}</p>
               </div>
             );
           })}
@@ -839,7 +884,7 @@ export const SettingsView: React.FC = () => {
               setRateLevel(l);
               setRateAmount(tuitionRates.find((r) => r.level === l)?.monthlyAmount ?? INITIAL_TUITION_RATES[l]);
             }}
-            className="min-h-[40px] rounded-xl border border-slate-300 px-3 bg-white font-semibold"
+            className="cs-input min-h-[40px] px-3 font-semibold"
           >
             {ACADEMIC_LEVELS.map((l) => (
               <option key={l} value={l}>{l}</option>
@@ -851,23 +896,23 @@ export const SettingsView: React.FC = () => {
             required
             value={rateAmount}
             onChange={(e) => setRateAmount(Number(e.target.value))}
-            className="min-h-[40px] rounded-xl border border-slate-300 px-3 font-bold tabular-nums"
+            className="cs-input min-h-[40px] px-3 font-bold tabular-nums"
           />
           <input
             type="date"
             required
             value={rateEffectDate}
             onChange={(e) => setRateEffectDate(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-slate-300 px-3 tabular-nums"
+            className="cs-input min-h-[40px] px-3 tabular-nums"
           />
           <input
             value={rateReason}
             onChange={(e) => setRateReason(e.target.value)}
             placeholder="Motif (optionnel)"
-            className="min-h-[40px] rounded-xl border border-slate-300 px-3"
+            className="cs-input min-h-[40px] px-3"
           />
-          <button type="submit" className="min-h-[40px] rounded-xl bg-[#0B254E] text-white font-semibold cursor-pointer">
-            Mettre à jour
+          <button type="submit" disabled={savingRate} className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] text-white disabled:opacity-60">
+            {savingRate ? 'Mise à jour...' : 'Mettre à jour'}
           </button>
         </form>
         {rateMsg && <p className="text-emerald-700 font-semibold">{rateMsg}</p>}
@@ -885,7 +930,7 @@ export const SettingsView: React.FC = () => {
 
       {/* SECTION 4: Owner Full Data Cleanup */}
       {isPrimaryOwner && (
-        <div className="bg-white border border-red-200 rounded-2xl p-5 space-y-3 text-xs">
+        <div className="bg-white border border-red-200 rounded-xl p-5 space-y-3 text-xs">
           <div className="flex items-center gap-2 text-red-800">
             <Trash2 className="w-5 h-5" />
             <h2 className="text-base font-bold">Nettoyage complet des données écrites (Propriétaire)</h2>

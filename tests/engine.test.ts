@@ -19,16 +19,21 @@ import {
 import {
   buildValidatedPaymentPlan,
   computeCashReconciliationSummary,
+  computeCollectionRatePercent,
   computeFinancialReport,
   computeNextSequentialCode,
   computePaymentCancellationPlan,
+  distributeFundsAcrossInvoicesFifo,
   getMaxRefundableAmount,
   validateFamilyGroupedEntries,
 } from '../src/engine/financeEngine.ts';
 import {
+  compute14DayPlanningWindow,
   computeAttendanceStats,
   INITIAL_GROUPS_SEED,
   resolveScheduleForDate,
+  resolveSessionForGroupDate,
+  validateGroupLevelCompatibility,
 } from '../src/engine/groupEngine.ts';
 import type {
   AttendanceRecord,
@@ -1275,4 +1280,136 @@ test('Caisse multicanal complète et exclusion stricte des écritures annulées'
   assert.equal(getMaxRefundableAmount(payments[0], refunds), 12000);
 });
 
+test('Compatibilité niveau / groupe, fenêtre planning 14 jours et priorité séance du jour', () => {
+  const g1: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+  const g2: Group = {
+    ...INITIAL_GROUPS_SEED[1],
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+  const gArchived: Group = { ...g1, id: 'group_arch', code: 'G9', isArchived: true };
 
+  assert.equal(validateGroupLevelCompatibility('CP1', g1).ok, true);
+  assert.equal(validateGroupLevelCompatibility('CP1', g2).ok, false);
+  assert.equal(validateGroupLevelCompatibility('6e', g2).ok, true);
+  assert.equal(validateGroupLevelCompatibility('CP1', gArchived).ok, false);
+
+  const win = compute14DayPlanningWindow('2026-12-02');
+  assert.deepEqual(win, {
+    dateStart: '2026-12-02',
+    dateEnd: '2026-12-15',
+    totalDays: 14,
+  });
+
+  const sReportee: CourseSession = {
+    id: 'sess_rep',
+    tenantId: 'cap_savoir',
+    groupId: 'group_G1',
+    groupCode: 'G1',
+    date: '2026-12-02',
+    startTime: '16:00',
+    endTime: '18:00',
+    status: 'reportee',
+    rescheduledToDate: '2026-12-03',
+    deviceId: 'dev_1',
+  };
+  const sPrevue: CourseSession = {
+    ...sReportee,
+    id: 'sess_prev',
+    status: 'prevue',
+    rescheduledToDate: undefined,
+  };
+  const resolved = resolveSessionForGroupDate([sReportee, sPrevue], 'group_G1', '2026-12-02');
+  assert.equal(resolved?.id, 'sess_prev');
+});
+
+test('Ventilation FIFO multi-échéances, paiement partiel, trop-perçu et taux de recouvrement partagé', () => {
+  const inv1 = makeInvoice({
+    id: 'inv_m1',
+    invoiceNumber: 'ECH-001',
+    cycleStartDate: '2026-10-01',
+    cycleEndDate: '2026-11-01',
+    amountDue: 10000,
+    remainingAmount: 10000,
+  });
+  const inv2 = makeInvoice({
+    id: 'inv_m2',
+    invoiceNumber: 'ECH-002',
+    cycleStartDate: '2026-11-01',
+    cycleEndDate: '2026-12-01',
+    amountDue: 10000,
+    remainingAmount: 10000,
+  });
+
+  // Paiement partiel de 5 000 FCFA sur 20 000 FCFA cumulés -> alloué en priorité à inv_m1
+  const fifoPartial = distributeFundsAcrossInvoicesFifo([inv2, inv1], 5000);
+  assert.deepEqual(fifoPartial, { inv_m1: 5000 });
+
+  // Paiement de 14 000 FCFA -> solde inv_m1 (10 000) et met 4 000 sur inv_m2
+  const fifoMulti = distributeFundsAcrossInvoicesFifo([inv2, inv1], 14000);
+  assert.deepEqual(fifoMulti, { inv_m1: 10000, inv_m2: 4000 });
+
+  const plan = buildValidatedPaymentPlan({
+    studentId: 'stu_1',
+    studentInvoices: [inv2, inv1],
+    availableCredits: [],
+    cashReceived: 23000,
+    creditToUse: 0,
+    allocations: [
+      { invoiceId: 'inv_m2', amount: 10000 },
+      { invoiceId: 'inv_m1', amount: 10000 },
+    ],
+  });
+  // Tri chronologique déterministe et surplus transformé en crédit
+  assert.deepEqual(
+    plan.normalizedAllocations.map((a) => a.invoiceId),
+    ['inv_m1', 'inv_m2']
+  );
+  assert.equal(plan.overpaymentCreditGenerated, 3000);
+
+  // Rejet si affectation > fonds disponibles
+  assert.throws(() =>
+    buildValidatedPaymentPlan({
+      studentId: 'stu_1',
+      studentInvoices: [inv1, inv2],
+      availableCredits: [],
+      cashReceived: 5000,
+      creditToUse: 0,
+      allocations: [{ invoiceId: 'inv_m1', amount: 8000 }],
+    })
+  );
+
+  assert.equal(computeCollectionRatePercent({ totalBilled: 0, netTuitionCashIn: 0 }), null);
+  assert.equal(computeCollectionRatePercent({ totalBilled: 20000, netTuitionCashIn: 15000 }), 75);
+});
+
+test('Transaction Firestore présences : toutes les lectures tx.get avant toute écriture tx.set/tx.update', () => {
+  const ctxSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'context', 'CapSavoirContext.tsx'),
+    'utf8'
+  );
+  const startIdx = ctxSource.indexOf('const executeAttendanceTransaction');
+  assert.ok(startIdx >= 0, 'executeAttendanceTransaction introuvable');
+  const txStart = ctxSource.indexOf('runTransaction(db, async (tx) => {', startIdx);
+  const txEnd = ctxSource.indexOf('  const syncOfflineQueue', txStart);
+  assert.ok(txStart >= 0 && txEnd > txStart);
+
+  const txBody = ctxSource.slice(txStart, txEnd);
+  const lastGetIdx = Math.max(txBody.lastIndexOf('tx.get('), 0);
+  const firstSetIdx = txBody.indexOf('tx.set(');
+  const firstUpdateIdx = txBody.indexOf('tx.update(');
+  const firstWriteIdx = [firstSetIdx, firstUpdateIdx]
+    .filter((i) => i >= 0)
+    .reduce((min, i) => Math.min(min, i), Infinity);
+
+  assert.ok(txBody.includes('tx.get(sessRef)'), 'Lecture sessRef requise avant écriture');
+  assert.ok(lastGetIdx < firstWriteIdx, 'Une lecture tx.get() apparaît après une écriture tx.set/update');
+});

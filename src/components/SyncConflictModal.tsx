@@ -33,7 +33,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
       <div className="w-full max-w-xl bg-white border border-slate-200/90 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
           <div>
-            <h2 className="text-base font-bold text-[#0B254E]">
+            <h2 className="text-base font-bold text-slate-900">
               File de synchronisation hors ligne ({offlineQueue.length})
             </h2>
             <p className="text-xs text-slate-500">
@@ -104,7 +104,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
                       <button
                         type="button"
                         onClick={() => resolveConflictWithOverwrite(op.operationId)}
-                        className="cs-btn min-h-[38px] bg-[#0B254E] px-3 py-1.5 text-xs text-white hover:bg-[#0B254E]/90"
+                        className="cs-btn min-h-[38px] bg-[#0F5E59] px-3 py-1.5 text-xs text-white hover:bg-[#0B4642]"
                       >
                         <Check className="w-3.5 h-3.5" />
                         Appliquer mon pointage sur la version actuelle
@@ -135,7 +135,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
                 type="button"
                 disabled={isSyncingQueue}
                 onClick={() => syncOfflineQueue()}
-                className="cs-btn min-h-[40px] bg-[#F26B0A] px-4 py-2 text-xs text-white hover:bg-[#e06106]"
+                className="cs-btn min-h-[40px] bg-[#0F5E59] px-4 py-2 text-xs text-white hover:bg-[#0B4642]"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
                 {isSyncingQueue ? 'Synchronisation...' : 'Synchroniser maintenant'}
