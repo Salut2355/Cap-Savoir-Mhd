@@ -20,6 +20,7 @@ import {
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
 import { computeCollectionRatePercent, computeFinancialReport } from '../engine/financeEngine';
+import { isAbandonedProspectStage } from '../engine/groupEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
 import { ACADEMIC_LEVELS } from '../types/domain';
@@ -132,7 +133,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       prospects.filter(
         (p) =>
           p.stage !== 'converti' &&
-          p.stage !== 'sans_suite' &&
+          !isAbandonedProspectStage(p.stage) &&
           p.nextFollowUpDate &&
           p.nextFollowUpDate <= today
       ),

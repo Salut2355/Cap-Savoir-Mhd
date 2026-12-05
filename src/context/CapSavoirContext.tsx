@@ -86,10 +86,17 @@ import {
   type AllocationSelection,
 } from '../engine/financeEngine';
 import {
+  countActiveStudentsInGroup,
+  findPotentialDuplicateStudent,
   INITIAL_GROUPS_SEED,
+  isAbandonedProspectStage,
+  isFutureAttendanceDate,
+  reconcileGroupCounts,
   resolveScheduleForDate,
   resolveSessionForGroupDate,
-  validateGroupLevelCompatibility,
+  studentOccupiesGroupSeat,
+  validateGroupPlacement,
+  validateProspectStageTransition,
 } from '../engine/groupEngine';
 import type {
   AcademicLevel,
@@ -285,18 +292,35 @@ export interface CapSavoirContextValue {
     sourceProspectId?: string;
     notes?: string;
     forceAllowDuplicate?: boolean;
+    levelOverride?: boolean;
+    capacityOverride?: boolean;
+    overrideReason?: string;
   }) => Promise<Student>;
   updateStudent: (
     studentId: string,
     updates: Partial<Student>,
-    groupTransferReason?: string
+    groupTransferReason?: string,
+    placementOverride?: {
+      levelOverride?: boolean;
+      capacityOverride?: boolean;
+      overrideReason?: string;
+    }
   ) => Promise<void>;
   recordStudentDeparture: (input: {
     studentId: string;
     effectiveDepartureDate: string;
     departureReason: string;
   }) => Promise<void>;
-  toggleStudentArchive: (studentId: string, archive: boolean) => Promise<void>;
+  toggleStudentArchive: (
+    studentId: string,
+    archive: boolean,
+    placementOptions?: {
+      targetGroupId?: string;
+      levelOverride?: boolean;
+      capacityOverride?: boolean;
+      overrideReason?: string;
+    }
+  ) => Promise<void>;
   deleteTestStudentCascade: (studentId: string) => Promise<{ deletedCount: number }>;
 
   // Billing Cycles & Pre-Billing Parent Signal
@@ -403,6 +427,7 @@ export interface CapSavoirContextValue {
     description: string;
     amount: number;
     method: PaymentMethod;
+    externalRef?: string;
     expenseDate: string;
   }) => Promise<{ expense: Expense; queuedOffline: boolean }>;
   recordOtherRevenue: (input: {
@@ -410,6 +435,7 @@ export interface CapSavoirContextValue {
     description: string;
     amount: number;
     method: PaymentMethod;
+    externalRef?: string;
     revenueDate: string;
   }) => Promise<{ revenue: OtherRevenue; queuedOffline: boolean }>;
   createFinancialAdjustment: (input: {
@@ -466,6 +492,11 @@ export interface CapSavoirContextValue {
     guardianPhone: string;
     guardianRelation?: string;
     status: StudentStatus;
+    confirmHomonym?: boolean;
+    homonymReason?: string;
+    levelOverride?: boolean;
+    capacityOverride?: boolean;
+    overrideReason?: string;
   }) => Promise<Student>;
 
   // Backups & Restore
@@ -971,6 +1002,54 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     });
   }, [user, deviceId, isOnline, deviceRevoked, deviceSessionToken, enrollCurrentDevice]);
 
+  // Réconciliation atomique des compteurs activeStudentCount depuis les données Firestore fraîches (owner uniquement)
+  const reconcileGroupCountersFromFirestore = useCallback(
+    async (options?: { logAudit?: boolean }): Promise<number> => {
+      if (!user || !deviceId) return 0;
+      const isOwnerAccount =
+        userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
+      if (!isOwnerAccount) return 0;
+
+      const [groupsSnap, studentsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'groups'), where('tenantId', '==', TENANT_ID))),
+        getDocs(query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))),
+      ]);
+      const freshGroups = groupsSnap.docs.map((d) => ({ ...(d.data() as Group), id: d.id }));
+      const freshStudents = studentsSnap.docs.map((d) => ({ ...(d.data() as Student), id: d.id }));
+      const itemsToUpdate = reconcileGroupCounts(freshGroups, freshStudents).filter(
+        (item) => item.needsUpdate
+      );
+      if (itemsToUpdate.length === 0) return 0;
+
+      for (let i = 0; i < itemsToUpdate.length; i += 400) {
+        const chunk = itemsToUpdate.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'groups', item.groupId), {
+            activeStudentCount: item.computedCount,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+
+      if (options?.logAudit) {
+        await writeAuditLog({
+          actionType: 'RECONCILE_GROUP_COUNTERS',
+          targetCollection: 'groups',
+          targetId: 'batch',
+          summary: `Réconciliation compteurs groupes (${itemsToUpdate.length} groupe(s) synchronisé(s))`,
+          details: itemsToUpdate
+            .map((i) => `${i.code}: ${i.previousCount ?? 'absent'} -> ${i.computedCount}`)
+            .join(' | '),
+        });
+      }
+      return itemsToUpdate.length;
+    },
+    [user, deviceId, userRole, writeAuditLog]
+  );
+
   // First-run automatic seed of SecurityPolicy, Owner AuthorizedUser, G1/G2/G3, TuitionRates (when clean DB)
   const ensureInitialBootstrap = useCallback(
     async (options?: { throwOnError?: boolean }) => {
@@ -1056,6 +1135,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               name: seed.name,
               levels: seed.levels,
               capacity: seed.capacity,
+              activeStudentCount: 0,
               room: seed.room,
               activeDays: seed.activeDays,
               startTime: seed.startTime,
@@ -1084,6 +1164,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           }
         }
 
+        // 6. Réconcilier automatiquement les éventuels groupes historiques sans activeStudentCount ou désynchronisés
+        await reconcileGroupCountersFromFirestore({ logAudit: false });
+
         initialBootstrapDoneRef.current = true;
       })();
 
@@ -1102,7 +1185,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
     },
-    [user, deviceId, enrollCurrentDevice]
+    [user, deviceId, enrollCurrentDevice, reconcileGroupCountersFromFirestore]
   );
 
   useEffect(() => {
@@ -1323,10 +1406,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     await signOut(auth);
   }, []);
 
-  // Revoke another (or current) device
+  // Revoke another (or current) device (auditLog atomique dans le même batch pour rester valide en auto-révocation)
   const revokeDevice = useCallback(
     async (targetDeviceId: string) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const nowAbidjan = getCurrentAbidjanDateTime();
       if (deviceSessionToken && isOnline) {
         const idToken = await user.getIdToken();
@@ -1341,33 +1425,35 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         });
       }
       const targetDoc = devices.find((d) => d.deviceId === targetDeviceId);
-      await updateDoc(doc(db, 'devices', targetDeviceId), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'devices', targetDeviceId), {
         status: 'revoked',
         sessionEpoch: (targetDoc?.sessionEpoch || 1) + 1,
         revokedAt: nowAbidjan,
         updatedAt: serverTimestamp(),
       });
-      await writeAuditLog({
+      batch.set(doc(db, 'auditLogs', makeId('log')), {
+        tenantId: TENANT_ID,
         actionType: 'REVOKE_DEVICE',
+        actorEmail: user.email!.toLowerCase(),
+        deviceId,
         targetCollection: 'devices',
         targetId: targetDeviceId,
-        summary: `Révocation de l’appareil ${targetDoc?.label || targetDeviceId}`,
+        summary: `Révocation de l’appareil ${targetDoc?.label || targetDeviceId}`.slice(0, 235),
+        createdAt: serverTimestamp(),
       });
+      await batch.commit();
     },
-    [user, deviceId, deviceSessionToken, isOnline, devices, writeAuditLog]
+    [user, deviceId, deviceSessionToken, isOnline, devices, ensureDeviceRegisteredForWrite]
   );
 
-  // Global emergency cut of all sessions
+  // Global emergency cut of all sessions (auditLog atomique avant prise d'effet de minAuthTimeSeconds)
   const cutAllSessionsGlobally = useCallback(async () => {
     if (!user || !deviceId) throw new Error('Non authentifié.');
+    await ensureDeviceRegisteredForWrite();
     const tokenRes = await user.getIdTokenResult();
     const cutoffSeconds = Math.floor(new Date(tokenRes.authTime).getTime() / 1000) + 1;
-    await updateDoc(doc(db, 'settings', 'security'), {
-      minAuthTimeSeconds: cutoffSeconds,
-      updatedBy: user.email!.toLowerCase(),
-      deviceId,
-      updatedAt: serverTimestamp(),
-    });
+
     if (deviceSessionToken && isOnline) {
       const idToken = await user.getIdToken();
       await fetch('/api/auth/device/cut-all-sessions', {
@@ -1379,18 +1465,32 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         },
       }).catch(() => {});
     }
-    await writeAuditLog({
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'settings', 'security'), {
+      minAuthTimeSeconds: cutoffSeconds,
+      updatedBy: user.email!.toLowerCase(),
+      deviceId,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'auditLogs', makeId('log')), {
+      tenantId: TENANT_ID,
       actionType: 'CUT_ALL_SESSIONS',
+      actorEmail: user.email!.toLowerCase(),
+      deviceId,
       targetCollection: 'settings',
       targetId: 'security',
       summary: 'Coupure globale de toutes les sessions actives (récupération perte/vol)',
+      createdAt: serverTimestamp(),
     });
-  }, [user, deviceId, deviceSessionToken, isOnline, writeAuditLog]);
+    await batch.commit();
+  }, [user, deviceId, deviceSessionToken, isOnline, ensureDeviceRegisteredForWrite]);
 
   // Authorized users management
   const addAuthorizedUser = useCallback(
     async (emailInput: string, displayName: string, role: 'owner' | 'staff') => {
       if (!user) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const email = emailInput.trim().toLowerCase();
       if (!email || !email.includes('@')) throw new Error('Adresse e-mail Google invalide.');
       await setDoc(doc(db, 'authorizedUsers', email), {
@@ -1410,12 +1510,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Autorisation du compte ${email} (${role})`,
       });
     },
-    [user, writeAuditLog]
+    [user, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const toggleAuthorizedUserStatus = useCallback(
     async (emailInput: string, nextStatus: 'active' | 'revoked') => {
       if (!user) throw new Error('Non authentifié.');
+      await ensureDeviceRegisteredForWrite();
       const email = emailInput.trim().toLowerCase();
       if (email === OWNER_EMAIL && nextStatus === 'revoked') {
         throw new Error('Le compte propriétaire principal ne peut jamais être révoqué.');
@@ -1431,7 +1532,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Changement statut compte ${email} -> ${nextStatus}`,
       });
     },
-    [user, writeAuditLog]
+    [user, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   // Initial setup & Center Settings
@@ -1868,7 +1969,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }).catch(() => {});
   }, [user, coreSnapshotsReady, centerSettings, invoices, effectiveLeadDays, lastBillingSignal]);
 
-  // Create Student
+  // Create Student (contrôle atomique de capacité et dérogations owner motivées/journalisées)
   const createStudent = useCallback(
     async (input: {
       firstName: string;
@@ -1888,23 +1989,27 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       sourceProspectId?: string;
       notes?: string;
       forceAllowDuplicate?: boolean;
+      levelOverride?: boolean;
+      capacityOverride?: boolean;
+      overrideReason?: string;
     }): Promise<Student> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (!input.groupId) {
         throw new Error('Veuillez sélectionner un groupe compatible avec le niveau de l’élève.');
-      }
-      const targetGroup = groups.find((g) => g.id === input.groupId);
-      const compat = validateGroupLevelCompatibility(input.level, targetGroup);
-      if (!compat.ok) {
-        throw new Error(compat.message);
       }
 
       await ensureDeviceRegisteredForWrite();
       const normName = normalizeName(input.firstName, input.lastName);
       const normGuardianPhone = normalizePhone(input.guardianPhone);
 
+      const freshStudentsSnap = await getDocs(
+        query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))
+      );
+      const freshStudents = freshStudentsSnap.docs.map((d) => ({ ...(d.data() as Student), id: d.id }));
+      const knownStudents = freshStudents.length > 0 ? freshStudents : students;
+
       if (!input.forceAllowDuplicate) {
-        const dup = students.find(
+        const dup = knownStudents.find(
           (s) =>
             s.fullNameNormalized === normName &&
             normalizePhone(s.guardianPhone) === normGuardianPhone
@@ -1918,7 +2023,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const year = input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
       const matricule = computeNextSequentialCode({
-        existingCodes: students.map((s) => s.matricule),
+        existingCodes: knownStudents.map((s) => s.matricule),
         prefix: `CS-${year}-`,
         padLength: 3,
       });
@@ -1948,33 +2053,117 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         deviceId,
       };
 
-      const batch = writeBatch(db);
-      const firestoreStudentData = stripUndefined({
-        ...studentObj,
-        id: undefined,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'students', studentId), firestoreStudentData);
+      const fallbackGroupCount = countActiveStudentsInGroup(knownStudents, input.groupId, studentId);
+      const occupiesSeat = studentOccupiesGroupSeat(input.status);
+      const actorEmail = user.email!.toLowerCase();
 
-      if (input.groupId) {
-        const grp = groups.find((g) => g.id === input.groupId);
-        const assignId = makeId('ga');
-        batch.set(doc(db, 'groupAssignments', assignId), {
-          tenantId: TENANT_ID,
-          studentId,
-          groupId: input.groupId,
-          groupCode: grp?.code || input.groupId,
-          startDate: input.courseStartDate,
-          reason: 'Affectation initiale à l’inscription',
-          changedBy: user.email!.toLowerCase(),
-          deviceId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+      let usedLevelOverride = false;
+      let usedCapacityOverride = false;
+      let cleanedOverrideReason: string | undefined;
+
+      await runTransaction(db, async (tx) => {
+        const grpRef = doc(db, 'groups', input.groupId);
+        const grpSnap = await tx.get(grpRef);
+        if (!grpSnap.exists()) {
+          throw new Error('Le groupe sélectionné est introuvable.');
+        }
+        const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
+        const currentCount =
+          typeof liveGroup.activeStudentCount === 'number'
+            ? liveGroup.activeStudentCount
+            : fallbackGroupCount;
+
+        const placement = validateGroupPlacement({
+          level: input.level,
+          group: liveGroup,
+          activeMemberCount: currentCount,
+          occupiesSeat,
+          alreadyOccupiesSeatInGroup: false,
+          allowLevelOverride: input.levelOverride,
+          allowCapacityOverride: input.capacityOverride,
+          overrideReason: input.overrideReason,
+          userRole,
         });
-      }
+        if (!placement.ok) {
+          throw new Error(placement.message);
+        }
 
-      await batch.commit();
+        usedLevelOverride = placement.usedLevelOverride;
+        usedCapacityOverride = placement.usedCapacityOverride;
+        cleanedOverrideReason = placement.cleanedOverrideReason;
+
+        const nextCount = occupiesSeat ? currentCount + 1 : currentCount;
+        if (occupiesSeat || typeof liveGroup.activeStudentCount !== 'number') {
+          tx.update(grpRef, {
+            activeStudentCount: nextCount,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(
+          doc(db, 'students', studentId),
+          stripUndefined({
+            ...studentObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        const assignId = makeId('ga');
+        tx.set(
+          doc(db, 'groupAssignments', assignId),
+          stripUndefined({
+            tenantId: TENANT_ID,
+            studentId,
+            groupId: input.groupId,
+            groupCode: liveGroup.code || input.groupId,
+            startDate: input.courseStartDate,
+            reason:
+              usedLevelOverride || usedCapacityOverride
+                ? `Affectation initiale avec dérogation (${cleanedOverrideReason})`
+                : 'Affectation initiale à l’inscription',
+            levelOverride: usedLevelOverride ? true : undefined,
+            capacityOverride: usedCapacityOverride ? true : undefined,
+            studentLevelAtAssignment: usedLevelOverride ? input.level : undefined,
+            overrideReason:
+              usedLevelOverride || usedCapacityOverride ? cleanedOverrideReason : undefined,
+            overrideAuthorizedBy:
+              usedLevelOverride || usedCapacityOverride ? actorEmail : undefined,
+            changedBy: actorEmail,
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        if (usedLevelOverride || usedCapacityOverride) {
+          const overrideKinds = [
+            usedLevelOverride ? `niveau (${input.level} -> ${liveGroup.code})` : null,
+            usedCapacityOverride
+              ? `capacité (${currentCount + 1}/${placement.effectiveCapacity})`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' + ');
+
+          tx.set(
+            doc(db, 'auditLogs', makeId('log')),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              actionType: 'GROUP_PLACEMENT_OVERRIDE',
+              actorEmail,
+              deviceId,
+              targetCollection: 'groupAssignments',
+              targetId: assignId,
+              summary: `Dérogation ${overrideKinds} pour ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
+              details: `Motif : ${cleanedOverrideReason}`,
+              createdAt: serverTimestamp(),
+            })
+          );
+        }
+      });
 
       await writeAuditLog({
         actionType: 'CREATE_STUDENT',
@@ -1987,11 +2176,29 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await runBillingGenerationForStudentList([studentObj], invoices);
       return studentObj;
     },
-    [user, deviceId, students, groups, invoices, writeAuditLog, runBillingGenerationForStudentList, ensureDeviceRegisteredForWrite]
+    [
+      user,
+      userRole,
+      deviceId,
+      students,
+      invoices,
+      writeAuditLog,
+      runBillingGenerationForStudentList,
+      ensureDeviceRegisteredForWrite,
+    ]
   );
 
   const updateStudent = useCallback(
-    async (studentId: string, updates: Partial<Student>, groupTransferReason?: string) => {
+    async (
+      studentId: string,
+      updates: Partial<Student>,
+      groupTransferReason?: string,
+      placementOverride?: {
+        levelOverride?: boolean;
+        capacityOverride?: boolean;
+        overrideReason?: string;
+      }
+    ) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       await ensureDeviceRegisteredForWrite();
       const current = students.find((s) => s.id === studentId);
@@ -2011,61 +2218,208 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         deviceId,
       };
 
-      if (updates.groupId !== undefined || updates.level !== undefined) {
-        if (!merged.groupId) {
-          throw new Error('Veuillez sélectionner un groupe compatible avec le niveau de l’élève.');
-        }
-        const targetGroup = groups.find((g) => g.id === merged.groupId);
-        const compat = validateGroupLevelCompatibility(merged.level, targetGroup);
-        if (!compat.ok) {
-          throw new Error(compat.message);
-        }
+      if (!merged.groupId) {
+        throw new Error('Veuillez sélectionner un groupe compatible avec le niveau de l’élève.');
       }
 
-      const batch = writeBatch(db);
-      batch.update(
-        doc(db, 'students', studentId),
-        stripUndefined({
-          ...merged,
-          id: undefined,
-          matricule: current.matricule,
-          tenantId: TENANT_ID,
-          updatedAt: serverTimestamp(),
-        })
+      const today = getCurrentAbidjanDate();
+      const actorEmail = user.email!.toLowerCase();
+      const openAssignments = groupAssignments.filter(
+        (a) => a.studentId === studentId && !a.endDate
       );
 
-      // Handle group transfer preserving history
-      if (updates.groupId && updates.groupId !== current.groupId) {
-        const today = getCurrentAbidjanDate();
-        const openAssignments = groupAssignments.filter(
-          (a) => a.studentId === studentId && !a.endDate
+      await runTransaction(db, async (tx) => {
+        // Lectures tx.get() obligatoires avant toute écriture
+        const stuRef = doc(db, 'students', studentId);
+        const stuSnap = await tx.get(stuRef);
+        if (!stuSnap.exists()) throw new Error('Élève introuvable.');
+        const livePrev = { ...(stuSnap.data() as Student), id: stuSnap.id };
+
+        const prevGroupId = livePrev.groupId;
+        const nextGroupId = merged.groupId;
+        const sameGroup = prevGroupId === nextGroupId;
+
+        const prevGrpRef = prevGroupId ? doc(db, 'groups', prevGroupId) : null;
+        const nextGrpRef = doc(db, 'groups', nextGroupId);
+
+        const prevGrpSnap = prevGrpRef ? await tx.get(prevGrpRef) : null;
+        const nextGrpSnap = sameGroup ? prevGrpSnap : await tx.get(nextGrpRef);
+        if (!nextGrpSnap || !nextGrpSnap.exists()) {
+          throw new Error('Le groupe sélectionné est introuvable.');
+        }
+
+        const openSnapshots = await Promise.all(
+          openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
         );
-        for (const openA of openAssignments) {
-          batch.update(doc(db, 'groupAssignments', openA.id), {
-            endDate: today,
-            reason: groupTransferReason || 'Changement de groupe',
-            changedBy: user.email!.toLowerCase(),
+
+        const liveNextGroup = { ...(nextGrpSnap.data() as Group), id: nextGrpSnap.id };
+        const livePrevGroup =
+          prevGrpSnap && prevGrpSnap.exists()
+            ? { ...(prevGrpSnap.data() as Group), id: prevGrpSnap.id }
+            : null;
+
+        const wasOccupying = Boolean(prevGroupId && studentOccupiesGroupSeat(livePrev.status));
+        const willOccupy = Boolean(nextGroupId && studentOccupiesGroupSeat(merged.status));
+
+        const fallbackPrevCount = prevGroupId
+          ? countActiveStudentsInGroup(students, prevGroupId)
+          : 0;
+        const fallbackNextCount = countActiveStudentsInGroup(
+          students,
+          nextGroupId,
+          sameGroup ? undefined : studentId
+        );
+
+        const prevGroupCount =
+          livePrevGroup && typeof livePrevGroup.activeStudentCount === 'number'
+            ? livePrevGroup.activeStudentCount
+            : fallbackPrevCount;
+        const nextGroupCount =
+          typeof liveNextGroup.activeStudentCount === 'number'
+            ? liveNextGroup.activeStudentCount
+            : fallbackNextCount;
+
+        const groupOrSeatOrLevelChanged =
+          !sameGroup ||
+          merged.level !== livePrev.level ||
+          (!wasOccupying && willOccupy);
+
+        let usedLevelOverride = false;
+        let usedCapacityOverride = false;
+        let cleanedOverrideReason: string | undefined;
+        let effectiveCapacity = liveNextGroup.capacity;
+
+        if (groupOrSeatOrLevelChanged) {
+          const placement = validateGroupPlacement({
+            level: merged.level,
+            group: liveNextGroup,
+            activeMemberCount: nextGroupCount,
+            occupiesSeat: willOccupy,
+            alreadyOccupiesSeatInGroup: sameGroup && wasOccupying,
+            allowLevelOverride: placementOverride?.levelOverride,
+            allowCapacityOverride: placementOverride?.capacityOverride,
+            overrideReason: placementOverride?.overrideReason,
+            userRole,
+          });
+          if (!placement.ok) {
+            throw new Error(placement.message);
+          }
+          usedLevelOverride = placement.usedLevelOverride;
+          usedCapacityOverride = placement.usedCapacityOverride;
+          cleanedOverrideReason = placement.cleanedOverrideReason;
+          effectiveCapacity = placement.effectiveCapacity;
+        }
+
+        // Écritures atomiques
+        if (sameGroup) {
+          const delta = (willOccupy ? 1 : 0) - (wasOccupying ? 1 : 0);
+          if (delta !== 0 || typeof liveNextGroup.activeStudentCount !== 'number') {
+            tx.update(nextGrpRef, {
+              activeStudentCount: Math.max(0, nextGroupCount + delta),
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          if (prevGrpRef && prevGrpSnap?.exists()) {
+            const nextPrevCount = wasOccupying ? Math.max(0, prevGroupCount - 1) : prevGroupCount;
+            tx.update(prevGrpRef, {
+              activeStudentCount: nextPrevCount,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const updatedNextCount = willOccupy ? nextGroupCount + 1 : nextGroupCount;
+          tx.update(nextGrpRef, {
+            activeStudentCount: updatedNextCount,
             deviceId,
             updatedAt: serverTimestamp(),
           });
         }
-        const nextGrp = groups.find((g) => g.id === updates.groupId);
-        const newAssignId = makeId('ga');
-        batch.set(doc(db, 'groupAssignments', newAssignId), {
-          tenantId: TENANT_ID,
-          studentId,
-          groupId: updates.groupId,
-          groupCode: nextGrp?.code || updates.groupId,
-          startDate: today,
-          reason: groupTransferReason || 'Changement de groupe',
-          changedBy: user.email!.toLowerCase(),
-          deviceId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
 
-      await batch.commit();
+        tx.update(
+          stuRef,
+          stripUndefined({
+            ...merged,
+            id: undefined,
+            matricule: livePrev.matricule,
+            tenantId: TENANT_ID,
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        const shouldCreateNewAssignment =
+          !sameGroup || usedLevelOverride || usedCapacityOverride;
+        if (shouldCreateNewAssignment) {
+          for (const snapA of openSnapshots) {
+            if (!snapA.exists()) continue;
+            tx.update(snapA.ref, {
+              endDate: today,
+              reason:
+                groupTransferReason ||
+                cleanedOverrideReason ||
+                (sameGroup ? 'Changement de niveau avec dérogation' : 'Changement de groupe'),
+              changedBy: actorEmail,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const newAssignId = makeId('ga');
+          tx.set(
+            doc(db, 'groupAssignments', newAssignId),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              studentId,
+              groupId: nextGroupId,
+              groupCode: liveNextGroup.code || nextGroupId,
+              startDate: today,
+              reason:
+                usedLevelOverride || usedCapacityOverride
+                  ? `${groupTransferReason || 'Affectation'} (dérogation : ${cleanedOverrideReason})`
+                  : groupTransferReason || 'Changement de groupe',
+              levelOverride: usedLevelOverride ? true : undefined,
+              capacityOverride: usedCapacityOverride ? true : undefined,
+              studentLevelAtAssignment: usedLevelOverride ? merged.level : undefined,
+              overrideReason:
+                usedLevelOverride || usedCapacityOverride ? cleanedOverrideReason : undefined,
+              overrideAuthorizedBy:
+                usedLevelOverride || usedCapacityOverride ? actorEmail : undefined,
+              changedBy: actorEmail,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+
+          if (usedLevelOverride || usedCapacityOverride) {
+            const overrideKinds = [
+              usedLevelOverride ? `niveau (${merged.level} -> ${liveNextGroup.code})` : null,
+              usedCapacityOverride
+                ? `capacité (${nextGroupCount + (sameGroup && wasOccupying ? 0 : 1)}/${effectiveCapacity})`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' + ');
+
+            tx.set(
+              doc(db, 'auditLogs', makeId('log')),
+              stripUndefined({
+                tenantId: TENANT_ID,
+                actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                actorEmail,
+                deviceId,
+                targetCollection: 'groupAssignments',
+                targetId: newAssignId,
+                summary: `Dérogation ${overrideKinds} pour ${merged.firstName} ${merged.lastName} (${merged.matricule})`,
+                details: `Motif : ${cleanedOverrideReason}`,
+                createdAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+      });
+
       await writeAuditLog({
         actionType: 'UPDATE_STUDENT',
         targetCollection: 'students',
@@ -2083,10 +2437,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     },
     [
       user,
+      userRole,
       deviceId,
       students,
       groupAssignments,
-      groups,
       invoices,
       ensureDeviceRegisteredForWrite,
       writeAuditLog,
@@ -2105,29 +2459,56 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const current = students.find((s) => s.id === input.studentId);
       if (!current) throw new Error('Élève introuvable.');
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'students', input.studentId), {
-        status: 'parti',
-        effectiveDepartureDate: input.effectiveDepartureDate,
-        departureReason: input.departureReason.trim() || 'Départ déclaré',
-        deviceId,
-        updatedAt: serverTimestamp(),
-      });
-
       const openAssignments = groupAssignments.filter(
         (a) => a.studentId === input.studentId && !a.endDate
       );
-      for (const openA of openAssignments) {
-        batch.update(doc(db, 'groupAssignments', openA.id), {
-          endDate: input.effectiveDepartureDate,
-          reason: `Départ effectif : ${input.departureReason.trim()}`,
-          changedBy: user.email!.toLowerCase(),
+      const actorEmail = user.email!.toLowerCase();
+
+      await runTransaction(db, async (tx) => {
+        const stuRef = doc(db, 'students', input.studentId);
+        const stuSnap = await tx.get(stuRef);
+        if (!stuSnap.exists()) throw new Error('Élève introuvable.');
+        const liveStu = { ...(stuSnap.data() as Student), id: stuSnap.id };
+
+        const grpRef = liveStu.groupId ? doc(db, 'groups', liveStu.groupId) : null;
+        const grpSnap = grpRef ? await tx.get(grpRef) : null;
+        const openSnaps = await Promise.all(
+          openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
+        );
+
+        if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
+          const liveGrp = grpSnap.data() as Group;
+          const baseCount =
+            typeof liveGrp.activeStudentCount === 'number'
+              ? liveGrp.activeStudentCount
+              : countActiveStudentsInGroup(students, liveStu.groupId);
+          tx.update(grpRef, {
+            activeStudentCount: Math.max(0, baseCount - 1),
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.update(stuRef, {
+          status: 'parti',
+          effectiveDepartureDate: input.effectiveDepartureDate,
+          departureReason: input.departureReason.trim() || 'Départ déclaré',
           deviceId,
           updatedAt: serverTimestamp(),
         });
-      }
 
-      await batch.commit();
+        for (const snapA of openSnaps) {
+          if (!snapA.exists()) continue;
+          tx.update(snapA.ref, {
+            endDate: input.effectiveDepartureDate,
+            reason: `Départ effectif : ${input.departureReason.trim()}`,
+            changedBy: actorEmail,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
       await writeAuditLog({
         actionType: 'STUDENT_DEPARTURE',
         targetCollection: 'students',
@@ -2139,26 +2520,201 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   );
 
   const toggleStudentArchive = useCallback(
-    async (studentId: string, archive: boolean) => {
+    async (
+      studentId: string,
+      archive: boolean,
+      placementOptions?: {
+        targetGroupId?: string;
+        levelOverride?: boolean;
+        capacityOverride?: boolean;
+        overrideReason?: string;
+      }
+    ) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       await ensureDeviceRegisteredForWrite();
       const current = students.find((s) => s.id === studentId);
       if (!current) throw new Error('Élève introuvable.');
 
-      if (archive) {
-        await updateDoc(doc(db, 'students', studentId), {
-          preArchiveStatus: current.status,
-          status: 'archive',
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(doc(db, 'students', studentId), {
-          status: current.preArchiveStatus || 'actif',
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
-      }
+      const today = getCurrentAbidjanDate();
+      const actorEmail = user.email!.toLowerCase();
+      const openAssignments = groupAssignments.filter(
+        (a) => a.studentId === studentId && !a.endDate
+      );
+
+      await runTransaction(db, async (tx) => {
+        const stuRef = doc(db, 'students', studentId);
+        const stuSnap = await tx.get(stuRef);
+        if (!stuSnap.exists()) throw new Error('Élève introuvable.');
+        const liveStu = { ...(stuSnap.data() as Student), id: stuSnap.id };
+
+        const targetGroupId = archive
+          ? liveStu.groupId
+          : placementOptions?.targetGroupId || liveStu.groupId;
+
+        if (!archive && !targetGroupId) {
+          throw new Error('Veuillez sélectionner un groupe compatible pour réactiver cet élève.');
+        }
+
+        const grpRef = targetGroupId ? doc(db, 'groups', targetGroupId) : null;
+        const grpSnap = grpRef ? await tx.get(grpRef) : null;
+        const openSnapshots = await Promise.all(
+          openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
+        );
+
+        if (archive) {
+          if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
+            const liveGrp = grpSnap.data() as Group;
+            const baseCount =
+              typeof liveGrp.activeStudentCount === 'number'
+                ? liveGrp.activeStudentCount
+                : countActiveStudentsInGroup(students, liveStu.groupId);
+            tx.update(grpRef, {
+              activeStudentCount: Math.max(0, baseCount - 1),
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          for (const snapA of openSnapshots) {
+            if (!snapA.exists()) continue;
+            tx.update(snapA.ref, {
+              endDate: today,
+              reason: 'Archivage dossier élève',
+              changedBy: actorEmail,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.update(stuRef, {
+            preArchiveStatus: liveStu.status,
+            status: 'archive',
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          if (!grpRef || !grpSnap || !grpSnap.exists()) {
+            throw new Error('Le groupe sélectionné est introuvable.');
+          }
+          const liveGrp = { ...(grpSnap.data() as Group), id: grpSnap.id };
+          const restoredStatus: StudentStatus =
+            liveStu.preArchiveStatus && liveStu.preArchiveStatus !== 'archive'
+              ? liveStu.preArchiveStatus
+              : 'actif';
+          const willOccupy = studentOccupiesGroupSeat(restoredStatus);
+          const wasOccupying = studentOccupiesGroupSeat(liveStu.status);
+
+          const baseCount =
+            typeof liveGrp.activeStudentCount === 'number'
+              ? liveGrp.activeStudentCount
+              : countActiveStudentsInGroup(students, targetGroupId, studentId);
+
+          const placement = validateGroupPlacement({
+            level: liveStu.level,
+            group: liveGrp,
+            activeMemberCount: baseCount,
+            occupiesSeat: willOccupy,
+            alreadyOccupiesSeatInGroup: false,
+            allowLevelOverride: placementOptions?.levelOverride,
+            allowCapacityOverride: placementOptions?.capacityOverride,
+            overrideReason: placementOptions?.overrideReason,
+            userRole,
+          });
+          if (!placement.ok) {
+            throw new Error(placement.message);
+          }
+
+          if (willOccupy && !wasOccupying) {
+            tx.update(grpRef, {
+              activeStudentCount: baseCount + 1,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (typeof liveGrp.activeStudentCount !== 'number') {
+            tx.update(grpRef, {
+              activeStudentCount: baseCount,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          for (const snapA of openSnapshots) {
+            if (!snapA.exists()) continue;
+            tx.update(snapA.ref, {
+              endDate: today,
+              reason: 'Clôture avant réactivation',
+              changedBy: actorEmail,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const newAssignId = makeId('ga');
+          tx.set(
+            doc(db, 'groupAssignments', newAssignId),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              studentId,
+              groupId: targetGroupId,
+              groupCode: liveGrp.code || targetGroupId,
+              startDate: today,
+              reason:
+                placement.usedLevelOverride || placement.usedCapacityOverride
+                  ? `Réactivation élève avec dérogation (${placement.cleanedOverrideReason})`
+                  : 'Réactivation dossier élève',
+              levelOverride: placement.usedLevelOverride ? true : undefined,
+              capacityOverride: placement.usedCapacityOverride ? true : undefined,
+              studentLevelAtAssignment: placement.usedLevelOverride ? liveStu.level : undefined,
+              overrideReason:
+                placement.usedLevelOverride || placement.usedCapacityOverride
+                  ? placement.cleanedOverrideReason
+                  : undefined,
+              overrideAuthorizedBy:
+                placement.usedLevelOverride || placement.usedCapacityOverride
+                  ? actorEmail
+                  : undefined,
+              changedBy: actorEmail,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+
+          if (placement.usedLevelOverride || placement.usedCapacityOverride) {
+            const overrideKinds = [
+              placement.usedLevelOverride ? `niveau (${liveStu.level} -> ${liveGrp.code})` : null,
+              placement.usedCapacityOverride
+                ? `capacité (${baseCount + 1}/${placement.effectiveCapacity})`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' + ');
+
+            tx.set(
+              doc(db, 'auditLogs', makeId('log')),
+              stripUndefined({
+                tenantId: TENANT_ID,
+                actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                actorEmail,
+                deviceId,
+                targetCollection: 'groupAssignments',
+                targetId: newAssignId,
+                summary: `Dérogation ${overrideKinds} à la réactivation de ${liveStu.firstName} ${liveStu.lastName} (${liveStu.matricule})`,
+                details: `Motif : ${placement.cleanedOverrideReason}`,
+                createdAt: serverTimestamp(),
+              })
+            );
+          }
+
+          tx.update(stuRef, {
+            status: restoredStatus,
+            groupId: targetGroupId,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
       await writeAuditLog({
         actionType: archive ? 'ARCHIVE_STUDENT' : 'RESTORE_STUDENT',
         targetCollection: 'students',
@@ -2166,7 +2722,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `${archive ? 'Archivage' : 'Réactivation'} de ${current.firstName} ${current.lastName}`,
       });
     },
-    [user, deviceId, students, ensureDeviceRegisteredForWrite, writeAuditLog]
+    [user, userRole, deviceId, students, groupAssignments, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   // Groups & Schedule History
@@ -2197,6 +2753,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         name: input.name.trim(),
         levels: input.levels,
         capacity: input.capacity,
+        activeStudentCount: 0,
         room: input.room?.trim() || undefined,
         teacherName: input.teacherName?.trim() || undefined,
         activeDays: input.activeDays,
@@ -2262,8 +2819,42 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       await ensureDeviceRegisteredForWrite();
-      const existing = groups.find((g) => g.id === input.groupId);
+
+      const [grpSnap, groupStudentsSnap] = await Promise.all([
+        getDoc(doc(db, 'groups', input.groupId)),
+        getDocs(
+          query(
+            collection(db, 'students'),
+            where('tenantId', '==', TENANT_ID),
+            where('groupId', '==', input.groupId)
+          )
+        ),
+      ]);
+
+      const existing = grpSnap.exists()
+        ? ({ ...(grpSnap.data() as Group), id: grpSnap.id } as Group)
+        : groups.find((g) => g.id === input.groupId);
       if (!existing) throw new Error('Groupe introuvable.');
+
+      const liveStudentsInGroup = groupStudentsSnap.docs.map((d) => ({
+        ...(d.data() as Student),
+        id: d.id,
+      }));
+      const occupiedFromStudents = countActiveStudentsInGroup(liveStudentsInGroup, input.groupId);
+      const occupiedFromCounter =
+        typeof existing.activeStudentCount === 'number' ? existing.activeStudentCount : 0;
+      const effectiveOccupied = Math.max(occupiedFromStudents, occupiedFromCounter);
+
+      if (input.capacity < existing.capacity && input.capacity < effectiveOccupied) {
+        throw new Error(
+          `Impossible de réduire la capacité à ${input.capacity} : le groupe ${existing.code} compte actuellement ${effectiveOccupied} élève(s) occupant une place.`
+        );
+      }
+      if (userRole !== 'owner' && input.capacity > 20 && input.capacity > existing.capacity) {
+        throw new Error(
+          'La capacité par défaut est limitée à 20 élèves. Seul le propriétaire (owner) peut relever cette limite.'
+        );
+      }
 
       const batch = writeBatch(db);
       batch.update(
@@ -2310,7 +2901,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Nouvel horaire ${existing.code} à effet du ${input.effectiveFromDate} (séances passées préservées)`,
       });
     },
-    [user, deviceId, groups, ensureDeviceRegisteredForWrite, writeAuditLog]
+    [user, userRole, deviceId, groups, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const ensureSessionsForRangeInternal = useCallback(
@@ -2818,6 +3409,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       correctionReason?: string;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (isFutureAttendanceDate(payload.date, getCurrentAbidjanDate())) {
+        throw new Error(
+          'Pointage impossible pour une séance à venir : la date sélectionnée est future (fuseau Abidjan).'
+        );
+      }
       const opRef = doc(db, 'operations', payload.operationId);
       const attRef = doc(db, 'attendances', payload.attendanceId);
       const sessRef = doc(db, 'sessions', payload.sessionId);
@@ -2829,6 +3425,18 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
         const existingAttSnap = await tx.get(attRef);
         const sessSnap = await tx.get(sessRef);
+        if (!sessSnap.exists()) {
+          throw new Error('La séance sélectionnée est introuvable.');
+        }
+        const liveSess = sessSnap.data() as CourseSession;
+        if (isFutureAttendanceDate(liveSess.date, getCurrentAbidjanDate())) {
+          throw new Error(
+            'Pointage impossible pour une séance à venir : la date de la séance est future (fuseau Abidjan).'
+          );
+        }
+        if (liveSess.status === 'annulee') {
+          throw new Error('Pointage impossible : cette séance a été annulée.');
+        }
 
         if (!existingAttSnap.exists()) {
           tx.set(
@@ -3108,6 +3716,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       correctionReason?: string;
     }): Promise<{ queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (isFutureAttendanceDate(input.date, getCurrentAbidjanDate())) {
+        throw new Error(
+          'Pointage impossible pour une séance à venir : la date sélectionnée est future (fuseau Abidjan).'
+        );
+      }
       const attendanceId = `att_${input.sessionId}_${input.studentId}`;
       const existing = attendances.find((a) => a.id === attendanceId);
       const operationId = makeId('opatt');
@@ -3140,6 +3753,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         return { queuedOffline: true };
       }
 
+      await ensureDeviceRegisteredForWrite();
       await executeAttendanceTransaction(payload);
       return { queuedOffline: false };
     },
@@ -3150,12 +3764,18 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
+      ensureDeviceRegisteredForWrite,
       executeAttendanceTransaction,
     ]
   );
 
   const markAllPresentForSession = useCallback(
     async (session: CourseSession): Promise<{ count: number; queuedOffline: boolean }> => {
+      if (isFutureAttendanceDate(session.date, getCurrentAbidjanDate())) {
+        throw new Error(
+          'Pointage groupé impossible pour une séance à venir : la date sélectionnée est future (fuseau Abidjan).'
+        );
+      }
       const eligibleStudents = students.filter(
         (s) =>
           s.groupId === session.groupId &&
@@ -3483,6 +4103,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       description: string;
       amount: number;
       method: PaymentMethod;
+      externalRef?: string;
       expenseDate: string;
     }): Promise<{ expense: Expense; queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
@@ -3505,6 +4126,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         description: input.description.trim(),
         amount: input.amount,
         method: input.method,
+        externalRef: input.externalRef?.trim().slice(0, 100) || undefined,
         expenseDate: input.expenseDate,
         status: 'validee',
         operationId,
@@ -3581,6 +4203,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       description: string;
       amount: number;
       method: PaymentMethod;
+      externalRef?: string;
       revenueDate: string;
     }): Promise<{ revenue: OtherRevenue; queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
@@ -3603,6 +4226,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         description: input.description.trim(),
         amount: input.amount,
         method: input.method,
+        externalRef: input.externalRef?.trim().slice(0, 100) || undefined,
         revenueDate: input.revenueDate,
         status: 'validee',
         operationId,
@@ -4093,18 +4717,37 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await ensureDeviceRegisteredForWrite();
       const existing = prospects.find((p) => p.id === input.prospectId);
       if (!existing) throw new Error('Prospect introuvable.');
+
+      const transition = validateProspectStageTransition({
+        nextStage: input.stage,
+        lossReason: input.lossReason,
+      });
+      if (!transition.ok) {
+        throw new Error(transition.message);
+      }
+
       await updateDoc(
         doc(db, 'prospects', input.prospectId),
         stripUndefined({
           stage: input.stage,
-          lossReason: input.lossReason?.trim() || existing.lossReason,
+          lossReason: transition.cleanedLossReason || existing.lossReason,
           nextFollowUpDate: input.nextFollowUpDate || existing.nextFollowUpDate,
           deviceId,
           updatedAt: serverTimestamp(),
         })
       );
+
+      if (isAbandonedProspectStage(input.stage)) {
+        await writeAuditLog({
+          actionType: 'ABANDON_PROSPECT',
+          targetCollection: 'prospects',
+          targetId: input.prospectId,
+          summary: `Clôture prospect ${existing.firstName} ${existing.lastName} (${input.stage})`,
+          details: `Motif : ${transition.cleanedLossReason}`,
+        });
+      }
     },
-    [user, deviceId, ensureDeviceRegisteredForWrite, prospects]
+    [user, deviceId, ensureDeviceRegisteredForWrite, prospects, writeAuditLog]
   );
 
   const addProspectFollowUp = useCallback(
@@ -4161,41 +4804,302 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       guardianPhone: string;
       guardianRelation?: string;
       status: StudentStatus;
+      confirmHomonym?: boolean;
+      homonymReason?: string;
+      levelOverride?: boolean;
+      capacityOverride?: boolean;
+      overrideReason?: string;
     }): Promise<Student> => {
-      const pros = prospects.find((p) => p.id === input.prospectId);
-      if (!pros) throw new Error('Prospect introuvable.');
-      if (pros.stage === 'converti' && pros.convertedStudentId) {
-        throw new Error('Ce prospect a déjà été converti en élève.');
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (!input.groupId) {
+        throw new Error('Veuillez sélectionner un groupe compatible avec le niveau du prospect.');
       }
+      await ensureDeviceRegisteredForWrite();
 
-      const student = await createStudent({
-        firstName: pros.firstName,
-        lastName: pros.lastName,
-        level: pros.targetLevel,
-        groupId: input.groupId,
-        status: input.status,
-        enrollmentDate: input.enrollmentDate,
-        courseStartDate: input.courseStartDate,
-        guardianName: input.guardianName,
-        guardianPhone: input.guardianPhone || pros.phone,
-        guardianRelation: input.guardianRelation,
-        neighborhood: pros.neighborhood,
-        phone: pros.phone,
-        sourceProspectId: pros.id,
-        notes: pros.notes,
-        forceAllowDuplicate: true,
+      const freshStudentsSnap = await getDocs(
+        query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))
+      );
+      const freshStudents = freshStudentsSnap.docs.map((d) => ({
+        ...(d.data() as Student),
+        id: d.id,
+      }));
+      const knownStudents = freshStudents.length > 0 ? freshStudents : students;
+
+      const deterministicStudentId = `stu_p_${input.prospectId.slice(0, 110)}`;
+      const existingBySourceProspect = knownStudents.find(
+        (s) => s.sourceProspectId === input.prospectId
+      );
+
+      const prosRef = doc(db, 'prospects', input.prospectId);
+      const grpRef = doc(db, 'groups', input.groupId);
+      const detStuRef = doc(db, 'students', deterministicStudentId);
+      const linkedStuRef =
+        existingBySourceProspect && existingBySourceProspect.id !== deterministicStudentId
+          ? doc(db, 'students', existingBySourceProspect.id)
+          : null;
+
+      const actorEmail = user.email!.toLowerCase();
+
+      const txResult = await runTransaction(db, async (tx) => {
+        // Toutes les lectures tx.get() avant toute écriture
+        const prosSnap = await tx.get(prosRef);
+        const grpSnap = await tx.get(grpRef);
+        const detStuSnap = await tx.get(detStuRef);
+        const linkedStuSnap = linkedStuRef ? await tx.get(linkedStuRef) : null;
+
+        if (!prosSnap.exists()) {
+          throw new Error('Prospect introuvable.');
+        }
+        const livePros = { ...(prosSnap.data() as Prospect), id: prosSnap.id };
+        if (livePros.stage === 'converti' && livePros.convertedStudentId) {
+          throw new Error('Ce prospect a déjà été converti en élève.');
+        }
+
+        // Reprise idempotente si une conversion antérieure s'était arrêtée après création de l'élève
+        const alreadyCreatedSnap = detStuSnap.exists()
+          ? detStuSnap
+          : linkedStuSnap && linkedStuSnap.exists()
+            ? linkedStuSnap
+            : null;
+        if (alreadyCreatedSnap) {
+          const existingStu = {
+            ...(alreadyCreatedSnap.data() as Student),
+            id: alreadyCreatedSnap.id,
+          };
+          tx.update(prosRef, {
+            stage: 'converti',
+            convertedStudentId: existingStu.id,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(doc(db, 'auditLogs', makeId('log')), {
+            tenantId: TENANT_ID,
+            actionType: 'PROSPECT_CONVERSION_RESUMED',
+            actorEmail,
+            deviceId,
+            targetCollection: 'prospects',
+            targetId: livePros.id,
+            summary: `Reprise idempotente conversion prospect -> ${existingStu.firstName} ${existingStu.lastName} (${existingStu.matricule})`,
+            createdAt: serverTimestamp(),
+          });
+          return { student: existingStu, resumed: true };
+        }
+
+        if (!grpSnap.exists()) {
+          throw new Error('Le groupe sélectionné est introuvable.');
+        }
+        const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
+
+        const effectiveGuardianPhone = (input.guardianPhone || livePros.phone).trim();
+        const duplicate = findPotentialDuplicateStudent(knownStudents, {
+          firstName: livePros.firstName,
+          lastName: livePros.lastName,
+          guardianPhone: effectiveGuardianPhone,
+        });
+
+        const cleanedHomonymReason = (input.homonymReason || '').trim();
+        if (duplicate) {
+          if (!input.confirmHomonym) {
+            throw new Error(
+              `Doublon détecté : ${duplicate.firstName} ${duplicate.lastName} (${duplicate.matricule}) existe déjà avec ce numéro tuteur. Veuillez confirmer explicitement qu’il s’agit d’un homonyme avant de convertir.`
+            );
+          }
+          if (cleanedHomonymReason.length < 3) {
+            throw new Error(
+              'Veuillez saisir une justification (minimum 3 caractères) pour confirmer la création de cet homonyme.'
+            );
+          }
+        }
+
+        const fallbackGroupCount = countActiveStudentsInGroup(
+          knownStudents,
+          input.groupId,
+          deterministicStudentId
+        );
+        const currentCount =
+          typeof liveGroup.activeStudentCount === 'number'
+            ? liveGroup.activeStudentCount
+            : fallbackGroupCount;
+        const occupiesSeat = studentOccupiesGroupSeat(input.status);
+
+        const placement = validateGroupPlacement({
+          level: livePros.targetLevel,
+          group: liveGroup,
+          activeMemberCount: currentCount,
+          occupiesSeat,
+          alreadyOccupiesSeatInGroup: false,
+          allowLevelOverride: input.levelOverride,
+          allowCapacityOverride: input.capacityOverride,
+          overrideReason: input.overrideReason,
+          userRole,
+        });
+        if (!placement.ok) {
+          throw new Error(placement.message);
+        }
+
+        const year =
+          input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+        const matricule = computeNextSequentialCode({
+          existingCodes: knownStudents.map((s) => s.matricule),
+          prefix: `CS-${year}-`,
+          padLength: 3,
+        });
+
+        const studentObj: Student = {
+          id: deterministicStudentId,
+          tenantId: TENANT_ID,
+          matricule,
+          firstName: livePros.firstName.trim(),
+          lastName: livePros.lastName.trim(),
+          fullNameNormalized: normalizeName(livePros.firstName, livePros.lastName),
+          neighborhood: livePros.neighborhood?.trim() || undefined,
+          phone: livePros.phone?.trim() || undefined,
+          level: livePros.targetLevel,
+          status: input.status,
+          groupId: input.groupId,
+          enrollmentDate: input.enrollmentDate,
+          courseStartDate: input.courseStartDate,
+          guardianName: input.guardianName.trim(),
+          guardianPhone: effectiveGuardianPhone,
+          guardianRelation: input.guardianRelation?.trim() || undefined,
+          sourceProspectId: livePros.id,
+          notes: livePros.notes?.trim() || undefined,
+          deviceId,
+        };
+
+        const nextCount = occupiesSeat ? currentCount + 1 : currentCount;
+        if (occupiesSeat || typeof liveGroup.activeStudentCount !== 'number') {
+          tx.update(grpRef, {
+            activeStudentCount: nextCount,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(
+          detStuRef,
+          stripUndefined({
+            ...studentObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        const assignId = makeId('ga');
+        tx.set(
+          doc(db, 'groupAssignments', assignId),
+          stripUndefined({
+            tenantId: TENANT_ID,
+            studentId: deterministicStudentId,
+            groupId: input.groupId,
+            groupCode: liveGroup.code || input.groupId,
+            startDate: input.courseStartDate,
+            reason:
+              placement.usedLevelOverride || placement.usedCapacityOverride
+                ? `Conversion prospect avec dérogation (${placement.cleanedOverrideReason})`
+                : 'Affectation initiale à la conversion du prospect',
+            levelOverride: placement.usedLevelOverride ? true : undefined,
+            capacityOverride: placement.usedCapacityOverride ? true : undefined,
+            studentLevelAtAssignment: placement.usedLevelOverride
+              ? livePros.targetLevel
+              : undefined,
+            overrideReason:
+              placement.usedLevelOverride || placement.usedCapacityOverride
+                ? placement.cleanedOverrideReason
+                : undefined,
+            overrideAuthorizedBy:
+              placement.usedLevelOverride || placement.usedCapacityOverride
+                ? actorEmail
+                : undefined,
+            changedBy: actorEmail,
+            deviceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        tx.update(prosRef, {
+          stage: 'converti',
+          convertedStudentId: deterministicStudentId,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'auditLogs', makeId('log')), {
+          tenantId: TENANT_ID,
+          actionType: 'CONVERT_PROSPECT',
+          actorEmail,
+          deviceId,
+          targetCollection: 'students',
+          targetId: deterministicStudentId,
+          summary: `Conversion prospect -> élève ${studentObj.firstName} ${studentObj.lastName} (${matricule})`.slice(
+            0,
+            235
+          ),
+          createdAt: serverTimestamp(),
+        });
+
+        if (placement.usedLevelOverride || placement.usedCapacityOverride) {
+          const overrideKinds = [
+            placement.usedLevelOverride
+              ? `niveau (${livePros.targetLevel} -> ${liveGroup.code})`
+              : null,
+            placement.usedCapacityOverride
+              ? `capacité (${currentCount + 1}/${placement.effectiveCapacity})`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' + ');
+
+          tx.set(
+            doc(db, 'auditLogs', makeId('log')),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              actionType: 'GROUP_PLACEMENT_OVERRIDE',
+              actorEmail,
+              deviceId,
+              targetCollection: 'groupAssignments',
+              targetId: assignId,
+              summary: `Dérogation ${overrideKinds} pour ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
+              details: `Motif : ${placement.cleanedOverrideReason}`,
+              createdAt: serverTimestamp(),
+            })
+          );
+        }
+
+        if (duplicate && input.confirmHomonym) {
+          tx.set(
+            doc(db, 'auditLogs', makeId('log')),
+            stripUndefined({
+              tenantId: TENANT_ID,
+              actionType: 'PROSPECT_CONVERT_HOMONYM_CONFIRMED',
+              actorEmail,
+              deviceId,
+              targetCollection: 'students',
+              targetId: deterministicStudentId,
+              summary: `Conversion prospect avec confirmation homonyme (${matricule} vs ${duplicate.matricule})`,
+              details: `Prospect ${livePros.id} -> Élève ${deterministicStudentId}. Motif : ${cleanedHomonymReason}`,
+              createdAt: serverTimestamp(),
+            })
+          );
+        }
+
+        return { student: studentObj, resumed: false };
       });
 
-      await updateDoc(doc(db, 'prospects', pros.id), {
-        stage: 'converti',
-        convertedStudentId: student.id,
-        deviceId,
-        updatedAt: serverTimestamp(),
-      });
-
-      return student;
+      await runBillingGenerationForStudentList([txResult.student], invoices);
+      return txResult.student;
     },
-    [prospects, createStudent, deviceId]
+    [
+      user,
+      userRole,
+      deviceId,
+      students,
+      invoices,
+      ensureDeviceRegisteredForWrite,
+      runBillingGenerationForStudentList,
+    ]
   );
 
   // Google Drive Backup & Verified Restore
@@ -4518,10 +5422,33 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         updatedCount += 1;
       }
 
-      for (const [key, docs] of Object.entries(envelope.data)) {
-        if (!Array.isArray(docs) || key === 'centerSettings' || key === 'devices' || key === 'authorizedUsers') {
-          continue;
-        }
+      const orderedRestoreKeys = [
+        'tuitionRates',
+        'rateHistory',
+        'groups',
+        'groupScheduleHistory',
+        'students',
+        'groupAssignments',
+        'sessions',
+        'attendances',
+        'attendanceCorrections',
+        'invoices',
+        'payments',
+        'paymentAllocations',
+        'studentCredits',
+        'refunds',
+        'expenses',
+        'otherRevenues',
+        'financialAdjustments',
+        'cashClosings',
+        'prospects',
+        'prospectFollowUps',
+        'parentReminders',
+      ] as const;
+
+      for (const key of orderedRestoreKeys) {
+        const docs = envelope.data[key];
+        if (!Array.isArray(docs)) continue;
         const colName = mutableCollectionsMap[key] || (immutableCollections.has(key) ? key : null);
         if (!colName) continue;
         const hasUpdatedAt = !immutableCollections.has(colName);
@@ -4623,12 +5550,14 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 ? Number(existingData.version || 1) + 1
                 : rawDoc.version,
             createdAt: existingData.createdAt,
-            updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
+          updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
           });
           await setDoc(ref, cleaned, { merge: true });
           updatedCount += 1;
         }
       }
+
+      await reconcileGroupCountersFromFirestore({ logAudit: true });
 
       await writeAuditLog({
         actionType: 'RESTORE_BACKUP',
@@ -4653,7 +5582,14 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         totalPaymentsCashAfter,
       };
     },
-    [user, deviceId, ensureDeviceRegisteredForWrite, buildAllCollectionsPayload, writeAuditLog]
+    [
+      user,
+      deviceId,
+      ensureDeviceRegisteredForWrite,
+      buildAllCollectionsPayload,
+      reconcileGroupCountersFromFirestore,
+      writeAuditLog,
+    ]
   );
 
   // Merge offline pending & optimistic online payment operations with live financial collections
@@ -5042,10 +5978,24 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!user || (user.email || '').toLowerCase() !== OWNER_EMAIL) {
         throw new Error('Action réservée au propriétaire principal.');
       }
+      if (!deviceId) {
+        throw new Error('Appareil courant non identifié.');
+      }
       if (!isOnline) {
         throw new Error('Connexion Internet requise pour supprimer cet élève.');
       }
       await ensureDeviceRegisteredForWrite();
+
+      const stuRef = doc(db, 'students', studentId);
+      let initialStuData: Student | null = null;
+      try {
+        const stuSnap = await getDoc(stuRef);
+        if (stuSnap.exists()) {
+          initialStuData = { ...(stuSnap.data() as Student), id: stuSnap.id };
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `students/${studentId}`);
+      }
 
       const studentCols = [
         'attendances',
@@ -5059,7 +6009,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'parentReminders',
       ] as const;
 
-      const refsToDelete: Array<ReturnType<typeof doc>> = [];
+      const childRefsToDelete: Array<ReturnType<typeof doc>> = [];
       for (const colName of studentCols) {
         try {
           const snap = await getDocs(
@@ -5067,7 +6017,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           );
           snap.forEach((d) => {
             if ((d.data() as { studentId?: string }).studentId === studentId) {
-              refsToDelete.push(d.ref);
+              childRefsToDelete.push(d.ref);
             }
           });
         } catch (err) {
@@ -5075,18 +6025,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
 
-      const stuRef = doc(db, 'students', studentId);
-      try {
-        const stuSnap = await getDoc(stuRef);
-        if (stuSnap.exists()) {
-          refsToDelete.push(stuRef);
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `students/${studentId}`);
-      }
-
-      for (let i = 0; i < refsToDelete.length; i += 400) {
-        const chunk = refsToDelete.slice(i, i + 400);
+      // 1. Supprimer d'abord les collections enfants en lots de 400 pendant que students/{studentId} existe encore
+      for (let i = 0; i < childRefsToDelete.length; i += 400) {
+        const chunk = childRefsToDelete.slice(i, i + 400);
         const batch = writeBatch(db);
         for (const ref of chunk) {
           batch.delete(ref);
@@ -5098,9 +6039,78 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
 
-      return { deletedCount: refsToDelete.length };
+      // 2. Compter l'effectif réel restant dans le groupe avant la transaction finale
+      let fallbackRemainingCount = 0;
+      if (initialStuData?.groupId) {
+        try {
+          const grpStudentsSnap = await getDocs(
+            query(
+              collection(db, 'students'),
+              where('tenantId', '==', TENANT_ID),
+              where('groupId', '==', initialStuData.groupId)
+            )
+          );
+          const freshGroupStudents = grpStudentsSnap.docs.map((d) => ({
+            ...(d.data() as Student),
+            id: d.id,
+          }));
+          fallbackRemainingCount = countActiveStudentsInGroup(
+            freshGroupStudents,
+            initialStuData.groupId,
+            studentId
+          );
+        } catch {
+          fallbackRemainingCount = countActiveStudentsInGroup(
+            students,
+            initialStuData.groupId,
+            studentId
+          );
+        }
+      }
+
+      // 3. Transaction atomique unique : suppression de students/{studentId} + décrémentation de groups/{groupId}
+      let studentDeletedInTx = false;
+      try {
+        await runTransaction(db, async (tx) => {
+          const liveStuSnap = await tx.get(stuRef);
+          if (!liveStuSnap.exists()) return;
+          const liveStu = { ...(liveStuSnap.data() as Student), id: liveStuSnap.id };
+
+          const grpRef = liveStu.groupId ? doc(db, 'groups', liveStu.groupId) : null;
+          const grpSnap = grpRef ? await tx.get(grpRef) : null;
+
+          if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
+            const liveGrp = grpSnap.data() as Group;
+            const nextCount =
+              typeof liveGrp.activeStudentCount === 'number'
+                ? Math.max(0, liveGrp.activeStudentCount - 1)
+                : fallbackRemainingCount;
+            tx.update(grpRef, {
+              activeStudentCount: nextCount,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.delete(stuRef);
+          studentDeletedInTx = true;
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `students/${studentId}`);
+      }
+
+      if (studentDeletedInTx || childRefsToDelete.length > 0) {
+        await writeAuditLog({
+          actionType: 'DELETE_TEST_STUDENT',
+          targetCollection: 'students',
+          targetId: studentId,
+          summary: `Suppression test en cascade ${initialStuData ? `${initialStuData.firstName} ${initialStuData.lastName} (${initialStuData.matricule})` : studentId}`,
+        }).catch(() => {});
+      }
+
+      return { deletedCount: childRefsToDelete.length + (studentDeletedInTx ? 1 : 0) };
     },
-    [user, isOnline, ensureDeviceRegisteredForWrite]
+    [user, deviceId, students, isOnline, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const value: CapSavoirContextValue = {

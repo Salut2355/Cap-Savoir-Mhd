@@ -10,7 +10,11 @@ import {
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { addDaysToIsoDate, formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
-import { resolveScheduleForDate, resolveSessionForGroupDate } from '../engine/groupEngine';
+import {
+  isFutureAttendanceDate,
+  resolveScheduleForDate,
+  resolveSessionForGroupDate,
+} from '../engine/groupEngine';
 import type { AttendanceStatus, SessionStatus } from '../types/domain';
 
 const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
@@ -153,8 +157,16 @@ export const AttendanceView: React.FC = () => {
     return { present, late, absentJust, absentUnjust, unmarked };
   }, [groupStudents, attendanceByStudentId]);
 
+  const isFutureSelectedDate = isFutureAttendanceDate(selectedDate, today);
+
   const handleOpenSessionForDate = async () => {
     if (!currentGroupId || creatingSession) return;
+    if (isFutureSelectedDate) {
+      setFeedback(
+        `Pointage bloqué : la date ${formatDateFr(selectedDate)} est future (fuseau Abidjan). La planification des séances futures s’effectue dans Groupes & Séances.`
+      );
+      return;
+    }
     setCreatingSession(true);
     setFeedback(null);
     try {
@@ -197,6 +209,12 @@ export const AttendanceView: React.FC = () => {
 
   const handleMarkClick = (studentId: string, nextStatus: AttendanceStatus) => {
     if (!activeSession) return;
+    if (isFutureSelectedDate) {
+      setFeedback(
+        `Pointage impossible pour une séance future (${formatDateFr(selectedDate)}).`
+      );
+      return;
+    }
     const existing = attendanceByStudentId.get(studentId);
     if (existing && existing.status !== 'non_pointe' && existing.status !== nextStatus) {
       const stu = studentById.get(studentId);
@@ -223,6 +241,12 @@ export const AttendanceView: React.FC = () => {
 
   const handleMarkAll = async () => {
     if (!activeSession || markingAll) return;
+    if (isFutureSelectedDate) {
+      setFeedback(
+        `Pointage groupé impossible pour une séance future (${formatDateFr(selectedDate)}).`
+      );
+      return;
+    }
     setMarkingAll(true);
     try {
       const res = await markAllPresentForSession(activeSession);
@@ -241,6 +265,7 @@ export const AttendanceView: React.FC = () => {
   };
 
   const canMarkSession =
+    !isFutureSelectedDate &&
     activeSession &&
     activeSession.status !== 'annulee' &&
     activeSession.status !== 'reportee';
@@ -349,6 +374,12 @@ export const AttendanceView: React.FC = () => {
         </div>
       )}
 
+      {isFutureSelectedDate && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <strong>Séance future ({formatDateFr(selectedDate)}) :</strong> le pointage des présences est bloqué pour toute date postérieure à aujourd’hui ({formatDateFr(today)}). Vous pouvez planifier les séances à venir dans <strong>Groupes &amp; Séances</strong>.
+        </div>
+      )}
+
       {!activeSession ? (
         <div className="cs-panel p-8 text-center space-y-3">
           <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#0F5E59]/10 text-[#0F5E59]">
@@ -366,11 +397,15 @@ export const AttendanceView: React.FC = () => {
           )}
           <button
             type="button"
-            disabled={creatingSession || !currentGroupId}
+            disabled={creatingSession || !currentGroupId || isFutureSelectedDate}
             onClick={handleOpenSessionForDate}
-            className="cs-btn min-h-[42px] bg-[#0F5E59] px-5 text-xs text-white hover:bg-[#0B4642] disabled:opacity-60"
+            className="cs-btn min-h-[42px] bg-[#0F5E59] px-5 text-xs text-white hover:bg-[#0B4642] disabled:opacity-50"
           >
-            {creatingSession ? 'Ouverture en cours...' : 'Ouvrir la séance du jour'}
+            {isFutureSelectedDate
+              ? 'Pointage bloqué (date future)'
+              : creatingSession
+                ? 'Ouverture en cours...'
+                : 'Ouvrir la séance du jour'}
           </button>
         </div>
       ) : activeSession.status === 'annulee' ? (
@@ -471,7 +506,7 @@ export const AttendanceView: React.FC = () => {
                           <button
                             key={opt.value}
                             type="button"
-                            disabled={rowBusy}
+                            disabled={rowBusy || isFutureSelectedDate}
                             onClick={() => handleMarkClick(stu.id, opt.value)}
                             className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                               active

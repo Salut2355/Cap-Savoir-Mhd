@@ -17,7 +17,11 @@ import {
   formatDateFr,
   getCurrentAbidjanDate,
 } from '../engine/abidjanDate';
-import { compute14DayPlanningWindow, formatGroupScheduleText } from '../engine/groupEngine';
+import {
+  compute14DayPlanningWindow,
+  formatGroupScheduleText,
+  studentOccupiesGroupSeat,
+} from '../engine/groupEngine';
 import {
   ACADEMIC_LEVELS,
   type AcademicLevel,
@@ -39,6 +43,7 @@ const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
 
 export const GroupsView: React.FC = () => {
   const {
+    userRole,
     groups,
     students,
     groupScheduleHistory,
@@ -149,6 +154,29 @@ export const GroupsView: React.FC = () => {
     }
     if (levels.length === 0) {
       setError('Sélectionnez au moins un niveau.');
+      return;
+    }
+    if (editingGroup) {
+      const currentOccupied = Math.max(
+        studentCountByGroup.get(editingGroup.id) || 0,
+        typeof editingGroup.activeStudentCount === 'number' ? editingGroup.activeStudentCount : 0
+      );
+      if (capacity < editingGroup.capacity && capacity < currentOccupied) {
+        setError(
+          `Impossible de réduire la capacité à ${capacity} : le groupe ${editingGroup.code} compte actuellement ${currentOccupied} élève(s) occupant une place.`
+        );
+        return;
+      }
+      if (userRole !== 'owner' && capacity > 20 && capacity > editingGroup.capacity) {
+        setError(
+          'La capacité par défaut est limitée à 20 élèves. Seul le propriétaire (owner) peut relever cette limite.'
+        );
+        return;
+      }
+    } else if (userRole !== 'owner' && capacity > 20) {
+      setError(
+        'La capacité par défaut d’un groupe est limitée à 20 élèves. Seul le propriétaire (owner) peut créer un groupe au-delà.'
+      );
       return;
     }
     setError(null);
@@ -322,7 +350,7 @@ export const GroupsView: React.FC = () => {
   const studentCountByGroup = useMemo(() => {
     const counts = new Map<string, number>();
     for (const s of students) {
-      if (s.status === 'actif' || s.status === 'inscrit' || s.status === 'suspendu') {
+      if (studentOccupiesGroupSeat(s.status)) {
         counts.set(s.groupId, (counts.get(s.groupId) || 0) + 1);
       }
     }
@@ -740,6 +768,18 @@ export const GroupsView: React.FC = () => {
                     onChange={(e) => setCapacity(Number(e.target.value))}
                     className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums"
                   />
+                  {editingGroup && (
+                    <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+                      Effectif actuel :{' '}
+                      {Math.max(
+                        studentCountByGroup.get(editingGroup.id) || 0,
+                        typeof editingGroup.activeStudentCount === 'number'
+                          ? editingGroup.activeStudentCount
+                          : 0
+                      )}{' '}
+                      élève(s) occupant une place
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Salle</label>

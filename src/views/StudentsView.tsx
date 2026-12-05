@@ -28,7 +28,12 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
-import { validateGroupLevelCompatibility } from '../engine/groupEngine';
+import {
+  countActiveStudentsInGroup,
+  getEffectiveGroupCapacity,
+  studentOccupiesGroupSeat,
+  validateGroupPlacement,
+} from '../engine/groupEngine';
 import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   ACADEMIC_LEVELS,
@@ -66,6 +71,7 @@ interface StudentsViewProps {
 export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStudent }) => {
   const {
     user,
+    userRole,
     students,
     groups,
     invoices,
@@ -85,6 +91,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   } = useCapSavoir();
 
   const isPrimaryOwner = user?.email?.toLowerCase() === 'mb853724@gmail.com';
+  const isOwner = userRole === 'owner';
 
   const today = getCurrentAbidjanDate();
   const lateDays = centerSettings?.lateDays || 5;
@@ -117,6 +124,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   const [phone, setPhone] = useState('');
   const [notes, setNotes] = useState('');
   const [transferReason, setTransferReason] = useState('');
+  const [allowLevelOverride, setAllowLevelOverride] = useState(false);
+  const [allowCapacityOverride, setAllowCapacityOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -131,6 +141,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   const [copiedFamilyReminder, setCopiedFamilyReminder] = useState(false);
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
   const [deletingStudent, setDeletingStudent] = useState(false);
+
+  // Reactivation modal states
+  const [reactivateModalStudent, setReactivateModalStudent] = useState<Student | null>(null);
+  const [reactivateGroupId, setReactivateGroupId] = useState('');
+  const [reactivateLevelOverride, setReactivateLevelOverride] = useState(false);
+  const [reactivateCapacityOverride, setReactivateCapacityOverride] = useState(false);
+  const [reactivateOverrideReason, setReactivateOverrideReason] = useState('');
+  const [reactivateError, setReactivateError] = useState<string | null>(null);
+  const [reactivateSaving, setReactivateSaving] = useState(false);
 
   // Parent reminder inline log form
   const [remChannel, setRemChannel] = useState<ReminderChannel>('whatsapp');
@@ -216,12 +235,44 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       .sort((a, b) => a.firstName.localeCompare(b.firstName, 'fr'));
   }, [selectedStudent, students]);
 
+  const activeCountByGroup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of groups) {
+      map.set(g.id, countActiveStudentsInGroup(students, g.id, editingStudent?.id));
+    }
+    return map;
+  }, [groups, students, editingStudent]);
+
+  const selectedFormGroup = groups.find((g) => g.id === groupId);
+  const selectedGroupCount = groupId ? activeCountByGroup.get(groupId) || 0 : 0;
+  const selectedGroupCapacity = getEffectiveGroupCapacity(selectedFormGroup);
+  const selectedAlreadyInGroup = Boolean(
+    editingStudent &&
+      editingStudent.groupId === groupId &&
+      studentOccupiesGroupSeat(editingStudent.status)
+  );
+  const selectedWillOccupySeat = studentOccupiesGroupSeat(status);
+  const selectedLevelIncompatible = Boolean(
+    selectedFormGroup && !selectedFormGroup.levels.includes(level)
+  );
+  const selectedCapacityReached = Boolean(
+    selectedFormGroup &&
+      selectedWillOccupySeat &&
+      !selectedAlreadyInGroup &&
+      selectedGroupCount >= selectedGroupCapacity
+  );
+
   const openCreateForm = () => {
     setEditingStudent(null);
     setFirstName('');
     setLastName('');
     setLevel('CP1');
-    const firstCompat = groups.find((g) => !g.isArchived && g.levels.includes('CP1'));
+    const firstCompat = groups.find(
+      (g) =>
+        !g.isArchived &&
+        g.levels.includes('CP1') &&
+        countActiveStudentsInGroup(students, g.id) < getEffectiveGroupCapacity(g)
+    ) || groups.find((g) => !g.isArchived && g.levels.includes('CP1'));
     setGroupId(firstCompat?.id || '');
     setStatus('actif');
     setEnrollmentDate(today);
@@ -234,6 +285,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     setPhone('');
     setNotes('');
     setTransferReason('');
+    setAllowLevelOverride(false);
+    setAllowCapacityOverride(false);
+    setOverrideReason('');
     setFormError(null);
     setShowForm(true);
   };
@@ -255,6 +309,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     setPhone(s.phone || '');
     setNotes(s.notes || '');
     setTransferReason('');
+    setAllowLevelOverride(false);
+    setAllowCapacityOverride(false);
+    setOverrideReason('');
     setFormError(null);
     setShowForm(true);
   };
@@ -267,9 +324,24 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       return;
     }
     const targetGrp = groups.find((g) => g.id === groupId);
-    const compat = validateGroupLevelCompatibility(level, targetGrp);
-    if (!compat.ok) {
-      setFormError(compat.message);
+    const liveCount = countActiveStudentsInGroup(students, groupId, editingStudent?.id);
+    const placement = validateGroupPlacement({
+      level,
+      group: targetGrp,
+      activeMemberCount: liveCount,
+      occupiesSeat: studentOccupiesGroupSeat(status),
+      alreadyOccupiesSeatInGroup: Boolean(
+        editingStudent &&
+          editingStudent.groupId === groupId &&
+          studentOccupiesGroupSeat(editingStudent.status)
+      ),
+      allowLevelOverride: isOwner ? allowLevelOverride : false,
+      allowCapacityOverride: isOwner ? allowCapacityOverride : false,
+      overrideReason: isOwner ? overrideReason : undefined,
+      userRole,
+    });
+    if (!placement.ok) {
+      setFormError(placement.message);
       return;
     }
     setSaving(true);
@@ -293,7 +365,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
             phone,
             notes,
           },
-          transferReason
+          transferReason,
+          placement.usedLevelOverride || placement.usedCapacityOverride
+            ? {
+                levelOverride: placement.usedLevelOverride,
+                capacityOverride: placement.usedCapacityOverride,
+                overrideReason: placement.cleanedOverrideReason,
+              }
+            : undefined
         );
       } else {
         const created = await createStudent({
@@ -311,6 +390,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
           neighborhood,
           phone,
           notes,
+          levelOverride: placement.usedLevelOverride,
+          capacityOverride: placement.usedCapacityOverride,
+          overrideReason: placement.cleanedOverrideReason,
         });
         setSelectedStudentId(created.id);
       }
@@ -342,12 +424,133 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     }
   };
 
+  const openReactivationModal = (student: Student, initialError?: string) => {
+    const restoredStatus: StudentStatus =
+      student.preArchiveStatus && student.preArchiveStatus !== 'archive'
+        ? student.preArchiveStatus
+        : 'actif';
+    const occupiesSeat = studentOccupiesGroupSeat(restoredStatus);
+    const prevGrp = groups.find((g) => g.id === student.groupId && !g.isArchived);
+    const compatibleFree = groups.find((g) => {
+      if (g.isArchived || !g.levels.includes(student.level)) return false;
+      if (!occupiesSeat) return true;
+      const occ = Math.max(
+        countActiveStudentsInGroup(students, g.id, student.id),
+        typeof g.activeStudentCount === 'number' ? g.activeStudentCount : 0
+      );
+      return occ < getEffectiveGroupCapacity(g);
+    });
+    const fallbackCompat = groups.find((g) => !g.isArchived && g.levels.includes(student.level));
+
+    setReactivateModalStudent(student);
+    setReactivateGroupId(prevGrp?.id || compatibleFree?.id || fallbackCompat?.id || '');
+    setReactivateLevelOverride(false);
+    setReactivateCapacityOverride(false);
+    setReactivateOverrideReason('');
+    setReactivateError(initialError || null);
+  };
+
   const handleToggleArchive = async (student: Student) => {
     setActionError(null);
+    if (student.status !== 'archive') {
+      try {
+        await toggleStudentArchive(student.id, true);
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : 'Impossible d’archiver le dossier élève.'
+        );
+      }
+      return;
+    }
+
+    const restoredStatus: StudentStatus =
+      student.preArchiveStatus && student.preArchiveStatus !== 'archive'
+        ? student.preArchiveStatus
+        : 'actif';
+    const targetGrp = groups.find((g) => g.id === student.groupId);
+    const liveCount = student.groupId
+      ? Math.max(
+          countActiveStudentsInGroup(students, student.groupId, student.id),
+          typeof targetGrp?.activeStudentCount === 'number' ? targetGrp.activeStudentCount : 0
+        )
+      : 0;
+    const placement = validateGroupPlacement({
+      level: student.level,
+      group: targetGrp,
+      activeMemberCount: liveCount,
+      occupiesSeat: studentOccupiesGroupSeat(restoredStatus),
+      alreadyOccupiesSeatInGroup: false,
+      userRole,
+    });
+
+    if (!placement.ok) {
+      openReactivationModal(student, placement.message);
+      return;
+    }
+
     try {
-      await toggleStudentArchive(student.id, student.status !== 'archive');
+      await toggleStudentArchive(student.id, false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Impossible de modifier le statut d’archivage.');
+      openReactivationModal(
+        student,
+        err instanceof Error ? err.message : 'Impossible de réactiver l’élève.'
+      );
+    }
+  };
+
+  const handleConfirmReactivation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reactivateModalStudent || reactivateSaving) return;
+    setReactivateError(null);
+
+    if (!reactivateGroupId) {
+      setReactivateError('Veuillez sélectionner un groupe pour réactiver cet élève.');
+      return;
+    }
+
+    const restoredStatus: StudentStatus =
+      reactivateModalStudent.preArchiveStatus &&
+      reactivateModalStudent.preArchiveStatus !== 'archive'
+        ? reactivateModalStudent.preArchiveStatus
+        : 'actif';
+    const targetGrp = groups.find((g) => g.id === reactivateGroupId);
+    const liveCount = Math.max(
+      countActiveStudentsInGroup(students, reactivateGroupId, reactivateModalStudent.id),
+      typeof targetGrp?.activeStudentCount === 'number' ? targetGrp.activeStudentCount : 0
+    );
+
+    const placement = validateGroupPlacement({
+      level: reactivateModalStudent.level,
+      group: targetGrp,
+      activeMemberCount: liveCount,
+      occupiesSeat: studentOccupiesGroupSeat(restoredStatus),
+      alreadyOccupiesSeatInGroup: false,
+      allowLevelOverride: isOwner ? reactivateLevelOverride : false,
+      allowCapacityOverride: isOwner ? reactivateCapacityOverride : false,
+      overrideReason: isOwner ? reactivateOverrideReason : undefined,
+      userRole,
+    });
+
+    if (!placement.ok) {
+      setReactivateError(placement.message);
+      return;
+    }
+
+    setReactivateSaving(true);
+    try {
+      await toggleStudentArchive(reactivateModalStudent.id, false, {
+        targetGroupId: reactivateGroupId,
+        levelOverride: placement.usedLevelOverride,
+        capacityOverride: placement.usedCapacityOverride,
+        overrideReason: placement.cleanedOverrideReason,
+      });
+      setReactivateModalStudent(null);
+    } catch (err) {
+      setReactivateError(
+        err instanceof Error ? err.message : 'Impossible de réactiver le dossier élève.'
+      );
+    } finally {
+      setReactivateSaving(false);
     }
   };
 
@@ -822,14 +1025,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                         .map((a) => (
                           <div
                             key={a.id}
-                            className="flex items-center justify-between bg-slate-50 rounded-lg px-3 py-2 border border-slate-100"
+                            className="flex flex-col gap-1 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100"
                           >
-                            <span>
-                              <strong>{a.groupCode}</strong> · {a.reason || 'Affectation'}
-                            </span>
-                            <span className="text-slate-500 tabular-nums">
-                              {formatDateFr(a.startDate)} → {a.endDate ? formatDateFr(a.endDate) : 'En cours'}
-                            </span>
+                            <div className="flex items-center justify-between gap-2">
+                              <span>
+                                <strong>{a.groupCode}</strong> · {a.reason || 'Affectation'}
+                              </span>
+                              <span className="text-slate-500 tabular-nums shrink-0">
+                                {formatDateFr(a.startDate)} → {a.endDate ? formatDateFr(a.endDate) : 'En cours'}
+                              </span>
+                            </div>
+                            {(a.levelOverride || a.capacityOverride) && (
+                              <p className="text-[11px] font-semibold text-amber-800">
+                                Dérogation propriétaire (
+                                {[a.levelOverride ? 'niveau' : null, a.capacityOverride ? 'capacité' : null]
+                                  .filter(Boolean)
+                                  .join(' + ')}
+                                ) : {a.overrideReason || 'Motif enregistré'}
+                              </p>
+                            )}
                           </div>
                         ))}
                     </div>
@@ -1270,27 +1484,101 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Groupe * (compatibilité niveau vérifiée)
+                    Groupe * (capacité max. 20 par défaut & niveau)
                   </label>
                   <select
                     value={groupId}
-                    onChange={(e) => setGroupId(e.target.value)}
+                    onChange={(e) => {
+                      setGroupId(e.target.value);
+                      setAllowLevelOverride(false);
+                      setAllowCapacityOverride(false);
+                      setOverrideReason('');
+                    }}
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
                   >
-                    <option value="">Sélectionner un groupe compatible...</option>
+                    <option value="">Sélectionner un groupe...</option>
                     {groups
                       .filter((g) => !g.isArchived)
                       .map((g) => {
                         const compatible = g.levels.includes(level);
+                        const occ = activeCountByGroup.get(g.id) || 0;
+                        const cap = getEffectiveGroupCapacity(g);
+                        const full =
+                          selectedWillOccupySeat &&
+                          !(
+                            editingStudent &&
+                            editingStudent.groupId === g.id &&
+                            studentOccupiesGroupSeat(editingStudent.status)
+                          ) &&
+                          occ >= cap;
+                        const disabledForStaff = !isOwner && (!compatible || full);
                         return (
-                          <option key={g.id} value={g.id} disabled={!compatible}>
-                            {g.code} — {g.name} ({g.levels.join(', ')})
-                            {!compatible ? ' — Incompatible' : ''}
+                          <option key={g.id} value={g.id} disabled={disabledForStaff}>
+                            {g.code} — {g.name} ({occ}/{cap}) · {g.levels.join(', ')}
+                            {!compatible ? ' — Niveau incompatible' : ''}
+                            {full ? ' — Complet' : ''}
                           </option>
                         );
                       })}
                   </select>
                 </div>
+                {(selectedLevelIncompatible || selectedCapacityReached) && (
+                  <div className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2.5 text-xs">
+                    <p className="font-bold text-amber-950">
+                      Contrôle de placement déclenché :
+                      {selectedLevelIncompatible ? ` le niveau ${level} ne correspond pas au groupe ${selectedFormGroup?.code}.` : ''}
+                      {selectedCapacityReached
+                        ? ` capacité maximale atteinte (${selectedGroupCount}/${selectedGroupCapacity}).`
+                        : ''}
+                    </p>
+                    {!isOwner ? (
+                      <p className="text-red-800 font-semibold">
+                        Action bloquée : le 21e élève ou un changement hors niveau nécessite une dérogation motivée réservée exclusivement au propriétaire (owner).
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {selectedLevelIncompatible && (
+                          <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowLevelOverride}
+                              onChange={(e) => setAllowLevelOverride(e.target.checked)}
+                              className="w-4 h-4 accent-[#0F5E59]"
+                            />
+                            Dérogation niveau (propriétaire) — autoriser {level} dans {selectedFormGroup?.code}
+                          </label>
+                        )}
+                        {selectedCapacityReached && (
+                          <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowCapacityOverride}
+                              onChange={(e) => setAllowCapacityOverride(e.target.checked)}
+                              className="w-4 h-4 accent-[#0F5E59]"
+                            />
+                            Dérogation capacité (propriétaire) — autoriser au-delà de {selectedGroupCapacity} élèves
+                          </label>
+                        )}
+                        {(allowLevelOverride || allowCapacityOverride) && (
+                          <div>
+                            <label className="block font-semibold text-amber-950 mb-1">
+                              Motif obligatoire de la dérogation (journalisé) *
+                            </label>
+                            <input
+                              required
+                              minLength={3}
+                              maxLength={240}
+                              value={overrideReason}
+                              onChange={(e) => setOverrideReason(e.target.value)}
+                              placeholder="Ex. Rattrapage ponctuel autorisé par la direction"
+                              className="w-full min-h-[38px] rounded-lg border border-amber-300 bg-white px-3 text-xs text-slate-900"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Statut</label>
                   <select
@@ -1497,6 +1785,188 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
           </div>
         </div>
       )}
+
+      {/* Reactivation Modal */}
+      {reactivateModalStudent && (() => {
+        const restoredStatus: StudentStatus =
+          reactivateModalStudent.preArchiveStatus &&
+          reactivateModalStudent.preArchiveStatus !== 'archive'
+            ? reactivateModalStudent.preArchiveStatus
+            : 'actif';
+        const willOccupy = studentOccupiesGroupSeat(restoredStatus);
+        const selectedTargetGroup = groups.find((g) => g.id === reactivateGroupId);
+        const targetOcc = selectedTargetGroup
+          ? Math.max(
+              countActiveStudentsInGroup(
+                students,
+                selectedTargetGroup.id,
+                reactivateModalStudent.id
+              ),
+              typeof selectedTargetGroup.activeStudentCount === 'number'
+                ? selectedTargetGroup.activeStudentCount
+                : 0
+            )
+          : 0;
+        const targetCap = getEffectiveGroupCapacity(selectedTargetGroup);
+        const levelIncompatible = Boolean(
+          selectedTargetGroup && !selectedTargetGroup.levels.includes(reactivateModalStudent.level)
+        );
+        const capacityReached = Boolean(
+          selectedTargetGroup && willOccupy && targetOcc >= targetCap
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+            <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Réactiver l’élève — {reactivateModalStudent.firstName}{' '}
+                    {reactivateModalStudent.lastName}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {reactivateModalStudent.matricule} · Niveau {reactivateModalStudent.level} · Statut rétabli :{' '}
+                    <strong>{STATUS_LABELS[restoredStatus]}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReactivateModalStudent(null)}
+                  className="p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleConfirmReactivation} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Groupe de réaffectation *
+                  </label>
+                  <select
+                    required
+                    value={reactivateGroupId}
+                    onChange={(e) => {
+                      setReactivateGroupId(e.target.value);
+                      setReactivateLevelOverride(false);
+                      setReactivateCapacityOverride(false);
+                      setReactivateOverrideReason('');
+                      setReactivateError(null);
+                    }}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3 text-sm bg-white"
+                  >
+                    <option value="">Sélectionner un groupe...</option>
+                    {groups
+                      .filter((g) => !g.isArchived)
+                      .map((g) => {
+                        const compatible = g.levels.includes(reactivateModalStudent.level);
+                        const occ = Math.max(
+                          countActiveStudentsInGroup(students, g.id, reactivateModalStudent.id),
+                          typeof g.activeStudentCount === 'number' ? g.activeStudentCount : 0
+                        );
+                        const cap = getEffectiveGroupCapacity(g);
+                        const full = willOccupy && occ >= cap;
+                        const disabledForStaff = !isOwner && (!compatible || full);
+                        return (
+                          <option key={g.id} value={g.id} disabled={disabledForStaff}>
+                            {g.code} — {g.name} ({occ}/{cap}) · {g.levels.join(', ')}
+                            {!compatible ? ' — Niveau incompatible' : ''}
+                            {full ? ' — Complet' : ''}
+                          </option>
+                        );
+                      })}
+                  </select>
+                </div>
+
+                {(levelIncompatible || capacityReached) && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 space-y-2.5">
+                    <p className="font-bold text-amber-950">
+                      Contrôle de placement déclenché :
+                      {levelIncompatible
+                        ? ` le niveau ${reactivateModalStudent.level} ne correspond pas au groupe ${selectedTargetGroup?.code}.`
+                        : ''}
+                      {capacityReached
+                        ? ` capacité maximale atteinte (${targetOcc}/${targetCap}).`
+                        : ''}
+                    </p>
+                    {!isOwner ? (
+                      <p className="text-red-800 font-semibold">
+                        Action bloquée : choisissez un autre groupe compatible et disponible, ou demandez une dérogation motivée au propriétaire (owner).
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {levelIncompatible && (
+                          <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reactivateLevelOverride}
+                              onChange={(e) => setReactivateLevelOverride(e.target.checked)}
+                              className="w-4 h-4 accent-[#0F5E59]"
+                            />
+                            Dérogation niveau (propriétaire) — autoriser {reactivateModalStudent.level}{' '}
+                            dans {selectedTargetGroup?.code}
+                          </label>
+                        )}
+                        {capacityReached && (
+                          <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reactivateCapacityOverride}
+                              onChange={(e) => setReactivateCapacityOverride(e.target.checked)}
+                              className="w-4 h-4 accent-[#0F5E59]"
+                            />
+                            Dérogation capacité (propriétaire) — autoriser au-delà de {targetCap}{' '}
+                            élèves
+                          </label>
+                        )}
+                        {(reactivateLevelOverride || reactivateCapacityOverride) && (
+                          <div>
+                            <label className="block font-semibold text-amber-950 mb-1">
+                              Motif obligatoire de la dérogation (journalisé) *
+                            </label>
+                            <input
+                              required
+                              minLength={3}
+                              maxLength={240}
+                              value={reactivateOverrideReason}
+                              onChange={(e) => setReactivateOverrideReason(e.target.value)}
+                              placeholder="Ex. Réinscription exceptionnelle approuvée par la direction"
+                              className="w-full min-h-[38px] rounded-lg border border-amber-300 bg-white px-3 text-xs text-slate-900"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {reactivateError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800">
+                    {reactivateError}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setReactivateModalStudent(null)}
+                    className="min-h-[40px] rounded-xl border border-slate-300 px-4 text-xs font-semibold cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={reactivateSaving}
+                    className="min-h-[40px] rounded-xl bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                  >
+                    {reactivateSaving ? 'Réactivation...' : 'Confirmer la réactivation'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

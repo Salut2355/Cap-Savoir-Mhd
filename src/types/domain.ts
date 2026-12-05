@@ -49,7 +49,16 @@ export type PaymentMethod =
 
 export type InvoiceStatus = 'non_payee' | 'partielle' | 'payee' | 'annulee';
 
-export type ProspectStage = 'nouveau' | 'contacte' | 'essai' | 'converti' | 'sans_suite';
+export type ProspectStage =
+  | 'nouveau'
+  | 'a_contacter'
+  | 'contacte'
+  | 'en_discussion'
+  | 'essai'
+  | 'inscription_envisagee'
+  | 'converti'
+  | 'abandonne'
+  | 'sans_suite';
 
 export interface CenterSettings {
   id: string;
@@ -160,6 +169,7 @@ export interface Group {
   name: string;
   levels: AcademicLevel[];
   capacity: number;
+  activeStudentCount?: number;
   room?: string;
   teacherName?: string;
   activeDays: number[]; // 0 = Dimanche ... 6 = Samedi
@@ -195,6 +205,11 @@ export interface GroupAssignment {
   startDate: string;
   endDate?: string;
   reason?: string;
+  levelOverride?: boolean;
+  capacityOverride?: boolean;
+  studentLevelAtAssignment?: AcademicLevel;
+  overrideReason?: string;
+  overrideAuthorizedBy?: string;
   changedBy: string;
   deviceId: string;
 }
@@ -334,6 +349,7 @@ export interface Expense {
   description: string;
   amount: number;
   method: PaymentMethod;
+  externalRef?: string;
   expenseDate: string;
   status: 'validee' | 'annulee';
   correctionRefId?: string;
@@ -351,6 +367,7 @@ export interface OtherRevenue {
   description: string;
   amount: number;
   method: PaymentMethod;
+  externalRef?: string;
   revenueDate: string;
   status: 'validee' | 'annulee';
   correctionRefId?: string;

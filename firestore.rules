@@ -47,6 +47,27 @@ service cloud.firestore {
       return (val is int || val is float) && val >= 0;
     }
 
+    function isIsoDateStr(val) {
+      return val is string
+        && val.size() == 10
+        && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    // Africa/Abidjan est strictement en UTC+0 toute l'année : request.time (UTC)
+    // correspond exactement à la date calendaire d'Abidjan.
+    function isNotFutureAbidjanDate(dateStr) {
+      return isIsoDateStr(dateStr)
+        && (
+          int(dateStr[0:4]) < request.time.year()
+          || (int(dateStr[0:4]) == request.time.year() && int(dateStr[5:7]) < request.time.month())
+          || (int(dateStr[0:4]) == request.time.year() && int(dateStr[5:7]) == request.time.month() && int(dateStr[8:10]) <= request.time.day())
+        );
+    }
+
+    function studentStatusOccupiesSeat(status) {
+      return status in ['inscrit', 'actif', 'suspendu', 'en_pause'];
+    }
+
     function isOwnerEmail() {
       return isSignedIn()
         && request.auth.token.email_verified == true
@@ -357,14 +378,91 @@ service cloud.firestore {
         && isValidId(d.deviceId);
     }
 
+    function staffCreateGroupCounterSyncOk(d) {
+      return d.groupId != ''
+        && existsAfter(/databases/$(database)/documents/groups/$(d.groupId))
+        && getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.isArchived == false
+        && (
+          studentStatusOccupiesSeat(d.status)
+            ? (
+                'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data
+                && getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.capacity
+                && (
+                  ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(d.groupId)).data)
+                    ? getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount + 1
+                    : getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount >= 1
+                )
+              )
+            : (
+                !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(d.groupId)).data)
+                || getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount
+              )
+        );
+    }
+
+    function staffUpdateGroupCounterSyncOk(prev, next) {
+      return next.groupId != ''
+        && existsAfter(/databases/$(database)/documents/groups/$(next.groupId))
+        && (
+          next.groupId == prev.groupId
+            ? (
+                (!studentStatusOccupiesSeat(prev.status) && studentStatusOccupiesSeat(next.status))
+                  ? (
+                      getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.isArchived == false
+                      && 'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data
+                      && getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.capacity
+                      && (
+                        ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
+                          ? getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount + 1
+                          : getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount >= 1
+                      )
+                    )
+                  : (
+                      (studentStatusOccupiesSeat(prev.status) && !studentStatusOccupiesSeat(next.status))
+                        ? (
+                            !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
+                            || getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount - 1
+                          )
+                        : true
+                    )
+              )
+            : (
+                (
+                  !studentStatusOccupiesSeat(next.status)
+                  || (
+                    getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.isArchived == false
+                    && 'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data
+                    && getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.capacity
+                    && (
+                      ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
+                        ? getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount + 1
+                        : getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount >= 1
+                    )
+                  )
+                )
+                && (
+                  prev.groupId == ''
+                  || !exists(/databases/$(database)/documents/groups/$(prev.groupId))
+                  || !studentStatusOccupiesSeat(prev.status)
+                  || !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(prev.groupId)).data)
+                  || getAfter(/databases/$(database)/documents/groups/$(prev.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(prev.groupId)).data.activeStudentCount - 1
+                )
+              )
+        );
+    }
+
     match /students/{studentId} {
       allow get: if isValidId(studentId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(studentId) && isValidStudent(incoming())
+        && incoming().groupId != ''
+        && existsAfter(/databases/$(database)/documents/groups/$(incoming().groupId))
+        && (isOwnerRole() || staffCreateGroupCounterSyncOk(incoming()))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(studentId) && isValidStudent(incoming())
         && incoming().matricule == existing().matricule
+        && (isOwnerRole() || staffUpdateGroupCounterSyncOk(existing(), incoming()))
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow delete: if isValidId(studentId) && canOwnerDeleteTenantDoc();
@@ -373,12 +471,13 @@ service cloud.firestore {
     // --- Groupes & Historique des horaires & Affectations ---
     function isValidGroup(d) {
       return d.keys().hasAll(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'code', 'name', 'levels', 'capacity', 'room', 'teacherName', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeStudentCount', 'room', 'teacherName', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.code, 20)
         && isNonEmptyStr(d.name, 100)
         && d.levels is list && d.levels.size() >= 1 && d.levels.size() <= 10 && d.levels[0] is string
         && d.capacity is int && d.capacity >= 1 && d.capacity <= 500
+        && (!('activeStudentCount' in d) || (d.activeStudentCount is int && d.activeStudentCount >= 0 && d.activeStudentCount <= 1000))
         && (!('room' in d) || isOptStr(d.room, 80))
         && (!('teacherName' in d) || isOptStr(d.teacherName, 100))
         && d.activeDays is list && d.activeDays.size() >= 1 && d.activeDays.size() <= 7 && d.activeDays[0] is int
@@ -389,13 +488,44 @@ service cloud.firestore {
         && isValidId(d.deviceId);
     }
 
+    function canKeepCapacityAboveActiveCount(prev, next) {
+      return next.capacity >= prev.capacity
+        || (
+          (!('activeStudentCount' in prev) || next.capacity >= prev.activeStudentCount)
+          && (!('activeStudentCount' in next) || next.capacity >= next.activeStudentCount)
+        );
+    }
+
+    function isValidStaffGroupCounterUpdate(prev, next) {
+      return !('activeStudentCount' in next.diff(prev).affectedKeys())
+        || (
+          next.diff(prev).affectedKeys().hasOnly(['activeStudentCount', 'deviceId', 'updatedAt'])
+          && ('activeStudentCount' in next)
+          && (
+            ('activeStudentCount' in prev)
+              ? (
+                  next.activeStudentCount == prev.activeStudentCount
+                  || (next.activeStudentCount == prev.activeStudentCount + 1 && next.activeStudentCount <= next.capacity)
+                  || (next.activeStudentCount == prev.activeStudentCount - 1 && next.activeStudentCount >= 0)
+                )
+              : (next.activeStudentCount >= 0 && next.activeStudentCount <= next.capacity)
+          )
+        );
+    }
+
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(groupId) && isValidGroup(incoming())
+        && (incoming().capacity <= 20 || isOwnerRole())
+        && (isOwnerRole() || !('activeStudentCount' in incoming()) || incoming().activeStudentCount == 0)
+        && (!('activeStudentCount' in incoming()) || incoming().activeStudentCount <= incoming().capacity || isOwnerRole())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(groupId) && isValidGroup(incoming())
+        && canKeepCapacityAboveActiveCount(existing(), incoming())
+        && (incoming().capacity <= 20 || incoming().capacity <= existing().capacity || isOwnerRole())
+        && (isOwnerRole() || isValidStaffGroupCounterUpdate(existing(), incoming()))
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow delete: if isValidId(groupId) && canOwnerDeleteTenantDoc();
@@ -430,7 +560,7 @@ service cloud.firestore {
 
     function isValidGroupAssignment(d) {
       return d.keys().hasAll(['tenantId', 'studentId', 'groupId', 'groupCode', 'startDate', 'changedBy', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'studentId', 'groupId', 'groupCode', 'startDate', 'endDate', 'reason', 'changedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'groupId', 'groupCode', 'startDate', 'endDate', 'reason', 'levelOverride', 'capacityOverride', 'studentLevelAtAssignment', 'overrideReason', 'overrideAuthorizedBy', 'changedBy', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isValidId(d.studentId)
         && isValidId(d.groupId)
@@ -438,14 +568,39 @@ service cloud.firestore {
         && isNonEmptyStr(d.startDate, 20)
         && (!('endDate' in d) || isOptStr(d.endDate, 20))
         && (!('reason' in d) || isOptStr(d.reason, 240))
+        && (!('levelOverride' in d) || d.levelOverride is bool)
+        && (!('capacityOverride' in d) || d.capacityOverride is bool)
+        && (!('studentLevelAtAssignment' in d) || d.studentLevelAtAssignment in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e'])
+        && (!('overrideReason' in d) || isOptStr(d.overrideReason, 240))
+        && (!('overrideAuthorizedBy' in d) || isOptStr(d.overrideAuthorizedBy, 120))
         && isNonEmptyStr(d.changedBy, 120)
         && isValidId(d.deviceId);
+    }
+
+    function hasGroupAssignmentOverride(d) {
+      return ('levelOverride' in d && d.levelOverride == true)
+        || ('capacityOverride' in d && d.capacityOverride == true);
+    }
+
+    function isValidOwnerGroupOverride(d) {
+      return isOwnerRole()
+        && 'overrideReason' in d
+        && d.overrideReason is string
+        && d.overrideReason.trim().size() >= 3
+        && d.overrideReason.size() <= 240
+        && 'overrideAuthorizedBy' in d
+        && d.overrideAuthorizedBy == authEmailLower()
+        && (!('levelOverride' in d && d.levelOverride == true)
+          || ('studentLevelAtAssignment' in d && d.studentLevelAtAssignment in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e']));
     }
 
     match /groupAssignments/{assignmentId} {
       allow get: if isValidId(assignmentId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(assignmentId) && isValidGroupAssignment(incoming())
+        && (hasGroupAssignmentOverride(incoming())
+          ? isValidOwnerGroupOverride(incoming())
+          : (!('overrideAuthorizedBy' in incoming()) && !('overrideReason' in incoming())))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(assignmentId) && isValidGroupAssignment(incoming())
@@ -481,10 +636,12 @@ service cloud.firestore {
       allow get: if isValidId(sessionId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(sessionId) && isValidSession(incoming())
+        && (incoming().status != 'realisee' || isNotFutureAbidjanDate(incoming().date))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(sessionId) && isValidSession(incoming())
         && incoming().groupId == existing().groupId
+        && (incoming().status != 'realisee' || isNotFutureAbidjanDate(incoming().date))
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow delete: if isValidId(sessionId) && canOwnerDeleteTenantDoc();
@@ -497,7 +654,7 @@ service cloud.firestore {
         && isValidId(d.sessionId)
         && isValidId(d.groupId)
         && isValidId(d.studentId)
-        && isNonEmptyStr(d.date, 20)
+        && isIsoDateStr(d.date)
         && d.status in ['present', 'en_retard', 'absent_justifie', 'absent_non_justifie', 'non_pointe']
         && (!('note' in d) || isOptStr(d.note, 240))
         && d.version is int && d.version >= 1
@@ -509,9 +666,17 @@ service cloud.firestore {
       allow get: if isValidId(attendanceId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(attendanceId) && isValidAttendance(incoming())
+        && isNotFutureAbidjanDate(incoming().date)
+        && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
+        && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.date == incoming().date
+        && (isOwnerRole() || getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status != 'annulee')
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(attendanceId) && isValidAttendance(incoming())
+        && isNotFutureAbidjanDate(incoming().date)
+        && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
+        && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.date == incoming().date
+        && (isOwnerRole() || getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status != 'annulee')
         && incoming().sessionId == existing().sessionId
         && incoming().studentId == existing().studentId
         && incoming().version == existing().version + 1
@@ -716,13 +881,14 @@ service cloud.firestore {
     // --- Dépenses, Autres recettes, Corrections financières, Clôtures de caisse ---
     function isValidExpenseOrRevenue(d, dateField) {
       return d.keys().hasAll(['tenantId', 'reference', 'category', 'description', 'amount', 'method', dateField, 'status', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'reference', 'category', 'description', 'amount', 'method', dateField, 'status', 'correctionRefId', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'category', 'description', 'amount', 'method', 'externalRef', dateField, 'status', 'correctionRefId', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.reference, 50)
         && isNonEmptyStr(d.category, 80)
         && isNonEmptyStr(d.description, 240)
         && isPositiveNum(d.amount)
         && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
         && isNonEmptyStr(d[dateField], 20)
         && d.status in ['validee', 'annulee']
         && (!('correctionRefId' in d) || isOptStr(d.correctionRefId, 128))
@@ -831,7 +997,7 @@ service cloud.firestore {
         && (!('neighborhood' in d) || isOptStr(d.neighborhood, 100))
         && d.targetLevel in ['CP1', 'CP2', 'CE1', 'CE2', 'CM1', 'CM2', '6e', '5e', '4e']
         && isNonEmptyStr(d.acquisitionChannel, 80)
-        && d.stage in ['nouveau', 'contacte', 'essai', 'converti', 'sans_suite']
+        && d.stage in ['nouveau', 'a_contacter', 'contacte', 'en_discussion', 'essai', 'inscription_envisagee', 'converti', 'abandonne', 'sans_suite']
         && (!('nextFollowUpDate' in d) || isOptStr(d.nextFollowUpDate, 20))
         && (!('lossReason' in d) || isOptStr(d.lossReason, 240))
         && (!('convertedStudentId' in d) || isOptStr(d.convertedStudentId, 128))
@@ -839,13 +1005,39 @@ service cloud.firestore {
         && isValidId(d.deviceId);
     }
 
+    function isAbandonedProspectStage(stage) {
+      return stage in ['sans_suite', 'abandonne'];
+    }
+
+    function hasValidProspectLossReason(d) {
+      return 'lossReason' in d
+        && d.lossReason is string
+        && d.lossReason.trim().size() >= 3
+        && d.lossReason.size() <= 240;
+    }
+
     match /prospects/{prospectId} {
       allow get: if isValidId(prospectId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(prospectId) && isValidProspect(incoming())
+        && (!isAbandonedProspectStage(incoming().stage) || hasValidProspectLossReason(incoming()))
+        && (incoming().stage != 'converti'
+          || ('convertedStudentId' in incoming()
+            && isValidId(incoming().convertedStudentId)
+            && existsAfter(/databases/$(database)/documents/students/$(incoming().convertedStudentId))))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(prospectId) && isValidProspect(incoming())
+        && (!isAbandonedProspectStage(incoming().stage)
+          || hasValidProspectLossReason(incoming())
+          || (isAbandonedProspectStage(existing().stage)
+              && incoming().stage == existing().stage
+              && !('lossReason' in incoming().diff(existing()).affectedKeys())))
+        && (incoming().stage != 'converti'
+          || (existing().stage == 'converti' && !('convertedStudentId' in incoming().diff(existing()).affectedKeys()))
+          || ('convertedStudentId' in incoming()
+            && isValidId(incoming().convertedStudentId)
+            && existsAfter(/databases/$(database)/documents/students/$(incoming().convertedStudentId))))
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow delete: if isValidId(prospectId) && canOwnerDeleteTenantDoc();
@@ -892,8 +1084,9 @@ service cloud.firestore {
       allow get: if isValidId(logId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(logId) && isValidAuditLog(incoming())
+        && incoming().actorEmail == authEmailLower()
         && incoming().createdAt == request.time
-        && isAuthorizedAccount() && meetsMinAuthTime();
+        && canWriteWithDevice(incoming());
       allow update: if false;
       allow delete: if isValidId(logId) && canOwnerDeleteTenantDoc();
     }

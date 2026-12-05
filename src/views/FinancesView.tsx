@@ -152,6 +152,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [entryDesc, setEntryDesc] = useState('');
   const [entryAmount, setEntryAmount] = useState<number>(0);
   const [entryMethod, setEntryMethod] = useState<PaymentMethod>('especes');
+  const [entryExternalRef, setEntryExternalRef] = useState('');
   const [entryDate, setEntryDate] = useState(today);
   const [entryMsg, setEntryMsg] = useState<string | null>(null);
   const [entryError, setEntryError] = useState<string | null>(null);
@@ -584,6 +585,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           description: entryDesc,
           amount: entryAmount,
           method: entryMethod,
+          externalRef: entryExternalRef,
           expenseDate: entryDate,
         });
         setEntryMsg(
@@ -597,6 +599,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           description: entryDesc,
           amount: entryAmount,
           method: entryMethod,
+          externalRef: entryExternalRef,
           revenueDate: entryDate,
         });
         setEntryMsg(
@@ -607,6 +610,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       }
       setEntryDesc('');
       setEntryAmount(0);
+      setEntryExternalRef('');
     } catch (err) {
       setEntryError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
     } finally {
@@ -1834,15 +1838,29 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Date</label>
-              <input
-                type="date"
-                required
-                value={entryDate}
-                onChange={(e) => setEntryDate(e.target.value)}
-                className="cs-input w-full min-h-[42px] px-3 text-sm tabular-nums"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Date</label>
+                <input
+                  type="date"
+                  required
+                  value={entryDate}
+                  onChange={(e) => setEntryDate(e.target.value)}
+                  className="cs-input w-full min-h-[42px] px-3 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Référence externe (optionnel)
+                </label>
+                <input
+                  maxLength={100}
+                  value={entryExternalRef}
+                  onChange={(e) => setEntryExternalRef(e.target.value)}
+                  placeholder="N° Wave / OM / facture..."
+                  className="cs-input w-full min-h-[42px] px-3 text-sm"
+                />
+              </div>
             </div>
 
             {isCashEntryInClosedPeriod && (
@@ -1891,6 +1909,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       </p>
                       <p className="text-slate-500 mt-0.5">
                         {formatDateFr(row.date)} · {PAYMENT_METHOD_LABELS[row.method]}
+                        {row.externalRef ? ` · Réf. ${row.externalRef}` : ''}
                         {row.status === 'annulee' ? ' · ANNULÉE' : ''}
                       </p>
                     </div>

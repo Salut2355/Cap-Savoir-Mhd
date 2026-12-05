@@ -30,10 +30,22 @@ import {
 import {
   compute14DayPlanningWindow,
   computeAttendanceStats,
+  countActiveStudentsInGroup,
+  DEFAULT_GROUP_CAPACITY,
+  findPotentialDuplicateStudent,
   INITIAL_GROUPS_SEED,
+  isAbandonedProspectStage,
+  isFutureAttendanceDate,
+  LEGACY_PROSPECT_STAGES,
+  PROSPECT_STAGE_LABELS,
+  reconcileGroupCounts,
+  reserveGroupSeatOptimistic,
   resolveScheduleForDate,
   resolveSessionForGroupDate,
+  studentOccupiesGroupSeat,
   validateGroupLevelCompatibility,
+  validateGroupPlacement,
+  validateProspectStageTransition,
 } from '../src/engine/groupEngine.ts';
 import type {
   AttendanceRecord,
@@ -1413,3 +1425,340 @@ test('Transaction Firestore présences : toutes les lectures tx.get avant toute 
   assert.ok(txBody.includes('tx.get(sessRef)'), 'Lecture sessRef requise avant écriture');
   assert.ok(lastGetIdx < firstWriteIdx, 'Une lecture tx.get() apparaît après une écriture tx.set/update');
 });
+
+test('ÉTAPE 1 — Capacité de groupe (20 max par défaut, 21e bloqué) et dérogations owner motivées', () => {
+  const g1: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    tenantId: 'cap_savoir',
+    deviceId: 'dev_1',
+    effectiveFromDate: '2026-10-01',
+    isArchived: false,
+  };
+  assert.equal(DEFAULT_GROUP_CAPACITY, 20);
+
+  // Statuts occupant une place vs non-occupants
+  assert.equal(studentOccupiesGroupSeat('actif'), true);
+  assert.equal(studentOccupiesGroupSeat('inscrit'), true);
+  assert.equal(studentOccupiesGroupSeat('suspendu'), true);
+  assert.equal(studentOccupiesGroupSeat('en_pause'), true);
+  assert.equal(studentOccupiesGroupSeat('preinscrit'), false);
+  assert.equal(studentOccupiesGroupSeat('parti'), false);
+  assert.equal(studentOccupiesGroupSeat('archive'), false);
+
+  const enrolled19 = Array.from({ length: 19 }, (_, idx) =>
+    makeStudent({ id: `stu_${idx + 1}`, groupId: 'group_G1', status: idx === 0 ? 'en_pause' : 'actif' })
+  );
+  // Ajout d'élèves partis/archivés/préinscrits qui ne doivent pas bloquer le 20e
+  const nonOccupying = [
+    makeStudent({ id: 'stu_p1', groupId: 'group_G1', status: 'parti' }),
+    makeStudent({ id: 'stu_a1', groupId: 'group_G1', status: 'archive' }),
+    makeStudent({ id: 'stu_pre1', groupId: 'group_G1', status: 'preinscrit' }),
+  ];
+  const occ19 = countActiveStudentsInGroup([...enrolled19, ...nonOccupying], 'group_G1');
+  assert.equal(occ19, 19);
+
+  // 20e élève autorisé (staff et owner)
+  const check20 = validateGroupPlacement({
+    level: 'CP1',
+    group: g1,
+    activeMemberCount: occ19,
+    userRole: 'staff',
+  });
+  assert.equal(check20.ok, true);
+
+  // 21e élève bloqué par défaut
+  const check21Blocked = validateGroupPlacement({
+    level: 'CP1',
+    group: g1,
+    activeMemberCount: 20,
+    userRole: 'staff',
+  });
+  assert.equal(check21Blocked.ok, false);
+  if (!check21Blocked.ok) {
+    assert.equal(check21Blocked.code, 'CAPACITY_REACHED');
+  }
+
+  // Tentative de dérogation par staff strictement refusée
+  const staffOverrideAttempt = validateGroupPlacement({
+    level: 'CP1',
+    group: g1,
+    activeMemberCount: 20,
+    allowCapacityOverride: true,
+    overrideReason: 'Force par collaborateur',
+    userRole: 'staff',
+  });
+  assert.equal(staffOverrideAttempt.ok, false);
+  if (!staffOverrideAttempt.ok) {
+    assert.equal(staffOverrideAttempt.code, 'OVERRIDE_FORBIDDEN');
+  }
+
+  // Dérogation owner sans motif ou motif trop court refusée
+  const ownerNoReason = validateGroupPlacement({
+    level: 'CP1',
+    group: g1,
+    activeMemberCount: 20,
+    allowCapacityOverride: true,
+    overrideReason: '  ',
+    userRole: 'owner',
+  });
+  assert.equal(ownerNoReason.ok, false);
+  if (!ownerNoReason.ok) {
+    assert.equal(ownerNoReason.code, 'OVERRIDE_REASON_REQUIRED');
+  }
+
+  // Dérogation owner (capacité + niveau) avec motif valide autorisée
+  const ownerValidOverride = validateGroupPlacement({
+    level: '6e',
+    group: g1,
+    activeMemberCount: 20,
+    allowLevelOverride: true,
+    allowCapacityOverride: true,
+    overrideReason: '  Accueil exceptionnel validé par la direction  ',
+    userRole: 'owner',
+  });
+  assert.equal(ownerValidOverride.ok, true);
+  if (ownerValidOverride.ok) {
+    assert.equal(ownerValidOverride.usedLevelOverride, true);
+    assert.equal(ownerValidOverride.usedCapacityOverride, true);
+    assert.equal(ownerValidOverride.cleanedOverrideReason, 'Accueil exceptionnel validé par la direction');
+  }
+});
+
+test('ÉTAPE 1 — Contrôle atomique concurrent de capacité : deux inscriptions simultanées à 19/20 ne dépassent pas 20/20', async () => {
+  const g1: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    tenantId: 'cap_savoir',
+    deviceId: 'dev_1',
+    effectiveFromDate: '2026-10-01',
+    isArchived: false,
+  };
+
+  // État partagé simulé avec numéro de version optimiste (équivalent transaction Firestore)
+  let sharedCount = 19;
+  let sharedVersion = 1;
+
+  const attemptConcurrentEnroll = async (studentTag: string, yieldAfterReadMs: number) =>
+    reserveGroupSeatOptimistic({
+      runAttempt: async () => {
+        const readCount = sharedCount;
+        const readVersion = sharedVersion;
+        await new Promise((resolve) => setTimeout(resolve, yieldAfterReadMs));
+
+        const placement = validateGroupPlacement({
+          level: 'CP1',
+          group: g1,
+          activeMemberCount: readCount,
+          userRole: 'staff',
+        });
+        if (!placement.ok) {
+          throw new Error(placement.message);
+        }
+
+        // Simulation du commit atomique Firestore : échoue si la version a changé entre lecture et écriture
+        if (sharedVersion !== readVersion) {
+          throw new Error('ATOMIC_CONFLICT: group version changed during concurrent write');
+        }
+        sharedCount = readCount + 1;
+        sharedVersion += 1;
+        return studentTag;
+      },
+    });
+
+  const [r1, r2] = await Promise.allSettled([
+    attemptConcurrentEnroll('stu_concurrent_A', 5),
+    attemptConcurrentEnroll('stu_concurrent_B', 20),
+  ]);
+
+  assert.equal(sharedCount, 20);
+  const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+  const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  if (rejected[0].status === 'rejected') {
+    assert.match(String(rejected[0].reason), /Capacité maximale atteinte \(20\/20\)/);
+  }
+});
+
+test('ÉTAPE 1 — Blocage du pointage sur dates futures tout en conservant la planification future', () => {
+  assert.equal(isFutureAttendanceDate('2026-12-01', '2026-12-02'), false);
+  assert.equal(isFutureAttendanceDate('2026-12-02', '2026-12-02'), false);
+  assert.equal(isFutureAttendanceDate('2026-12-03', '2026-12-02'), true);
+
+  // La fenêtre de planification 14 jours inclut toujours les séances futures
+  const plan = compute14DayPlanningWindow('2026-12-02');
+  assert.equal(plan.dateStart, '2026-12-02');
+  assert.equal(plan.dateEnd, '2026-12-15');
+  assert.equal(plan.totalDays, 14);
+});
+
+test('ÉTAPE 1 — Prospects : conservation des anciens statuts, motif d’abandon obligatoire et anti-doublon conversion', () => {
+  // Conservation intégrale des 5 statuts historiques
+  assert.deepEqual(LEGACY_PROSPECT_STAGES, [
+    'nouveau',
+    'contacte',
+    'essai',
+    'converti',
+    'sans_suite',
+  ]);
+  for (const legacyStage of LEGACY_PROSPECT_STAGES) {
+    assert.ok(PROSPECT_STAGE_LABELS[legacyStage]);
+  }
+  assert.equal(isAbandonedProspectStage('sans_suite'), true);
+  assert.equal(isAbandonedProspectStage('abandonne'), true);
+  assert.equal(isAbandonedProspectStage('essai'), false);
+
+  // Motif obligatoire lors de l'abandon (sans_suite ou abandonne)
+  const missingSansSuite = validateProspectStageTransition({ nextStage: 'sans_suite', lossReason: '  ' });
+  assert.equal(missingSansSuite.ok, false);
+  const shortAbandonne = validateProspectStageTransition({ nextStage: 'abandonne', lossReason: 'no' });
+  assert.equal(shortAbandonne.ok, false);
+  const validAbandon = validateProspectStageTransition({
+    nextStage: 'sans_suite',
+    lossReason: '  Horaires incompatibles  ',
+  });
+  assert.equal(validAbandon.ok, true);
+  if (validAbandon.ok) {
+    assert.equal(validAbandon.cleanedLossReason, 'Horaires incompatibles');
+  }
+
+  // Détection anti-doublon lors de la conversion prospect -> élève
+  const existing = makeStudent({
+    id: 'stu_exist',
+    firstName: 'Awa',
+    lastName: 'Koné',
+    fullNameNormalized: 'awa kone',
+    guardianPhone: '+225 07 08 09 10 11',
+  });
+  const matched = findPotentialDuplicateStudent([existing], {
+    firstName: 'Awa',
+    lastName: 'Koné',
+    guardianPhone: '2250708091011',
+  });
+  assert.equal(matched?.id, 'stu_exist');
+
+  const noMatch = findPotentialDuplicateStudent([existing], {
+    firstName: 'Awa',
+    lastName: 'Koné',
+    guardianPhone: '05 00 00 00 00',
+  });
+  assert.equal(noMatch, undefined);
+});
+
+test('ÉTAPE 1 — Non-régression financière avec externalRef sur dépenses et autres recettes', () => {
+  const baseExpense: Expense = {
+    id: 'exp_ext_1',
+    tenantId: 'cap_savoir',
+    reference: 'DEP-2026-001',
+    category: 'Fournitures',
+    description: 'Craies et marqueurs',
+    amount: 12000,
+    method: 'especes',
+    expenseDate: '2026-12-02',
+    status: 'validee',
+    operationId: 'op_exp_1',
+    deviceId: 'dev_1',
+    createdBy: 'mb853724@gmail.com',
+  };
+  const baseRevenue: OtherRevenue = {
+    id: 'rev_ext_1',
+    tenantId: 'cap_savoir',
+    reference: 'REC-2026-001',
+    category: 'Manuels',
+    description: 'Vente cahiers',
+    amount: 18000,
+    method: 'wave',
+    revenueDate: '2026-12-02',
+    status: 'validee',
+    operationId: 'op_rev_1',
+    deviceId: 'dev_1',
+    createdBy: 'mb853724@gmail.com',
+  };
+
+  const reportWithoutRef = computeFinancialReport({
+    invoices: [],
+    payments: [],
+    refunds: [],
+    expenses: [baseExpense],
+    otherRevenues: [baseRevenue],
+    dateStart: '2026-12-01',
+    dateEnd: '2026-12-31',
+  });
+  const reportWithRef = computeFinancialReport({
+    invoices: [],
+    payments: [],
+    refunds: [],
+    expenses: [{ ...baseExpense, externalRef: 'FAC-2026-889' }],
+    otherRevenues: [{ ...baseRevenue, externalRef: 'WV-TR-9901' }],
+    dateStart: '2026-12-01',
+    dateEnd: '2026-12-31',
+  });
+  assert.deepEqual(reportWithRef, reportWithoutRef);
+
+  const reconWithoutRef = computeCashReconciliationSummary({
+    openingCashBalance: 0,
+    payments: [],
+    refunds: [],
+    expenses: [baseExpense],
+    otherRevenues: [baseRevenue],
+    dateStart: '2026-12-02',
+    dateEnd: '2026-12-02',
+  });
+  const reconWithRef = computeCashReconciliationSummary({
+    openingCashBalance: 0,
+    payments: [],
+    refunds: [],
+    expenses: [{ ...baseExpense, externalRef: 'FAC-2026-889' }],
+    otherRevenues: [{ ...baseRevenue, externalRef: 'WV-TR-9901' }],
+    dateStart: '2026-12-02',
+    dateEnd: '2026-12-02',
+  });
+  assert.deepEqual(reconWithRef, reconWithoutRef);
+});
+
+test('ÉTAPE 1.1 — Réconciliation des compteurs activeStudentCount (historique, dérive, en_pause inclus)', () => {
+  const groups = [
+    { id: 'g_legacy', code: 'GLEG', activeStudentCount: undefined },
+    { id: 'g_drift', code: 'GDR', activeStudentCount: 5 },
+    { id: 'g_ok', code: 'GOK', activeStudentCount: 2 },
+  ];
+  const students = [
+    makeStudent({ id: 's1', groupId: 'g_legacy', status: 'actif' }),
+    makeStudent({ id: 's2', groupId: 'g_legacy', status: 'en_pause' }),
+    makeStudent({ id: 's3', groupId: 'g_legacy', status: 'parti' }),
+    makeStudent({ id: 's4', groupId: 'g_legacy', status: 'archive' }),
+    makeStudent({ id: 's5', groupId: 'g_legacy', status: 'preinscrit' }),
+    makeStudent({ id: 's6', groupId: 'g_drift', status: 'suspendu' }),
+    makeStudent({ id: 's7', groupId: 'g_ok', status: 'inscrit' }),
+    makeStudent({ id: 's8', groupId: 'g_ok', status: 'en_pause' }),
+  ];
+
+  const items = reconcileGroupCounts(groups, students);
+  assert.equal(items.length, 3);
+
+  assert.deepEqual(items[0], {
+    groupId: 'g_legacy',
+    code: 'GLEG',
+    previousCount: undefined,
+    computedCount: 2,
+    wasMissing: true,
+    needsUpdate: true,
+  });
+  assert.deepEqual(items[1], {
+    groupId: 'g_drift',
+    code: 'GDR',
+    previousCount: 5,
+    computedCount: 1,
+    wasMissing: false,
+    needsUpdate: true,
+  });
+  assert.deepEqual(items[2], {
+    groupId: 'g_ok',
+    code: 'GOK',
+    previousCount: 2,
+    computedCount: 2,
+    wasMissing: false,
+    needsUpdate: false,
+  });
+});
+
+

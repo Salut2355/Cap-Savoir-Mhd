@@ -230,6 +230,7 @@
         "name": { "type": "string", "maxLength": 100 },
         "levels": { "type": "array" },
         "capacity": { "type": "number" },
+        "activeStudentCount": { "type": "number" },
         "room": { "type": "string", "maxLength": 80 },
         "teacherName": { "type": "string", "maxLength": 100 },
         "activeDays": { "type": "array" },
@@ -302,6 +303,14 @@
         "startDate": { "type": "string", "maxLength": 20 },
         "endDate": { "type": "string", "maxLength": 20 },
         "reason": { "type": "string", "maxLength": 240 },
+        "levelOverride": { "type": "boolean" },
+        "capacityOverride": { "type": "boolean" },
+        "studentLevelAtAssignment": {
+          "type": "string",
+          "enum": ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2", "6e", "5e", "4e"]
+        },
+        "overrideReason": { "type": "string", "maxLength": 240 },
+        "overrideAuthorizedBy": { "type": "string", "maxLength": 120 },
         "changedBy": { "type": "string", "maxLength": 120 },
         "deviceId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -605,6 +614,7 @@
           "type": "string",
           "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
         },
+        "externalRef": { "type": "string", "maxLength": 100 },
         "expenseDate": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["validee", "annulee"] },
         "correctionRefId": { "type": "string", "maxLength": 128 },
@@ -644,6 +654,7 @@
           "type": "string",
           "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
         },
+        "externalRef": { "type": "string", "maxLength": 100 },
         "revenueDate": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["validee", "annulee"] },
         "correctionRefId": { "type": "string", "maxLength": 128 },
@@ -754,7 +765,20 @@
         "neighborhood": { "type": "string", "maxLength": 100 },
         "targetLevel": { "type": "string", "enum": ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2", "6e", "5e", "4e"] },
         "acquisitionChannel": { "type": "string", "maxLength": 80 },
-        "stage": { "type": "string", "enum": ["nouveau", "contacte", "essai", "converti", "sans_suite"] },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "nouveau",
+            "a_contacter",
+            "contacte",
+            "en_discussion",
+            "essai",
+            "inscription_envisagee",
+            "converti",
+            "abandonne",
+            "sans_suite"
+          ]
+        },
         "nextFollowUpDate": { "type": "string", "maxLength": 20 },
         "lossReason": { "type": "string", "maxLength": 240 },
         "convertedStudentId": { "type": "string", "maxLength": 128 },
