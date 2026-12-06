@@ -1,13 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
-  CalendarCheck,
   CalendarClock,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
   Clock,
   History,
-  X,
+  Users,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { addDaysToIsoDate, formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -17,6 +16,11 @@ import {
   resolveSessionForGroupDate,
 } from '../engine/groupEngine';
 import type { AttendanceStatus, SessionStatus } from '../types/domain';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SectionCard } from '../components/ui/SectionCard';
+import { EmptyState } from '../components/ui/EmptyState';
+import { BannerAlert } from '../components/ui/BannerAlert';
+import { ModalShell } from '../components/ui/ModalShell';
 
 const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
   { value: 'present', label: 'Présent', activeCls: 'bg-[#27856F] text-white border-[#27856F]' },
@@ -272,30 +276,25 @@ export const AttendanceView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[#27856F] text-white flex items-center justify-center shrink-0 shadow-xs">
-            <CalendarCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">Présences</h1>
-            <p className="text-xs text-[#29445F] mt-0.5">
-              Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
-            </p>
-          </div>
-        </div>
-        {canMarkSession && groupStudents.length > 0 && (
-          <button
-            type="button"
-            disabled={markingAll}
-            onClick={handleMarkAll}
-            className="cs-btn min-h-[44px] bg-[#27856F] hover:bg-[#1f6e5b] px-4 text-xs text-white"
-          >
-            <CheckCheck className="w-4 h-4" />
-            {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Présences"
+        subtitle={`${
+          currentGroup ? `${currentGroup.code} — ${currentGroup.name}` : 'Sélectionnez un groupe'
+        } · ${formatDateFr(selectedDate)}`}
+        actions={
+          canMarkSession && groupStudents.length > 0 ? (
+            <button
+              type="button"
+              disabled={markingAll}
+              onClick={handleMarkAll}
+              className="cs-btn min-h-[44px] bg-[#27856F] hover:bg-[#1f6e5b] px-4 text-xs text-white"
+            >
+              <CheckCheck className="w-4 h-4" />
+              {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
+            </button>
+          ) : undefined
+        }
+      />
 
       {/* Selector Bar */}
       <div className="cs-panel p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -308,7 +307,7 @@ export const AttendanceView: React.FC = () => {
                 setSelectedDate((d) => addDaysToIsoDate(d, -1));
                 setFeedback(null);
               }}
-              className="cs-btn min-h-[44px] min-w-[44px] border border-[#29445F]/25 bg-white text-[#172B46] hover:bg-[#DCE8F0]/40"
+              className="cs-btn-secondary min-h-[44px] min-w-[44px]"
               aria-label="Jour précédent"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -328,7 +327,7 @@ export const AttendanceView: React.FC = () => {
                 setSelectedDate((d) => addDaysToIsoDate(d, 1));
                 setFeedback(null);
               }}
-              className="cs-btn min-h-[44px] min-w-[44px] border border-[#29445F]/25 bg-white text-[#172B46] hover:bg-[#DCE8F0]/40"
+              className="cs-btn-secondary min-h-[44px] min-w-[44px]"
               aria-label="Jour suivant"
             >
               <ChevronRight className="w-4 h-4" />
@@ -340,7 +339,7 @@ export const AttendanceView: React.FC = () => {
                   setSelectedDate(today);
                   setFeedback(null);
                 }}
-                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-[#DCE8F0]/55 px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]"
+                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
               >
                 Aujourd’hui
               </button>
@@ -367,112 +366,109 @@ export const AttendanceView: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className="cs-info-box px-4 py-2.5 text-xs flex items-center justify-between gap-3">
-          <span>{feedback}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="min-h-[36px] text-[#172B46] hover:underline font-bold cursor-pointer shrink-0"
-          >
-            Fermer
-          </button>
-        </div>
+        <BannerAlert
+          tone={/bloqué|impossible|erreur|conflit/i.test(feedback) ? 'warning' : 'info'}
+          onClose={() => setFeedback(null)}
+        >
+          {feedback}
+        </BannerAlert>
       )}
 
       {isFutureSelectedDate && (
-        <div className="rounded-xl border border-[#F28A45]/60 bg-[#F28A45]/12 px-4 py-3 text-xs text-[#172B46]">
+        <BannerAlert tone="warning">
           <strong>Séance future ({formatDateFr(selectedDate)}) :</strong> le pointage des présences est bloqué pour toute date postérieure à aujourd’hui ({formatDateFr(today)}). Vous pouvez planifier les séances à venir dans <strong>Groupes &amp; Séances</strong>.
-        </div>
+        </BannerAlert>
       )}
 
       {!activeSession ? (
-        <div className="cs-panel p-8 text-center space-y-3">
-          <div className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-[#DCE8F0] text-[#172B46]">
-            <CalendarClock className="w-5 h-5" />
-          </div>
-          <p className="text-sm text-[#172B46] font-bold">
-            Aucune séance initialisée pour {currentGroup?.code || 'ce groupe'} le {formatDateFr(selectedDate)}.
-          </p>
-          {regularScheduleInfo && (
-            <p className="text-xs text-[#29445F]">
-              {regularScheduleInfo.isRegularDay
-                ? `Séance régulière prévue selon l’horaire (${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}).`
-                : 'Jour hors horaire régulier : vous pouvez tout de même ouvrir une séance exceptionnelle ou de rattrapage.'}
-            </p>
-          )}
-          <button
-            type="button"
-            disabled={creatingSession || !currentGroupId || isFutureSelectedDate}
-            onClick={handleOpenSessionForDate}
-            className="cs-btn-cta min-h-[44px] px-5 text-xs"
-          >
-            {isFutureSelectedDate
-              ? 'Pointage bloqué (date future)'
-              : creatingSession
-                ? 'Ouverture en cours...'
-                : 'Ouvrir la séance du jour'}
-          </button>
+        <div className="cs-panel">
+          <EmptyState
+            icon={<CalendarClock className="w-5 h-5" />}
+            title={`Aucune séance initialisée pour ${currentGroup?.code || 'ce groupe'} le ${formatDateFr(selectedDate)}`}
+            description={
+              regularScheduleInfo
+                ? regularScheduleInfo.isRegularDay
+                  ? `Séance régulière prévue selon l’horaire (${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}).`
+                  : 'Jour hors horaire régulier : vous pouvez tout de même ouvrir une séance exceptionnelle ou de rattrapage.'
+                : undefined
+            }
+            action={
+              <button
+                type="button"
+                disabled={creatingSession || !currentGroupId || isFutureSelectedDate}
+                onClick={handleOpenSessionForDate}
+                className="cs-btn-cta min-h-[44px] px-5 text-xs"
+              >
+                {isFutureSelectedDate
+                  ? 'Pointage bloqué (date future)'
+                  : creatingSession
+                    ? 'Ouverture en cours...'
+                    : 'Ouvrir la séance du jour'}
+              </button>
+            }
+          />
         </div>
       ) : activeSession.status === 'annulee' ? (
-        <div className="rounded-xl bg-[#F28A45]/12 border border-[#F28A45]/50 p-6 text-sm text-[#172B46]">
+        <BannerAlert tone="warning">
           Cette séance du {formatDateFr(selectedDate)} a été <strong>annulée</strong> (
           {activeSession.reason || 'Fermeture'}). Elle est automatiquement exclue des taux de présence.
-        </div>
+        </BannerAlert>
       ) : activeSession.status === 'reportee' ? (
-        <div className="cs-info-box p-6 space-y-3 text-sm">
-          <p>
-            Cette séance du {formatDateFr(selectedDate)} a été <strong>reportée</strong> (
-            {activeSession.reason || 'Report exceptionnel'}).
-          </p>
-          {activeSession.rescheduledToDate && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDate(activeSession.rescheduledToDate!);
-                setFeedback(null);
-              }}
-              className="cs-btn-primary min-h-[44px] px-4 text-xs"
-            >
-              Aller à la séance reportée ({formatDateFr(activeSession.rescheduledToDate)})
-            </button>
-          )}
-        </div>
+        <BannerAlert
+          tone="info"
+          action={
+            activeSession.rescheduledToDate ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate(activeSession.rescheduledToDate!);
+                  setFeedback(null);
+                }}
+                className="cs-btn-primary min-h-[40px] px-3.5 text-xs"
+              >
+                Voir le {formatDateFr(activeSession.rescheduledToDate)}
+              </button>
+            ) : undefined
+          }
+        >
+          Cette séance du {formatDateFr(selectedDate)} a été <strong>reportée</strong> (
+          {activeSession.reason || 'Report exceptionnel'}).
+        </BannerAlert>
       ) : (
-        <div className="cs-panel overflow-hidden">
-          <div className="px-4 py-3.5 bg-[#172B46] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-bold">
-              <span>
-                {activeSession.groupCode} · {formatDateFr(activeSession.date)} ({activeSession.startTime}–
-                {activeSession.endTime})
-              </span>
-              {activeSession.room && <span className="text-[#DCE8F0] font-normal">· {activeSession.room}</span>}
-              <span className="font-mono text-[11px] text-[#F28A45] font-bold">
-                · {SESSION_STATUS_LABELS[activeSession.status]}
-              </span>
-            </div>
-            {groupStudents.length > 0 && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-[#DCE8F0]">
-                <span className="font-bold text-white">
+        <SectionCard
+          title={`${activeSession.groupCode} · ${formatDateFr(activeSession.date)}`}
+          subtitle={`${activeSession.startTime}–${activeSession.endTime}${
+            activeSession.room ? ` · ${activeSession.room}` : ''
+          } · ${SESSION_STATUS_LABELS[activeSession.status]}`}
+          icon={<CalendarClock className="w-4 h-4" />}
+          noPadding
+          action={
+            groupStudents.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                <span className="font-bold text-[#27856F]">
                   {sessionRollSummary.present} présent(s)
                 </span>
-                <span className="font-bold text-[#F28A45]">
+                <span className="font-bold text-[#c85e1b]">
                   {sessionRollSummary.late} retard(s)
                 </span>
-                <span>
+                <span className="text-[#29445F]">
                   {sessionRollSummary.absentJust} abs. just.
                 </span>
-                <span className="font-semibold text-rose-300">
+                <span className="font-semibold text-rose-700">
                   {sessionRollSummary.absentUnjust} abs. injust.
                 </span>
-                <span className="text-[#DCE8F0]/75">{sessionRollSummary.unmarked} non pointé(s)</span>
+                <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
               </div>
-            )}
-          </div>
-          <div className="divide-y divide-[#172B46]/10">
+            ) : undefined
+          }
+        >
+          <div className="divide-y divide-slate-100">
             {groupStudents.length === 0 ? (
-              <p className="p-6 text-center text-sm text-[#29445F]">
-                Aucun élève actif inscrit dans ce groupe.
-              </p>
+              <EmptyState
+                icon={<Users className="w-5 h-5" />}
+                title="Aucun élève actif"
+                description="Aucun élève actif inscrit dans ce groupe."
+              />
             ) : (
               groupStudents.map((stu) => {
                 const record = attendanceByStudentId.get(stu.id);
@@ -482,10 +478,10 @@ export const AttendanceView: React.FC = () => {
                 return (
                   <div
                     key={stu.id}
-                    className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-[#DCE8F0]/85 text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0">
                         {initials}
                       </div>
                       <div className="min-w-0">
@@ -522,7 +518,7 @@ export const AttendanceView: React.FC = () => {
                             className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                               active
                                 ? opt.activeCls
-                                : 'bg-white text-[#172B46] border-[#29445F]/20 hover:bg-[#F5F4F0]'
+                                : 'bg-white text-[#172B46] border-slate-200 hover:bg-slate-50'
                             }`}
                           >
                             {opt.label}
@@ -535,23 +531,21 @@ export const AttendanceView: React.FC = () => {
               })
             )}
           </div>
-        </div>
+        </SectionCard>
       )}
 
       {/* Recent Attendance Corrections */}
       {attendanceCorrections.length > 0 && (
-        <div className="cs-panel p-5">
-          <div className="flex items-center gap-2 mb-3">
-            <History className="w-4 h-4 text-[#172B46]" />
-            <h2 className="text-sm font-bold text-[#172B46]">
-              Historique des corrections de pointage
-            </h2>
-          </div>
-          <div className="divide-y divide-[#172B46]/10 text-xs">
+        <SectionCard
+          title="Historique des corrections de pointage"
+          icon={<History className="w-4 h-4" />}
+          noPadding
+        >
+          <div className="divide-y divide-slate-100 text-xs px-5">
             {[...attendanceCorrections].slice(0, 10).map((c) => {
               const stu = studentById.get(c.studentId);
               return (
-                <div key={c.id} className="flex flex-col sm:flex-row sm:items-center justify-between py-2.5 gap-1 sm:gap-3">
+                <div key={c.id} className="flex flex-col sm:flex-row sm:items-center justify-between py-3 gap-1 sm:gap-3">
                   <span className="text-[#172B46]">
                     <strong>{stu ? `${stu.firstName} ${stu.lastName}` : c.studentId}</strong> :{' '}
                     {STATUS_LABELS_FR[c.previousStatus as AttendanceStatus] || c.previousStatus} →{' '}
@@ -562,75 +556,68 @@ export const AttendanceView: React.FC = () => {
               );
             })}
           </div>
-        </div>
+        </SectionCard>
       )}
 
       {/* Modal motif de correction d'un pointage existant */}
-      {pendingCorrection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[#172B46]">Motif de correction</h3>
+      <ModalShell
+        open={Boolean(pendingCorrection)}
+        onClose={() => setPendingCorrection(null)}
+        title="Motif de correction"
+        subtitle={
+          pendingCorrection
+            ? `${pendingCorrection.studentName} · ${STATUS_LABELS_FR[pendingCorrection.previousStatus]} → ${STATUS_LABELS_FR[pendingCorrection.nextStatus]}`
+            : undefined
+        }
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setPendingCorrection(null)}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="attendance-correction-form"
+              className="cs-btn-primary min-h-[44px] px-4 text-xs"
+            >
+              Confirmer la correction
+            </button>
+          </>
+        }
+      >
+        <form id="attendance-correction-form" onSubmit={handleConfirmCorrection} className="space-y-3 text-xs">
+          <div className="flex flex-wrap gap-1.5">
+            {QUICK_CORRECTION_REASONS.map((r) => (
               <button
+                key={r}
                 type="button"
-                onClick={() => setPendingCorrection(null)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:text-[#172B46] cursor-pointer"
-                aria-label="Fermer"
+                onClick={() => setCorrectionReason(r)}
+                className={`min-h-[38px] px-3 rounded-xl border cursor-pointer font-semibold transition-colors ${
+                  correctionReason === r
+                    ? 'bg-[#172B46] text-white border-[#172B46]'
+                    : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                }`}
               >
-                <X className="w-5 h-5" />
+                {r}
               </button>
-            </div>
-            <p className="text-xs text-[#29445F]">
-              Modification pour <strong className="text-[#172B46]">{pendingCorrection.studentName}</strong> :{' '}
-              <strong>{STATUS_LABELS_FR[pendingCorrection.previousStatus]}</strong> →{' '}
-              <strong>{STATUS_LABELS_FR[pendingCorrection.nextStatus]}</strong>
-            </p>
-            <form onSubmit={handleConfirmCorrection} className="space-y-3 text-xs">
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_CORRECTION_REASONS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setCorrectionReason(r)}
-                    className={`min-h-[38px] px-3 rounded-lg border cursor-pointer font-semibold ${
-                      correctionReason === r
-                        ? 'bg-[#172B46] text-white border-[#172B46]'
-                        : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Motif écrit *</label>
-                <input
-                  required
-                  value={correctionReason}
-                  onChange={(e) => setCorrectionReason(e.target.value)}
-                  placeholder="Préciser la raison de la correction"
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setPendingCorrection(null)}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="cs-btn-primary min-h-[44px] px-4 text-xs"
-                >
-                  Confirmer la correction
-                </button>
-              </div>
-            </form>
+            ))}
           </div>
-        </div>
-      )}
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1">Motif écrit *</label>
+            <input
+              required
+              value={correctionReason}
+              onChange={(e) => setCorrectionReason(e.target.value)}
+              placeholder="Préciser la raison de la correction"
+              className="cs-input w-full min-h-[44px] px-3 text-sm"
+            />
+          </div>
+        </form>
+      </ModalShell>
     </div>
   );
 };

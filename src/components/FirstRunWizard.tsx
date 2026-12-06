@@ -57,13 +57,13 @@ export const FirstRunWizard: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F4F0] py-8 px-4 flex items-center justify-center">
+    <div className="min-h-screen bg-[#F7F8FA] py-8 px-4 flex items-center justify-center">
       <div className="w-full max-w-2xl cs-panel p-6 sm:p-8">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-[#172B46]/10">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-100">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
-            className="h-14 w-auto object-contain rounded-xl self-start border border-[#172B46]/15 bg-white p-1"
+            className="h-14 w-auto object-contain rounded-xl self-start border border-slate-200/80 bg-white p-1"
             referrerPolicy="no-referrer"
           />
           <div>
@@ -196,7 +196,7 @@ export const FirstRunWizard: React.FC = () => {
           </div>
 
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] text-rose-800">
               {error}
             </div>
           )}
@@ -204,7 +204,7 @@ export const FirstRunWizard: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-2 text-xs text-[#29445F]">
               <ShieldCheck className="w-4 h-4 text-[#27856F] shrink-0" />
-              <span>Aucune donnée fictive créée : base prête pour la production.</span>
+              <span>Base prête pour vos données réelles.</span>
             </div>
             <button
               type="submit"

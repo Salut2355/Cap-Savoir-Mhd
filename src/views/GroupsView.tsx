@@ -8,8 +8,13 @@ import {
   History,
   Layers,
   Plus,
-  X,
 } from 'lucide-react';
+import { PageHeader } from '../components/ui/PageHeader';
+import { UnderlineTabs } from '../components/ui/Tabs';
+import { SectionCard } from '../components/ui/SectionCard';
+import { EmptyState } from '../components/ui/EmptyState';
+import { BannerAlert } from '../components/ui/BannerAlert';
+import { ModalShell } from '../components/ui/ModalShell';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import {
   addDaysToIsoDate,
@@ -174,13 +179,13 @@ export const GroupsView: React.FC = () => {
       }
       if (userRole !== 'owner' && capacity > 20 && capacity > editingGroup.capacity) {
         setError(
-          'La capacité par défaut est limitée à 20 élèves. Seul le propriétaire (owner) peut relever cette limite.'
+          'La capacité par défaut est limitée à 20 élèves. Seul le propriétaire du centre peut relever cette limite.'
         );
         return;
       }
     } else if (userRole !== 'owner' && capacity > 20) {
       setError(
-        'La capacité par défaut d’un groupe est limitée à 20 élèves. Seul le propriétaire (owner) peut créer un groupe au-delà.'
+        'La capacité par défaut d’un groupe est limitée à 20 élèves. Seul le propriétaire du centre peut créer un groupe au-delà.'
       );
       return;
     }
@@ -368,135 +373,127 @@ export const GroupsView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
-            <Layers className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">Groupes & Séances</h1>
-            <p className="text-xs text-[#29445F] mt-0.5">
-              Horaires évolutifs avec date de prise d’effet et conservation complète de l’historique.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={generatingPlanning}
-            onClick={handleGenerateWeekSessions}
-            className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
-          >
-            <CalendarPlus className="w-4 h-4" />
-            {generatingPlanning ? 'Génération...' : 'Générer planning (14j)'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setClosureEndDate('');
-              setClosureError(null);
-              setShowClosureModal(true);
-            }}
-            className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
-          >
-            <CalendarX2 className="w-4 h-4" />
-            Fermeture centre
-          </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="cs-btn-cta min-h-[44px] px-4 text-xs"
-          >
-            <Plus className="w-4 h-4" />
-            Nouveau groupe
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="Groupes & Séances"
+        subtitle={`${groups.filter((g) => !g.isArchived).length} groupe(s) actif(s) · Planning 14 jours`}
+        actions={
+          <>
+            <button
+              type="button"
+              disabled={generatingPlanning}
+              onClick={handleGenerateWeekSessions}
+              className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
+            >
+              <CalendarPlus className="w-4 h-4" />
+              {generatingPlanning ? 'Génération...' : 'Planning 14 j'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setClosureEndDate('');
+                setClosureError(null);
+                setShowClosureModal(true);
+              }}
+              className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
+            >
+              <CalendarX2 className="w-4 h-4" />
+              Fermeture
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            >
+              <Plus className="w-4 h-4" />
+              Nouveau groupe
+            </button>
+          </>
+        }
+      />
 
       {/* Sous-navigation 4 espaces */}
-      <div className="flex items-center gap-6 border-b border-[#172B46]/15 overflow-x-auto no-scrollbar">
-        {[
-          { id: 'groupes' as const, label: 'Groupes', icon: Layers },
-          { id: 'horaires' as const, label: 'Horaires', icon: History },
+      <UnderlineTabs
+        value={subTab}
+        onChange={setSubTab}
+        tabs={[
+          { id: 'groupes', label: 'Groupes', icon: <Layers className="w-3.5 h-3.5" /> },
+          { id: 'horaires', label: 'Horaires', icon: <History className="w-3.5 h-3.5" /> },
           {
-            id: 'planning' as const,
+            id: 'planning',
             label: `Planning (${sessionsInNext14.length})`,
-            icon: Calendar,
+            icon: <Calendar className="w-3.5 h-3.5" />,
           },
           {
-            id: 'fermetures' as const,
+            id: 'fermetures',
             label: `Fermetures & exceptions (${exceptionAndClosureSessions.length})`,
-            icon: CalendarX2,
+            icon: <CalendarX2 className="w-3.5 h-3.5" />,
           },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = subTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id)}
-              className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
-                active
-                  ? 'border-[#F28A45] text-[#172B46]'
-                  : 'border-transparent text-[#29445F] hover:text-[#172B46]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {bannerMsg && (
-        <div className="cs-info-box px-4 py-3 text-xs flex items-center justify-between gap-3">
-          <span>{bannerMsg}</span>
-          <button
-            type="button"
-            onClick={() => setBannerMsg(null)}
-            className="min-h-[36px] text-[#172B46] hover:underline font-bold cursor-pointer shrink-0"
-          >
-            Fermer
-          </button>
-        </div>
+        <BannerAlert
+          tone={/erreur|impossible/i.test(bannerMsg) ? 'danger' : 'info'}
+          onClose={() => setBannerMsg(null)}
+        >
+          {bannerMsg}
+        </BannerAlert>
       )}
 
       {/* TAB 1: Groupes */}
       {subTab === 'groupes' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {groups
-            .filter((g) => !g.isArchived)
-            .sort((a, b) => a.code.localeCompare(b.code))
-            .map((g) => {
-              const count = studentCountByGroup.get(g.id) || 0;
-              const historyCount = historyCountByGroup.get(g.id) || 0;
-              const pct = g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
+          {groups.filter((g) => !g.isArchived).length === 0 ? (
+            <div className="md:col-span-3 cs-panel">
+              <EmptyState
+                icon={<Layers className="w-5 h-5" />}
+                title="Aucun groupe actif"
+                description="Créez votre premier groupe avec son horaire et sa capacité."
+                action={
+                  <button
+                    type="button"
+                    onClick={openCreate}
+                    className="cs-btn-cta min-h-[44px] px-4 text-xs"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Nouveau groupe
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            groups
+              .filter((g) => !g.isArchived)
+              .sort((a, b) => a.code.localeCompare(b.code))
+              .map((g) => {
+                const count = studentCountByGroup.get(g.id) || 0;
+                const historyCount = historyCountByGroup.get(g.id) || 0;
+                const pct = g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
 
-              return (
-                <div key={g.id} className="cs-panel p-5 flex flex-col justify-between space-y-4">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-11 h-11 rounded-2xl bg-[#172B46] text-white font-mono font-extrabold text-sm flex items-center justify-center shrink-0">
-                          {g.code}
+                return (
+                  <div key={g.id} className="cs-panel p-5 flex flex-col justify-between space-y-4">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-11 h-11 rounded-2xl bg-[#172B46] text-white font-mono font-extrabold text-sm flex items-center justify-center shrink-0">
+                            {g.code}
+                          </div>
+                          <div className="min-w-0">
+                            <h2 className="text-base font-extrabold text-[#172B46] truncate">{g.name}</h2>
+                            <p className="text-[11px] text-[#29445F] tabular-nums">
+                              Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <h2 className="text-base font-extrabold text-[#172B46] truncate">{g.name}</h2>
-                          <p className="text-[11px] text-[#29445F] tabular-nums">
-                            Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
-                          </p>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openEdit(g)}
+                          className="cs-btn-secondary min-h-[44px] min-w-[44px] shrink-0"
+                          aria-label={`Modifier ${g.code}`}
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => openEdit(g)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-[#29445F]/20 text-[#29445F] hover:text-[#172B46] hover:bg-[#DCE8F0]/40 cursor-pointer shrink-0"
-                        aria-label={`Modifier ${g.code}`}
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                    </div>
 
                     <div className="mt-3.5 cs-inset px-3 py-2.5 space-y-1">
                       <p className="text-xs font-semibold text-[#172B46] flex items-center gap-1.5">
@@ -511,14 +508,14 @@ export const GroupsView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-[#172B46]/10 space-y-1.5 text-xs">
+                  <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="text-[#29445F]">Effectif actuel</span>
                       <strong className="tabular-nums text-[#172B46]">
                         {count} / {g.capacity} places ({pct}%)
                       </strong>
                     </div>
-                    <div className="h-2.5 rounded-full bg-[#DCE8F0] overflow-hidden">
+                    <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'}`}
                         style={{ width: `${pct}%` }}
@@ -527,20 +524,17 @@ export const GroupsView: React.FC = () => {
                   </div>
                 </div>
               );
-            })}
+            })
+          )}
         </div>
       )}
 
       {/* TAB 2: Horaires & Historique */}
       {subTab === 'horaires' && (
-        <div className="cs-panel p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-[#172B46]" />
-              <h2 className="text-base font-bold text-[#172B46]">
-                Historique complet des horaires
-              </h2>
-            </div>
+        <SectionCard
+          title="Historique complet des horaires"
+          icon={<History className="w-4 h-4" />}
+          action={
             <select
               value={scheduleGroupFilter}
               onChange={(e) => setScheduleGroupFilter(e.target.value)}
@@ -553,13 +547,16 @@ export const GroupsView: React.FC = () => {
                 </option>
               ))}
             </select>
-          </div>
+          }
+        >
           {filteredScheduleHistory.length === 0 ? (
-            <p className="text-xs text-[#29445F] py-6 text-center">
-              Aucun historique d’horaire enregistré pour cette sélection.
-            </p>
+            <EmptyState
+              icon={<History className="w-5 h-5" />}
+              title="Aucun historique d’horaire"
+              description="Aucun changement d’horaire enregistré pour cette sélection."
+            />
           ) : (
-            <div className="divide-y divide-[#172B46]/10 text-xs">
+            <div className="divide-y divide-slate-100 text-xs">
               {filteredScheduleHistory.map((h) => (
                 <div key={h.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
@@ -579,20 +576,16 @@ export const GroupsView: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </SectionCard>
       )}
 
       {/* TAB 3: Planning 14 jours */}
       {subTab === 'planning' && (
-        <div className="cs-panel p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#172B46]">Planning des séances</h2>
-              <p className="text-xs text-[#29445F] tabular-nums">
-                Fenêtre 14 jours exacte : du {formatDateFr(window14.dateStart)} au{' '}
-                {formatDateFr(window14.dateEnd)} ({sessionsInNext14.length} séance(s)).
-              </p>
-            </div>
+        <SectionCard
+          title="Planning des séances"
+          subtitle={`Du ${formatDateFr(window14.dateStart)} au ${formatDateFr(window14.dateEnd)} (${sessionsInNext14.length} séance(s))`}
+          icon={<Calendar className="w-4 h-4" />}
+          action={
             <div className="flex flex-wrap gap-2">
               <select
                 value={planningFilter}
@@ -618,19 +611,16 @@ export const GroupsView: React.FC = () => {
                   ))}
               </select>
             </div>
-          </div>
-
+          }
+        >
           {filteredPlanningSessions.length === 0 ? (
-            <div className="py-10 text-center space-y-2.5">
-              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
-                <Calendar className="w-5 h-5" />
-              </div>
-              <p className="text-xs text-[#29445F]">
-                Aucune séance sur cette fenêtre. Cliquez sur « Générer planning (14j) » ou ouvrez une séance dans Présences.
-              </p>
-            </div>
+            <EmptyState
+              icon={<Calendar className="w-5 h-5" />}
+              title="Aucune séance sur cette fenêtre"
+              description="Cliquez sur « Planning 14 j » ou ouvrez une séance dans Présences."
+            />
           ) : (
-            <div className="divide-y divide-[#172B46]/10 max-h-[480px] overflow-y-auto">
+            <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
               {filteredPlanningSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
@@ -656,7 +646,7 @@ export const GroupsView: React.FC = () => {
                       setSessReason(s.reason || '');
                       setSessionError(null);
                     }}
-                    className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
+                    className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                   >
                     Exception
                   </button>
@@ -664,21 +654,16 @@ export const GroupsView: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </SectionCard>
       )}
 
       {/* TAB 4: Fermetures & exceptions */}
       {subTab === 'fermetures' && (
-        <div className="cs-panel p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#172B46]">
-                Fermetures exceptionnelles & séances modifiées
-              </h2>
-              <p className="text-xs text-[#29445F]">
-                Les séances annulées sont automatiquement exclues des calculs d’assiduité.
-              </p>
-            </div>
+        <SectionCard
+          title="Fermetures exceptionnelles & séances modifiées"
+          subtitle="Les séances annulées sont automatiquement exclues des calculs d’assiduité."
+          icon={<CalendarX2 className="w-4 h-4" />}
+          action={
             <button
               type="button"
               onClick={() => {
@@ -691,18 +676,16 @@ export const GroupsView: React.FC = () => {
               <CalendarX2 className="w-4 h-4" />
               Déclarer une fermeture
             </button>
-          </div>
+          }
+        >
           {exceptionAndClosureSessions.length === 0 ? (
-            <div className="py-10 text-center space-y-2.5">
-              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
-                <CalendarX2 className="w-5 h-5" />
-              </div>
-              <p className="text-xs text-[#29445F]">
-                Aucune fermeture ou exception enregistrée pour l’instant.
-              </p>
-            </div>
+            <EmptyState
+              icon={<CalendarX2 className="w-5 h-5" />}
+              title="Aucune fermeture ou exception"
+              description="Aucune fermeture ou exception enregistrée pour l’instant."
+            />
           ) : (
-            <div className="divide-y divide-[#172B46]/10 text-xs">
+            <div className="divide-y divide-slate-100 text-xs">
               {exceptionAndClosureSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3">
                   <div>
@@ -727,7 +710,7 @@ export const GroupsView: React.FC = () => {
                       setSessReason(s.reason || '');
                       setSessionError(null);
                     }}
-                    className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
+                    className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                   >
                     Modifier
                   </button>
@@ -735,363 +718,359 @@ export const GroupsView: React.FC = () => {
               ))}
             </div>
           )}
-        </div>
+        </SectionCard>
       )}
 
       {/* Create / Edit Group Schedule Modal */}
-      {showGroupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-3 sm:p-4">
-          <div className="w-full max-w-xl bg-white border border-[#172B46]/15 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#172B46]/10 bg-[#F5F4F0]">
-              <h3 className="text-base font-bold text-[#172B46]">
-                {editingGroup ? `Modifier l’horaire — ${editingGroup.code}` : 'Créer un groupe'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowGroupModal(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:text-[#172B46] cursor-pointer"
-                aria-label="Fermer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      <ModalShell
+        open={showGroupModal}
+        onClose={() => setShowGroupModal(false)}
+        title={editingGroup ? `Modifier l’horaire — ${editingGroup.code}` : 'Créer un groupe'}
+        size="xl"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowGroupModal(false)}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="group-schedule-form"
+              disabled={savingGroup}
+              className="cs-btn-primary min-h-[44px] px-5 text-xs"
+            >
+              {savingGroup ? 'Enregistrement...' : 'Enregistrer'}
+            </button>
+          </>
+        }
+      >
+        <form id="group-schedule-form" onSubmit={handleSaveGroup} className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            {!editingGroup && (
+              <div>
+                <label className="block font-semibold text-[#172B46] mb-1">Code groupe *</label>
+                <input
+                  required
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="Ex. G4"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm font-mono"
+                />
+              </div>
+            )}
+            <div className={editingGroup ? 'col-span-2' : ''}>
+              <label className="block font-semibold text-[#172B46] mb-1">Libellé *</label>
+              <input
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ex. Groupe G4"
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
             </div>
-            <form onSubmit={handleSaveGroup} className="p-5 overflow-y-auto space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                {!editingGroup && (
-                  <div>
-                    <label className="block font-semibold text-[#172B46] mb-1">Code groupe *</label>
-                    <input
-                      required
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      placeholder="Ex. G4"
-                      className="cs-input w-full min-h-[44px] px-3 text-sm uppercase"
-                    />
-                  </div>
-                )}
-                <div className={editingGroup ? 'col-span-2' : ''}>
-                  <label className="block font-semibold text-[#172B46] mb-1">Libellé *</label>
-                  <input
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ex. Groupe G4"
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Capacité *</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={500}
-                    required
-                    value={capacity}
-                    onChange={(e) => setCapacity(Number(e.target.value))}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                  {editingGroup && (
-                    <p className="mt-1 text-[11px] text-[#29445F] tabular-nums">
-                      Effectif actuel : {studentCountByGroup.get(editingGroup.id) || 0} élève(s) occupant une place
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Salle</label>
-                  <input
-                    value={room}
-                    onChange={(e) => setRoom(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block font-semibold text-[#172B46] mb-1">
-                    Intervenant / Enseignant (optionnel)
-                  </label>
-                  <input
-                    value={teacherName}
-                    onChange={(e) => setTeacherName(e.target.value)}
-                    placeholder="Laisser vide si gestion en solo"
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Heure début *</label>
-                  <input
-                    type="time"
-                    required
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Heure fin *</label>
-                  <input
-                    type="time"
-                    required
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block font-semibold text-[#172B46] mb-1">
-                    Date de prise d’effet *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={effectiveFromDate}
-                    onChange={(e) => setEffectiveFromDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1.5">Jours de cours *</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => toggleDay(d)}
-                      className={`min-h-[40px] px-3 rounded-lg font-semibold border cursor-pointer transition ${
-                        activeDays.includes(d)
-                          ? 'bg-[#172B46] text-white border-[#172B46]'
-                          : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15 hover:bg-[#DCE8F0]/50'
-                      }`}
-                    >
-                      {DAY_LABELS_FR[d]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1.5">Niveaux admis *</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {ACADEMIC_LEVELS.map((lvl) => (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => toggleLevel(lvl)}
-                      className={`min-h-[40px] px-3 rounded-lg font-semibold border cursor-pointer transition ${
-                        levels.includes(lvl)
-                          ? 'bg-[#27856F] text-white border-[#27856F]'
-                          : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15 hover:bg-[#DCE8F0]/50'
-                      }`}
-                    >
-                      {lvl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Capacité *</label>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                required
+                value={capacity}
+                onChange={(e) => setCapacity(Number(e.target.value))}
+                className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+              />
               {editingGroup && (
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
-                    Motif de modification (historique)
-                  </label>
-                  <input
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    placeholder="Ex. Ajustement horaire du trimestre"
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
+                <p className="mt-1 text-[11px] text-[#29445F] tabular-nums">
+                  Effectif actuel : {studentCountByGroup.get(editingGroup.id) || 0} élève(s) occupant une place
+                </p>
               )}
-
-              {error && (
-                <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-rose-800">{error}</div>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowGroupModal(false)}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingGroup}
-                  className="cs-btn-primary min-h-[44px] px-5"
-                >
-                  {savingGroup ? 'Enregistrement...' : 'Enregistrer'}
-                </button>
-              </div>
-            </form>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Salle</label>
+              <input
+                value={room}
+                onChange={(e) => setRoom(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-[#172B46] mb-1">
+                Intervenant / Enseignant (optionnel)
+              </label>
+              <input
+                value={teacherName}
+                onChange={(e) => setTeacherName(e.target.value)}
+                placeholder="Laisser vide si gestion en solo"
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Heure début *</label>
+              <input
+                type="time"
+                required
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Heure fin *</label>
+              <input
+                type="time"
+                required
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-[#172B46] mb-1">
+                Date de prise d’effet *
+              </label>
+              <input
+                type="date"
+                required
+                value={effectiveFromDate}
+                onChange={(e) => setEffectiveFromDate(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1.5">Jours de cours *</label>
+            <div className="flex flex-wrap gap-1.5">
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => toggleDay(d)}
+                  className={`min-h-[40px] px-3 rounded-xl font-semibold border cursor-pointer transition ${
+                    activeDays.includes(d)
+                      ? 'bg-[#172B46] text-white border-[#172B46]'
+                      : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {DAY_LABELS_FR[d]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1.5">Niveaux admis *</label>
+            <div className="flex flex-wrap gap-1.5">
+              {ACADEMIC_LEVELS.map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => toggleLevel(lvl)}
+                  className={`min-h-[40px] px-3 rounded-xl font-semibold border cursor-pointer transition ${
+                    levels.includes(lvl)
+                      ? 'bg-[#27856F] text-white border-[#27856F]'
+                      : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {editingGroup && (
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">
+                Motif de modification (historique)
+              </label>
+              <input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Ex. Ajustement horaire du trimestre"
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+          )}
+
+          {error && <BannerAlert tone="danger">{error}</BannerAlert>}
+        </form>
+      </ModalShell>
 
       {/* Center Closure Modal */}
-      {showClosureModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-[#172B46]">Fermeture exceptionnelle du centre</h3>
-            <p className="text-xs text-[#29445F]">
-              Toutes les séances prévues sur la date ou la plage sélectionnée seront créées si besoin puis marquées comme annulées et exclues du calcul de taux de présence.
-            </p>
-            <form onSubmit={handleConfirmClosure} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Du *</label>
-                  <input
-                    type="date"
-                    required
-                    value={closureDate}
-                    onChange={(e) => setClosureDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Au (optionnel)</label>
-                  <input
-                    type="date"
-                    min={closureDate}
-                    value={closureEndDate}
-                    onChange={(e) => setClosureEndDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-              </div>
+      <ModalShell
+        open={showClosureModal}
+        onClose={() => {
+          setShowClosureModal(false);
+          setClosureError(null);
+        }}
+        title="Fermeture exceptionnelle du centre"
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShowClosureModal(false);
+                setClosureError(null);
+              }}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="closure-form"
+              disabled={savingClosure}
+              className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            >
+              {savingClosure ? 'Application...' : 'Confirmer la fermeture'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[#29445F] leading-relaxed">
+            Les séances prévues sur la période sélectionnée seront annulées et exclues du calcul de taux de présence.
+          </p>
+          <form id="closure-form" onSubmit={handleConfirmClosure} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Du *</label>
                 <input
+                  type="date"
                   required
-                  value={closureReason}
-                  onChange={(e) => setClosureReason(e.target.value)}
-                  placeholder="Ex. Jour férié / Vacances scolaires / Maintenance"
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  value={closureDate}
+                  onChange={(e) => setClosureDate(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                 />
               </div>
-              {closureError && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
-                  {closureError}
-                </div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowClosureModal(false);
-                    setClosureError(null);
-                  }}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingClosure}
-                  className="cs-btn-cta min-h-[44px] px-4 text-xs"
-                >
-                  {savingClosure ? 'Application...' : 'Confirmer la fermeture'}
-                </button>
+              <div>
+                <label className="block font-semibold text-[#172B46] mb-1">Au (optionnel)</label>
+                <input
+                  type="date"
+                  min={closureDate}
+                  value={closureEndDate}
+                  onChange={(e) => setClosureEndDate(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
               </div>
-            </form>
-          </div>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+              <input
+                required
+                value={closureReason}
+                onChange={(e) => setClosureReason(e.target.value)}
+                placeholder="Ex. Jour férié / Vacances scolaires / Maintenance"
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            {closureError && <BannerAlert tone="danger">{closureError}</BannerAlert>}
+          </form>
         </div>
-      )}
+      </ModalShell>
 
       {/* Session Exception Modal */}
-      {exceptionSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-[#172B46]">
-              Exception séance — {exceptionSession.groupCode} ({formatDateFr(exceptionSession.date)})
-            </h3>
-            <form onSubmit={handleSaveSessionException} className="space-y-3 text-xs">
+      <ModalShell
+        open={Boolean(exceptionSession)}
+        onClose={() => {
+          setExceptionSession(null);
+          setSessionError(null);
+        }}
+        title={
+          exceptionSession
+            ? `Exception séance — ${exceptionSession.groupCode} (${formatDateFr(exceptionSession.date)})`
+            : 'Exception séance'
+        }
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setExceptionSession(null);
+                setSessionError(null);
+              }}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="session-exception-form"
+              disabled={savingException}
+              className="cs-btn-primary min-h-[44px] px-4 text-xs"
+            >
+              {savingException ? 'Application...' : 'Appliquer'}
+            </button>
+          </>
+        }
+      >
+        <form id="session-exception-form" onSubmit={handleSaveSessionException} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1">Statut séance</label>
+            <select
+              value={nextSessStatus}
+              onChange={(e) => setNextSessStatus(e.target.value as SessionStatus)}
+              className="cs-input w-full min-h-[44px] px-3 text-sm"
+            >
+              <option value="annulee">Annulée (exclue des taux)</option>
+              <option value="reportee">Reportée à une autre date</option>
+              <option value="deplacee">Déplacée (horaire modifié)</option>
+              <option value="realisee">Réalisée</option>
+              <option value="prevue">Prévue</option>
+            </select>
+          </div>
+          {nextSessStatus === 'reportee' && (
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Nouvelle date de report *</label>
+              <input
+                type="date"
+                required
+                value={rescheduledDate}
+                onChange={(e) => setRescheduledDate(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+              />
+            </div>
+          )}
+          {nextSessStatus === 'deplacee' && (
+            <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Statut séance</label>
-                <select
-                  value={nextSessStatus}
-                  onChange={(e) => setNextSessStatus(e.target.value as SessionStatus)}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
-                >
-                  <option value="annulee">Annulée (exclue des taux)</option>
-                  <option value="reportee">Reportée à une autre date</option>
-                  <option value="deplacee">Déplacée (horaire modifié)</option>
-                  <option value="realisee">Réalisée</option>
-                  <option value="prevue">Prévue</option>
-                </select>
-              </div>
-              {nextSessStatus === 'reportee' && (
-                <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Nouvelle date de report *</label>
-                  <input
-                    type="date"
-                    required
-                    value={rescheduledDate}
-                    onChange={(e) => setRescheduledDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-              )}
-              {nextSessStatus === 'deplacee' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block font-semibold text-[#172B46] mb-1">Début</label>
-                    <input
-                      type="time"
-                      value={newStartTime}
-                      onChange={(e) => setNewStartTime(e.target.value)}
-                      className="cs-input w-full min-h-[44px] px-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-[#172B46] mb-1">Fin</label>
-                    <input
-                      type="time"
-                      value={newEndTime}
-                      onChange={(e) => setNewEndTime(e.target.value)}
-                      className="cs-input w-full min-h-[44px] px-3 text-sm"
-                    />
-                  </div>
-                </div>
-              )}
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Début</label>
                 <input
-                  required
-                  value={sessReason}
-                  onChange={(e) => setSessReason(e.target.value)}
-                  placeholder="Ex. Pluie / Absence"
+                  type="time"
+                  value={newStartTime}
+                  onChange={(e) => setNewStartTime(e.target.value)}
                   className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
-              {sessionError && (
-                <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
-                  {sessionError}
-                </div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExceptionSession(null);
-                    setSessionError(null);
-                  }}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingException}
-                  className="cs-btn-primary min-h-[44px] px-4 text-xs"
-                >
-                  {savingException ? 'Application...' : 'Appliquer'}
-                </button>
+              <div>
+                <label className="block font-semibold text-[#172B46] mb-1">Fin</label>
+                <input
+                  type="time"
+                  value={newEndTime}
+                  onChange={(e) => setNewEndTime(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
               </div>
-            </form>
+            </div>
+          )}
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+            <input
+              required
+              value={sessReason}
+              onChange={(e) => setSessReason(e.target.value)}
+              placeholder="Ex. Pluie / Absence"
+              className="cs-input w-full min-h-[44px] px-3 text-sm"
+            />
           </div>
-        </div>
-      )}
+          {sessionError && <BannerAlert tone="danger">{sessionError}</BannerAlert>}
+        </form>
+      </ModalShell>
     </div>
   );
 };

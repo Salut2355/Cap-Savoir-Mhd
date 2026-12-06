@@ -7,12 +7,13 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --cs-navy: #172B46;
     --cs-slate: #29445F;
-    --cs-ivory: #F5F4F0;
+    --cs-canvas: #F7F8FA;
     --cs-white: #FFFFFF;
     --cs-orange: #F28A45;
+    --cs-orange-text: #c85e1b;
     --cs-green: #27856F;
-    --cs-info: #DCE8F0;
-    --cs-lavender: #E9E5F2;
+    --cs-info: #EEF4F8;
+    --cs-lavender: #F3F0F9;
   }
 
   html {
@@ -21,7 +22,7 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: var(--cs-ivory);
+    background-color: var(--cs-canvas);
     color: var(--cs-navy);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -38,47 +39,55 @@
 
 @layer components {
   .cs-panel {
-    @apply bg-white border border-[#172B46]/12 rounded-2xl shadow-[0_2px_10px_-4px_rgba(23,43,70,0.07)];
+    @apply bg-white border border-slate-200/85 rounded-2xl shadow-[0_1px_3px_0_rgba(15,23,42,0.04)];
   }
 
   .cs-hero {
-    @apply rounded-2xl bg-gradient-to-br from-[#172B46] via-[#1D3554] to-[#29445F] text-white shadow-[0_8px_24px_-8px_rgba(23,43,70,0.35)];
+    @apply rounded-2xl bg-gradient-to-br from-[#13263F] via-[#172B46] to-[#233E63] text-white shadow-[0_10px_28px_-10px_rgba(23,43,70,0.4)];
   }
 
   .cs-inset {
-    @apply bg-[#F5F4F0]/85 border border-[#172B46]/10 rounded-xl;
+    @apply bg-slate-50/90 border border-slate-200/80 rounded-xl;
   }
 
   .cs-info-box {
-    @apply bg-[#DCE8F0]/75 border border-[#29445F]/20 rounded-xl text-[#172B46];
+    @apply bg-[#EEF4F8] border border-slate-200/90 rounded-xl text-[#172B46];
   }
 
   .cs-lavender-box {
-    @apply bg-[#E9E5F2]/80 border border-[#29445F]/15 rounded-xl text-[#172B46];
+    @apply bg-[#F3F0F9] border border-slate-200/85 rounded-xl text-[#172B46];
   }
 
   .cs-segmented {
-    @apply inline-flex items-center gap-1 p-1 bg-[#F5F4F0] border border-[#172B46]/10 rounded-xl;
+    @apply inline-flex items-center gap-1 p-1 bg-slate-100 border border-slate-200/75 rounded-xl;
   }
 
   .cs-input {
-    @apply rounded-xl border border-[#29445F]/25 bg-white text-[#172B46] placeholder:text-[#29445F]/45 transition-colors duration-150 focus:outline-none focus:border-[#172B46] focus:ring-2 focus:ring-[#172B46]/15;
+    @apply rounded-xl border border-slate-300/85 bg-white text-[#172B46] placeholder:text-slate-400 transition-colors duration-150 focus:outline-none focus:border-[#172B46] focus:ring-2 focus:ring-[#172B46]/12 disabled:bg-slate-100 disabled:text-slate-500;
   }
 
   .cs-btn {
     @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
   }
 
+  .cs-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed border border-slate-300/85 bg-white text-[#172B46] hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
+  }
+
   .cs-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#172B46] text-white hover:bg-[#29445F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#172B46] text-white hover:bg-[#223C5F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
   }
 
   .cs-btn-cta {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl font-bold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#F28A45] text-[#172B46] hover:bg-[#e57c37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F28A45]/50;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-bold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#F28A45] text-[#172B46] hover:bg-[#e87c35] shadow-[0_2px_8px_-2px_rgba(242,138,69,0.45)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F28A45]/50;
+  }
+
+  .cs-btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40;
   }
 
   .cs-table-head {
-    @apply bg-[#172B46] text-white text-xs font-semibold;
+    @apply bg-slate-50 text-[#29445F] text-xs font-semibold border-b border-slate-200/85;
   }
 }
 

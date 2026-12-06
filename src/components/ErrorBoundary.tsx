@@ -62,7 +62,7 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen bg-[#F5F4F0] flex items-center justify-center p-4">
+        <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4">
           <div className="w-full max-w-md cs-panel p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-lg bg-[#F28A45]/20 text-[#172B46] flex items-center justify-center shrink-0">
@@ -105,7 +105,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={this.handleSignOutAndReload}
-                className="cs-btn min-h-[44px] px-4 border border-[#29445F]/25 bg-white text-sm text-[#172B46] hover:bg-[#F5F4F0]"
+                className="cs-btn-secondary min-h-[44px] px-4 text-sm"
               >
                 <LogOut className="w-4 h-4" />
                 Déconnexion

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BannerAlert } from './ui/BannerAlert';
 
 export const AuthGate: React.FC = () => {
   const {
@@ -34,8 +35,8 @@ export const AuthGate: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F4F0] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-4xl bg-white border border-[#172B46]/12 rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-12 shadow-sm">
+    <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-4xl cs-panel overflow-hidden grid grid-cols-1 md:grid-cols-12 shadow-sm">
         {/* Left Institutional Column — #172B46 */}
         <div className="md:col-span-5 bg-[#172B46] text-white p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-5">
@@ -89,32 +90,22 @@ export const AuthGate: React.FC = () => {
             </div>
 
             {deviceRevoked && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
-                <div className="flex items-start gap-2.5">
-                  <Smartphone className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold">Appareil révoqué par le propriétaire</p>
-                    <p className="mt-1 text-xs leading-relaxed text-rose-800">
-                      L’accès de ce navigateur a été révoqué et le coffre hors ligne local a été effacé.
-                      Utilisez un autre identifiant d’appareil ou reconnectez-vous après autorisation du propriétaire.
-                    </p>
-                  </div>
-                </div>
-              </div>
+              <BannerAlert tone="danger">
+                <p className="font-semibold">Appareil révoqué par le propriétaire</p>
+                <p className="mt-1 text-xs leading-relaxed text-rose-800">
+                  L’accès de ce navigateur a été révoqué et le coffre hors ligne local a été effacé.
+                  Utilisez un autre appareil ou reconnectez-vous après autorisation du propriétaire.
+                </p>
+              </BannerAlert>
             )}
 
             {(accessDeniedReason || authError) && (
-              <div className="rounded-xl border border-[#F28A45]/60 bg-[#F28A45]/12 p-4 text-sm text-[#172B46]">
-                <div className="flex items-start gap-2.5">
-                  <ShieldAlert className="w-5 h-5 text-[#172B46] shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold">Accès bloqué</p>
-                    <p className="mt-1 text-xs leading-relaxed text-[#29445F]">
-                      {accessDeniedReason || authError}
-                    </p>
-                  </div>
-                </div>
-              </div>
+              <BannerAlert tone="warning">
+                <p className="font-bold">Accès bloqué</p>
+                <p className="mt-1 text-xs leading-relaxed text-[#29445F]">
+                  {accessDeniedReason || authError}
+                </p>
+              </BannerAlert>
             )}
 
             <button
@@ -135,7 +126,7 @@ export const AuthGate: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-[#172B46]/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#29445F]">
+          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-[#29445F]">
             <span>Africa/Abidjan (GMT) · FCFA</span>
             <PWAInstallButton variant="compact" />
           </div>
@@ -168,10 +159,10 @@ export const PinLockScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F5F4F0] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-white rounded-2xl p-6 sm:p-7 border border-[#172B46]/12">
+    <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4">
+      <div className="w-full max-w-sm cs-panel p-6 sm:p-7">
         <div className="flex flex-col items-center text-center mb-5">
-          <div className="w-12 h-12 rounded-xl bg-[#DCE8F0] flex items-center justify-center text-[#172B46] mb-3">
+          <div className="w-12 h-12 rounded-2xl bg-[#EEF4F8] flex items-center justify-center text-[#172B46] mb-3">
             <Lock className="w-5 h-5" />
           </div>
           <h2 className="text-lg font-bold text-[#172B46]">Session verrouillée</h2>

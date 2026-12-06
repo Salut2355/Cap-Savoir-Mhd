@@ -8,15 +8,23 @@ import {
   CheckCircle2,
   Clock,
   Receipt,
-  X,
   Search,
   Copy,
   BellRing,
   Users,
   MessageSquare,
   MessageCircle,
+  TrendingUp,
   Wallet,
+  Percent,
 } from 'lucide-react';
+import { PageHeader } from '../components/ui/PageHeader';
+import { UnderlineTabs, SegmentedTabs } from '../components/ui/Tabs';
+import { StatCard } from '../components/ui/StatCard';
+import { SectionCard } from '../components/ui/SectionCard';
+import { EmptyState } from '../components/ui/EmptyState';
+import { BannerAlert } from '../components/ui/BannerAlert';
+import { ModalShell } from '../components/ui/ModalShell';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
 import {
@@ -819,79 +827,54 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-[#F28A45] text-[#172B46] flex items-center justify-center shrink-0 shadow-xs">
-            <Wallet className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
-              Finances & Trésorerie
-            </h1>
-            <p className="text-xs text-[#29445F] mt-0.5">
-              Affectation choisie par échéance, versements complémentaires rattachés à l’échéance d’origine et clôture de caisse stricte.
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={async () => {
-            setBillingSyncMsg(null);
-            try {
-              const count = await runBillingGenerationForAll();
-              setBillingSyncMsg(
-                count > 0
-                  ? `${count} nouvelle(s) échéance(s) générée(s).`
-                  : 'Toutes les échéances à date sont déjà à jour.'
-              );
-            } catch (err) {
-              setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur d’actualisation des échéances.');
-            }
-          }}
-          className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
-        >
-          Actualiser les échéances à date
-        </button>
-      </div>
+      <PageHeader
+        title="Finances"
+        subtitle={`${allUnpaidStudents.length} élève(s) avec solde dû · FCFA`}
+        actions={
+          <button
+            type="button"
+            onClick={async () => {
+              setBillingSyncMsg(null);
+              try {
+                const count = await runBillingGenerationForAll();
+                setBillingSyncMsg(
+                  count > 0
+                    ? `${count} nouvelle(s) échéance(s) générée(s).`
+                    : 'Toutes les échéances à date sont déjà à jour.'
+                );
+              } catch (err) {
+                setBillingSyncMsg(
+                  err instanceof Error ? err.message : 'Erreur d’actualisation des échéances.'
+                );
+              }
+            }}
+            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+          >
+            Actualiser les échéances
+          </button>
+        }
+      />
 
       {billingSyncMsg && (
-        <div className="cs-info-box px-4 py-3 text-xs flex items-center justify-between gap-3">
-          <span className="font-medium">{billingSyncMsg}</span>
-          <button
-            type="button"
-            onClick={() => setBillingSyncMsg(null)}
-            className="min-h-[36px] px-2 text-[#172B46] font-bold hover:underline cursor-pointer"
-          >
-            Fermer
-          </button>
-        </div>
+        <BannerAlert
+          tone={/erreur|bloquée/i.test(billingSyncMsg) ? 'danger' : 'info'}
+          onClose={() => setBillingSyncMsg(null)}
+        >
+          {billingSyncMsg}
+        </BannerAlert>
       )}
 
-      {/* Editorial Underline Sub-navigation */}
-      <div className="flex items-center gap-6 border-b border-[#172B46]/15 overflow-x-auto no-scrollbar">
-        {(
-          [
-            ['encaissements', 'Encaissements & Reçus'],
-            ['echeances', `Échéances & Impayés (${allUnpaidStudents.length})`],
-            ['depenses', 'Dépenses & Autres recettes'],
-            ['caisse', 'Rapprochement & Clôture caisse'],
-            ['synthese', 'Synthèse financière'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-              tab === id
-                ? 'border-[#F28A45] text-[#172B46]'
-                : 'border-transparent text-[#29445F] hover:text-[#172B46]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <UnderlineTabs
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'encaissements', label: 'Encaissements' },
+          { id: 'echeances', label: `Impayés (${allUnpaidStudents.length})` },
+          { id: 'depenses', label: 'Dépenses' },
+          { id: 'caisse', label: 'Clôture caisse' },
+          { id: 'synthese', label: 'Synthèse' },
+        ]}
+      />
 
       {/* TAB 1: Encaissements & Reçus */}
       {tab === 'encaissements' && (
@@ -900,38 +883,22 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[#172B46]">Enregistrer un encaissement</h2>
               {multiStudentFamilies.length > 0 && (
-                <div className="cs-segmented text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayMode('individuel');
-                      setPayError(null);
-                      setPaySuccess(null);
-                    }}
-                    className={`min-h-[38px] px-3 py-1 rounded-lg font-semibold cursor-pointer transition ${
-                      payMode === 'individuel'
-                        ? 'bg-[#172B46] text-white shadow-xs'
-                        : 'text-[#29445F] hover:text-[#172B46]'
-                    }`}
-                  >
-                    Individuel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayMode('fratrie');
-                      setPayError(null);
-                      setPaySuccess(null);
-                    }}
-                    className={`min-h-[38px] px-3 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
-                      payMode === 'fratrie'
-                        ? 'bg-[#172B46] text-white shadow-xs'
-                        : 'text-[#29445F] hover:text-[#172B46]'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" /> Fratrie ({multiStudentFamilies.length})
-                  </button>
-                </div>
+                <SegmentedTabs
+                  value={payMode}
+                  onChange={(mode) => {
+                    setPayMode(mode);
+                    setPayError(null);
+                    setPaySuccess(null);
+                  }}
+                  tabs={[
+                    { id: 'individuel', label: 'Individuel' },
+                    {
+                      id: 'fratrie',
+                      label: `Fratrie (${multiStudentFamilies.length})`,
+                      icon: <Users className="w-3.5 h-3.5" />,
+                    },
+                  ]}
+                />
               )}
             </div>
 
@@ -980,10 +947,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         return (
                           <div
                             key={stu.id}
-                            className={`rounded-lg border p-3 text-xs space-y-2 ${
+                            className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
                               cfg.included
-                                ? 'border-[#172B46]/35 bg-[#DCE8F0]/55'
-                                : 'border-[#172B46]/12 bg-white'
+                                ? 'border-[#172B46]/30 bg-[#EEF4F8]'
+                                : 'border-slate-200/90 bg-white'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -1110,10 +1077,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             return (
                               <div
                                 key={inv.id}
-                                className={`rounded-lg border p-3 text-xs space-y-2 ${
+                                className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
                                   isChecked
-                                    ? 'border-[#172B46]/35 bg-[#DCE8F0]/55'
-                                    : 'border-[#172B46]/12 bg-white'
+                                    ? 'border-[#172B46]/30 bg-[#EEF4F8]'
+                                    : 'border-slate-200/90 bg-white'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
@@ -1266,36 +1233,28 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             {payMode === 'individuel' &&
               indivPreview.allocatedTotal > indivPreview.totalEntered && (
-                <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-800">
+                <BannerAlert tone="danger">
                   <strong>Affectation supérieure aux fonds :</strong> le total affecté ({formatFCFA(indivPreview.allocatedTotal)}) dépasse le montant versé + crédit ({formatFCFA(indivPreview.totalEntered)}). Cliquez sur « Répartir auto (FIFO) » ou ajustez les montants.
-                </div>
+                </BannerAlert>
               )}
 
             {payMode === 'individuel' &&
               studentUnpaidInvoices.length > 0 &&
               indivPreview.totalEntered > 0 &&
               indivPreview.allocatedTotal === 0 && (
-                <div className="rounded-lg border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 text-xs text-[#172B46]">
+                <BannerAlert tone="warning">
                   <strong>Attention :</strong> aucune échéance ouverte n’est cochée. La totalité du versement ({formatFCFA(indivPreview.totalEntered)}) sera enregistrée en crédit élève sans solder les factures ci-dessus.
-                </div>
+                </BannerAlert>
               )}
 
             {isCashPayInClosedPeriod && (
-              <div className="rounded-lg border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 text-xs text-[#172B46]">
+              <BannerAlert tone="warning">
                 <strong>Période clôturée :</strong> la date choisie ({formatDateFr(payDate)}) est antérieure ou égale à la dernière clôture de caisse ({formatDateFr(lastClosingDate)}). Pour un encaissement espèces du jour, vérifiez la date sélectionnée.
-              </div>
+              </BannerAlert>
             )}
 
-            {payError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800">
-                {payError}
-              </div>
-            )}
-            {paySuccess && (
-              <div className="rounded-lg bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-xs text-[#172B46] font-medium">
-                {paySuccess}
-              </div>
-            )}
+            {payError && <BannerAlert tone="danger">{payError}</BannerAlert>}
+            {paySuccess && <BannerAlert tone="success">{paySuccess}</BannerAlert>}
 
             <button
               type="submit"
@@ -1307,16 +1266,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           </form>
 
           {/* Payment History */}
-          <div className="lg:col-span-6 cs-panel p-5 flex flex-col">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-bold text-[#172B46]">
-                Journal des encaissements ({filteredPayments.length}
-                {filteredPayments.length !== payments.length ? ` / ${payments.length}` : ''})
-              </h2>
-            </div>
-
+          <SectionCard
+            className="lg:col-span-6"
+            title={`Journal des encaissements (${filteredPayments.length}${
+              filteredPayments.length !== payments.length ? ` / ${payments.length}` : ''
+            })`}
+            icon={<Receipt className="w-4 h-4" />}
+          >
             {payments.length > 0 && (
-              <div className="flex flex-col sm:flex-row gap-2 mb-3">
+              <div className="flex flex-col sm:flex-row gap-2 mb-4">
                 <div className="relative flex-1">
                   <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -1343,23 +1301,21 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             )}
 
             {filteredPayments.length === 0 ? (
-              <div className="py-10 text-center space-y-2.5">
-                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
-                  <Receipt className="w-5 h-5" />
-                </div>
-                <p className="text-sm font-semibold text-[#172B46]">
-                  {payments.length === 0
-                    ? 'Aucun paiement enregistré pour l’instant.'
-                    : 'Aucun encaissement ne correspond à la recherche.'}
-                </p>
-              </div>
+              <EmptyState
+                icon={<Receipt className="w-5 h-5" />}
+                title={
+                  payments.length === 0
+                    ? 'Aucun paiement enregistré pour l’instant'
+                    : 'Aucun encaissement ne correspond à la recherche'
+                }
+              />
             ) : (
-              <div className="divide-y divide-[#172B46]/10 max-h-[560px] overflow-y-auto">
+              <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
                 {filteredPayments.map((p) => {
                   const stu = studentById.get(p.studentId);
                   const maxRef = getMaxRefundableAmount(p, refunds);
                   return (
-                    <div key={p.id} className="py-3.5 space-y-2 text-xs">
+                    <div key={p.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -1375,7 +1331,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               </span>
                             )}
                             {p.status === 'annule' && (
-                              <span className="text-red-700 font-semibold">
+                              <span className="text-rose-700 font-semibold">
                                 · Annulé (écriture corrective)
                               </span>
                             )}
@@ -1383,7 +1339,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           <p className="text-[#172B46] font-semibold mt-0.5">
                             {stu ? `${stu.firstName} ${stu.lastName} (${stu.matricule})` : p.studentId}
                           </p>
-                          <p className="text-[#29445F]">
+                          <p className="text-[#29445F] tabular-nums">
                             {formatDateFr(p.paymentDate)} · {PAYMENT_METHOD_LABELS[p.method]}
                             {p.refundedAmount > 0 ? ` · Remboursé : ${formatFCFA(p.refundedAmount)}` : ''}
                           </p>
@@ -1401,7 +1357,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             setReceiptPayment(p);
                             setReceiptReprint(true);
                           }}
-                          className="cs-btn min-h-[40px] border border-[#29445F]/20 bg-white px-3 text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[40px] px-3 text-xs"
                         >
                           <Printer className="w-3.5 h-3.5" /> Réimprimer (Duplicata)
                         </button>
@@ -1416,7 +1372,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               setRefundReason('');
                               setRefundError(null);
                             }}
-                            className="cs-btn min-h-[40px] border border-[#F28A45]/55 bg-[#F28A45]/12 px-3 text-[#172B46] hover:bg-[#F28A45]/20"
+                            className="cs-btn min-h-[40px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
                           >
                             <RotateCcw className="w-3.5 h-3.5 text-[#c85e1b]" /> Rembourser
                           </button>
@@ -1432,7 +1388,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                 label: `Annulation du reçu ${p.receiptNumber}`,
                               })
                             }
-                            className="cs-btn min-h-[40px] border border-red-200 bg-red-50 px-3 text-red-800 hover:bg-red-100"
+                            className="cs-btn-danger min-h-[40px] px-3 text-xs"
                           >
                             <AlertTriangle className="w-3.5 h-3.5" /> Écriture corrective
                           </button>
@@ -1443,36 +1399,32 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 })}
               </div>
             )}
-          </div>
+          </SectionCard>
         </div>
       )}
 
       {/* TAB 2: Échéances, Retards & Suspensions */}
       {tab === 'echeances' && (
-        <div className="cs-panel p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-[#172B46]">
-                Suivi des échéances (J-{leadDays}), retards (J+{lateDays}) et suspensions (J+{suspensionDays})
-              </h2>
-              <p className="text-xs text-[#29445F] mt-0.5">
-                Chaque échéance est créée {leadDays} jour(s) avant la fin du cycle pour signaler aux parents ; bascule à 00h00 Africa/Abidjan.
-              </p>
-            </div>
-            {approachingStudents.length > 0 && (
+        <SectionCard
+          title="Suivi des échéances et retards"
+          subtitle={`Échéances à signaler (J-${leadDays}), retards (J+${lateDays}) et suspensions (J+${suspensionDays}).`}
+          icon={<BellRing className="w-4 h-4" />}
+          action={
+            approachingStudents.length > 0 ? (
               <button
                 type="button"
                 onClick={handleCopyBatchApproaching}
-                className="cs-btn min-h-[44px] border border-[#F28A45]/55 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20 self-start sm:self-auto"
+                className="cs-btn min-h-[44px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
               >
-                <BellRing className="w-3.5 h-3.5 text-[#F28A45]" />
+                <BellRing className="w-3.5 h-3.5 text-[#c85e1b]" />
                 {copiedBatchList
                   ? 'Liste à signaler copiée !'
                   : `Copier la liste à signaler (${approachingStudents.length})`}
               </button>
-            )}
-          </div>
-
+            ) : undefined
+          }
+          bodyClassName="space-y-4"
+        >
           {familiesWithDebt.length > 0 && (
             <div className="cs-info-box p-3.5 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-[#172B46]">
@@ -1485,7 +1437,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   return (
                     <div
                       key={item.family.familyKey}
-                      className="rounded-lg border border-[#172B46]/15 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      className="rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
                         <p className="font-bold text-[#172B46] truncate">
@@ -1504,7 +1456,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             href={famWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="cs-btn min-h-[40px] px-2.5 border border-[#27856F]/35 bg-[#27856F]/10 text-[11px] text-[#172B46] hover:bg-[#27856F]/15"
+                            className="cs-btn min-h-[40px] px-2.5 border border-[#27856F]/30 bg-[#27856F]/10 text-[11px] text-[#172B46] hover:bg-[#27856F]/15"
                           >
                             <MessageCircle className="w-3 h-3 text-[#27856F]" />
                             WhatsApp
@@ -1513,7 +1465,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopyFamilyDebtNotice(item)}
-                          className="cs-btn min-h-[40px] px-2.5 border border-[#29445F]/25 bg-white text-[11px] text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[40px] px-2.5 text-[11px]"
                         >
                           {copiedFamilyKey === item.family.familyKey ? 'Copié !' : 'Copier'}
                         </button>
@@ -1537,59 +1489,47 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           )}
 
           <div className="overflow-x-auto no-scrollbar pb-1">
-            <div className="cs-segmented text-xs">
-              {(
-                [
-                  ['tous', `Tous (${allUnpaidStudents.length})`],
-                  ['a_signaler', `À signaler J-${leadDays} (${approachingStudents.length})`],
-                  [
-                    'en_retard',
-                    `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
-                  ],
-                  [
-                    'suspendus',
-                    `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
-                  ],
-                ] as const
-              ).map(([fId, fLabel]) => (
-                <button
-                  key={fId}
-                  type="button"
-                  onClick={() => setUnpaidFilter(fId)}
-                  className={`min-h-[38px] px-3.5 rounded-lg font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                    unpaidFilter === fId
-                      ? 'bg-[#172B46] text-white shadow-xs'
-                      : 'text-[#29445F] hover:text-[#172B46]'
-                  }`}
-                >
-                  {fLabel}
-                </button>
-              ))}
-            </div>
+            <SegmentedTabs
+              value={unpaidFilter}
+              onChange={setUnpaidFilter}
+              tabs={[
+                { id: 'tous', label: `Tous (${allUnpaidStudents.length})` },
+                { id: 'a_signaler', label: `À signaler J-${leadDays} (${approachingStudents.length})` },
+                {
+                  id: 'en_retard',
+                  label: `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
+                },
+                {
+                  id: 'suspendus',
+                  label: `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
+                },
+              ]}
+            />
           </div>
 
           {filteredUnpaidStudents.length === 0 ? (
-            <div className="py-10 text-center text-sm text-[#29445F] space-y-3">
-              <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#27856F]/15 text-[#27856F]">
-                <CheckCircle2 className="w-6 h-6" />
-              </div>
-              <p className="font-semibold text-[#172B46]">
-                {allUnpaidStudents.length === 0
-                  ? 'Tous les élèves sont actuellement à jour de leurs échéances.'
-                  : 'Aucun élève ne correspond à ce filtre.'}
-              </p>
-              {allUnpaidStudents.length > 0 && unpaidFilter !== 'tous' && (
-                <button
-                  type="button"
-                  onClick={() => setUnpaidFilter('tous')}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
-                >
-                  Afficher toutes les échéances dues
-                </button>
-              )}
-            </div>
+            <EmptyState
+              tone="success"
+              icon={<CheckCircle2 className="w-6 h-6" />}
+              title={
+                allUnpaidStudents.length === 0
+                  ? 'Tous les élèves sont actuellement à jour de leurs échéances'
+                  : 'Aucun élève ne correspond à ce filtre'
+              }
+              action={
+                allUnpaidStudents.length > 0 && unpaidFilter !== 'tous' ? (
+                  <button
+                    type="button"
+                    onClick={() => setUnpaidFilter('tous')}
+                    className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+                  >
+                    Afficher toutes les échéances dues
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
-            <div className="divide-y divide-[#172B46]/10">
+            <div className="divide-y divide-slate-100">
               {filteredUnpaidStudents.map(({ student, standing, approachingInvoices }) => {
                 const lastRem = latestReminderByStudentId.get(student.id);
                 const isRemOpen = remFormStudentId === student.id;
@@ -1597,12 +1537,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   student.guardianPhone,
                   buildStudentReminderMessage(student, standing)
                 );
-                const initials = `${(student.firstName || '').charAt(0).toUpperCase()}${(student.lastName || '').charAt(0).toUpperCase()}` || 'CS';
+                const initials =
+                  `${(student.firstName || '').charAt(0).toUpperCase()}${(student.lastName || '').charAt(0).toUpperCase()}` ||
+                  'CS';
                 return (
-                  <div key={student.id} className="py-4 space-y-3">
+                  <div key={student.id} className="py-4 first:pt-0 last:pb-0 space-y-3">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-[#DCE8F0]/85 text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
                           {initials}
                         </div>
                         <div className="min-w-0">
@@ -1612,60 +1554,60 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             </span>
                             <span className="text-xs font-mono text-[#29445F]">{student.matricule}</span>
                             {standing.shouldBeSuspended && (
-                              <span className="text-[11px] font-semibold text-red-700">
+                              <span className="text-[11px] font-semibold text-rose-700">
                                 · Suspension déclenchée ({standing.suspensionTriggerInvoices.length} échéance(s))
                               </span>
                             )}
-                          {!standing.shouldBeSuspended && standing.isLate && (
-                            <span className="text-[11px] font-semibold text-[#c85e1b]">
-                              · En retard
-                            </span>
-                          )}
-                          {approachingInvoices.length > 0 && (
-                            <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
-                              · <BellRing className="w-3 h-3 text-[#F28A45]" />
-                              Signal J-{leadDays}
-                            </span>
-                          )}
-                          {lastRem && (
-                            <span className="text-[11px] font-medium text-[#27856F]">
-                              · Relancé le {formatDateFr(lastRem.reminderDate)} ({lastRem.channel})
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[#29445F] mt-0.5">
-                          Tuteur : {student.guardianName} ({student.guardianPhone})
-                        </p>
-                        <div className="mt-2 space-y-1 text-xs">
-                          {standing.unpaidInvoices.map((inv) => {
-                            const d = evaluateInvoiceDelinquency(inv, today, lateDays, suspensionDays);
-                            const approaching = isInvoiceApproachingDue(inv, today);
-                            const daysLeft = diffDaysIso(today, inv.cycleEndDate);
-                            return (
-                              <div
-                                key={inv.id}
-                                className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums ${
-                                  d.isSuspensionTrigger
-                                    ? 'text-red-800 font-medium'
-                                    : d.isLate || approaching
-                                      ? 'text-[#c85e1b] font-medium'
-                                      : 'text-[#29445F]'
-                                }`}
-                              >
-                                <span className="font-mono font-semibold">{inv.invoiceNumber}</span>
-                                <span>·</span>
-                                <span>
-                                  Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)}
-                                </span>
-                                <span>·</span>
-                                <span className="font-bold">{formatFCFA(inv.remainingAmount)}</span>
-                                <span className="text-[11px] opacity-85">
-                                  {approaching ? `(Fin dans ${daysLeft} j)` : `(J+${d.daysSinceGeneration})`}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
+                            {!standing.shouldBeSuspended && standing.isLate && (
+                              <span className="text-[11px] font-semibold text-[#c85e1b]">
+                                · En retard
+                              </span>
+                            )}
+                            {approachingInvoices.length > 0 && (
+                              <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
+                                · <BellRing className="w-3 h-3 text-[#F28A45]" />
+                                Signal J-{leadDays}
+                              </span>
+                            )}
+                            {lastRem && (
+                              <span className="text-[11px] font-medium text-[#27856F]">
+                                · Relancé le {formatDateFr(lastRem.reminderDate)} ({lastRem.channel})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#29445F] mt-0.5">
+                            Tuteur : {student.guardianName} ({student.guardianPhone})
+                          </p>
+                          <div className="mt-2 space-y-1 text-xs">
+                            {standing.unpaidInvoices.map((inv) => {
+                              const d = evaluateInvoiceDelinquency(inv, today, lateDays, suspensionDays);
+                              const approaching = isInvoiceApproachingDue(inv, today);
+                              const daysLeft = diffDaysIso(today, inv.cycleEndDate);
+                              return (
+                                <div
+                                  key={inv.id}
+                                  className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums ${
+                                    d.isSuspensionTrigger
+                                      ? 'text-rose-700 font-medium'
+                                      : d.isLate || approaching
+                                        ? 'text-[#c85e1b] font-medium'
+                                        : 'text-[#29445F]'
+                                  }`}
+                                >
+                                  <span className="font-mono font-semibold">{inv.invoiceNumber}</span>
+                                  <span>·</span>
+                                  <span>
+                                    Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="font-bold">{formatFCFA(inv.remainingAmount)}</span>
+                                  <span className="text-[11px] opacity-85">
+                                    {approaching ? `(Fin dans ${daysLeft} j)` : `(J+${d.daysSinceGeneration})`}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1677,7 +1619,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             href={stuWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
+                            className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
                           >
                             <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
                             WhatsApp
@@ -1686,7 +1628,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopyStudentReminder(student, standing)}
-                          className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                         >
                           <Copy className="w-3.5 h-3.5" />
                           {copiedStudentId === student.id
@@ -1716,7 +1658,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               );
                             }
                           }}
-                          className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           Journaliser
@@ -1778,7 +1720,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               })}
             </div>
           )}
-        </div>
+        </SectionCard>
       )}
 
       {/* TAB 3: Dépenses & Autres recettes */}
@@ -1787,30 +1729,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           <form onSubmit={handleSubmitEntry} className="lg:col-span-5 cs-panel p-5 space-y-4 text-xs">
             <h2 className="text-base font-bold text-[#172B46]">Saisir une dépense ou autre recette</h2>
 
-            <div className="cs-segmented grid w-full grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setEntryKind('depense')}
-                className={`min-h-[40px] rounded-lg font-semibold cursor-pointer transition ${
-                  entryKind === 'depense'
-                    ? 'bg-[#172B46] text-white shadow-xs'
-                    : 'text-[#29445F] hover:text-[#172B46]'
-                }`}
-              >
-                Dépense (sortie)
-              </button>
-              <button
-                type="button"
-                onClick={() => setEntryKind('recette')}
-                className={`min-h-[40px] rounded-lg font-semibold cursor-pointer transition ${
-                  entryKind === 'recette'
-                    ? 'bg-[#172B46] text-white shadow-xs'
-                    : 'text-[#29445F] hover:text-[#172B46]'
-                }`}
-              >
-                Autre recette (entrée)
-              </button>
-            </div>
+            <SegmentedTabs
+              fullWidth
+              value={entryKind}
+              onChange={setEntryKind}
+              tabs={[
+                { id: 'depense', label: 'Dépense (sortie)' },
+                { id: 'recette', label: 'Autre recette (entrée)' },
+              ]}
+            />
 
             <div>
               <label className="block font-semibold text-[#172B46] mb-1">Catégorie *</label>
@@ -1887,20 +1814,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
 
             {isCashEntryInClosedPeriod && (
-              <div className="rounded-xl border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 text-[#172B46]">
+              <BannerAlert tone="warning">
                 <strong>Période clôturée :</strong> la date choisie ({formatDateFr(entryDate)}) est antérieure ou égale à la dernière clôture de caisse ({formatDateFr(lastClosingDate)}).
-              </div>
+              </BannerAlert>
             )}
 
-            {entryError && (
-              <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800">{entryError}</div>
-            )}
-
-            {entryMsg && (
-              <div className="rounded-xl bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-[#172B46] font-medium">
-                {entryMsg}
-              </div>
-            )}
+            {entryError && <BannerAlert tone="danger">{entryError}</BannerAlert>}
+            {entryMsg && <BannerAlert tone="success">{entryMsg}</BannerAlert>}
 
             <button type="submit" disabled={submittingEntry} className="cs-btn-cta w-full min-h-[44px] text-xs">
               <Plus className="w-4 h-4" />
@@ -1908,72 +1828,69 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </button>
           </form>
 
-          <div className="lg:col-span-7 cs-panel p-5 space-y-4">
-            <h2 className="text-base font-bold text-[#172B46]">
-              Historique dépenses ({expenses.length}) & autres recettes ({otherRevenues.length})
-            </h2>
+          <SectionCard
+            className="lg:col-span-7"
+            title={`Historique dépenses (${expenses.length}) & autres recettes (${otherRevenues.length})`}
+            icon={<Receipt className="w-4 h-4" />}
+          >
             {expenses.length === 0 && otherRevenues.length === 0 ? (
-              <div className="py-10 text-center space-y-2.5">
-                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
-                  <Receipt className="w-5 h-5" />
-                </div>
-                <p className="text-sm font-semibold text-[#172B46]">
-                  Aucune dépense ni autre recette enregistrée.
-                </p>
-              </div>
+              <EmptyState
+                icon={<Receipt className="w-5 h-5" />}
+                title="Aucune dépense ni autre recette enregistrée"
+              />
             ) : (
-            <div className="divide-y divide-[#172B46]/10 max-h-[480px] overflow-y-auto text-xs">
-              {[
-                ...expenses.map((e) => ({ ...e, kind: 'depense' as const, date: e.expenseDate })),
-                ...otherRevenues.map((r) => ({ ...r, kind: 'recette' as const, date: r.revenueDate })),
-              ]
-                .sort((a, b) => b.date.localeCompare(a.date))
-                .map((row) => (
-                  <div key={row.id} className="py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#172B46]">
-                        <span className="font-mono text-[#29445F]">{row.reference}</span> · {row.category} — {row.description}
-                      </p>
-                      <p className="text-[#29445F] mt-0.5">
-                        {formatDateFr(row.date)} · {PAYMENT_METHOD_LABELS[row.method]}
-                        {row.externalRef ? ` · Réf. ${row.externalRef}` : ''}
-                        {row.status === 'annulee' ? ' · ANNULÉE' : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`font-bold tabular-nums ${
-                          row.status === 'annulee'
-                            ? 'line-through text-[#29445F]/50'
-                            : row.kind === 'depense'
-                              ? 'text-red-700'
-                              : 'text-[#27856F]'
-                        }`}
-                      >
-                        {row.kind === 'depense' ? '-' : '+'}
-                        {formatFCFA(row.amount)}
-                      </span>
-                      {row.status === 'validee' && !row.pendingServer && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAdjustTarget({
-                              collection: row.kind === 'depense' ? 'expenses' : 'otherRevenues',
-                              id: row.id,
-                              label: `Annulation ${row.reference}`,
-                            })
-                          }
-                          className="min-h-[36px] px-2 text-[11px] font-semibold text-red-700 hover:underline cursor-pointer"
+              <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto text-xs">
+                {[
+                  ...expenses.map((e) => ({ ...e, kind: 'depense' as const, date: e.expenseDate })),
+                  ...otherRevenues.map((r) => ({ ...r, kind: 'recette' as const, date: r.revenueDate })),
+                ]
+                  .sort((a, b) => b.date.localeCompare(a.date))
+                  .map((row) => (
+                    <div key={row.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#172B46]">
+                          <span className="font-mono text-[#29445F]">{row.reference}</span> · {row.category} — {row.description}
+                        </p>
+                        <p className="text-[#29445F] mt-0.5 tabular-nums">
+                          {formatDateFr(row.date)} · {PAYMENT_METHOD_LABELS[row.method]}
+                          {row.externalRef ? ` · Réf. ${row.externalRef}` : ''}
+                          {row.status === 'annulee' ? ' · ANNULÉE' : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`font-bold tabular-nums ${
+                            row.status === 'annulee'
+                              ? 'line-through text-[#29445F]/50'
+                              : row.kind === 'depense'
+                                ? 'text-rose-700'
+                                : 'text-[#27856F]'
+                          }`}
                         >
-                          Corriger
-                        </button>
-                      )}
+                          {row.kind === 'depense' ? '-' : '+'}
+                          {formatFCFA(row.amount)}
+                        </span>
+                        {row.status === 'validee' && !row.pendingServer && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAdjustTarget({
+                                collection: row.kind === 'depense' ? 'expenses' : 'otherRevenues',
+                                id: row.id,
+                                label: `Annulation ${row.reference}`,
+                              })
+                            }
+                            className="min-h-[36px] px-2 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                          >
+                            Corriger
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
-            </div>
+                  ))}
+              </div>
             )}
-          </div>
+          </SectionCard>
         </div>
       )}
 
@@ -2030,11 +1947,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <span>+ Entrées espèces</span>
                 <strong className="tabular-nums">{formatFCFA(cashSummary.cashInflows)}</strong>
               </div>
-              <div className="flex justify-between text-red-700">
+              <div className="flex justify-between text-rose-700">
                 <span>- Sorties espèces (dépenses & remboursements)</span>
                 <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
               </div>
-              <div className="flex justify-between pt-2 border-t border-[#172B46]/15 text-sm font-bold text-[#172B46]">
+              <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
                 <span>Solde théorique espèces</span>
                 <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
               </div>
@@ -2078,13 +1995,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-[#172B46]/15 bg-[#F5F4F0] px-4 py-3">
+            <div className="cs-inset flex items-center justify-between px-4 py-3">
               <span className="font-semibold text-[#172B46]">Écart constaté</span>
               <span
                 className={`text-sm font-bold tabular-nums ${
                   countedCash - cashSummary.theoreticalCashBalance === 0
                     ? 'text-[#27856F]'
-                    : 'text-red-700'
+                    : 'text-rose-700'
                 }`}
               >
                 {formatFCFA(countedCash - cashSummary.theoreticalCashBalance)}
@@ -2093,7 +2010,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             {countedCash - cashSummary.theoreticalCashBalance !== 0 && (
               <div>
-                <label className="block font-semibold text-red-800 mb-1">
+                <label className="block font-semibold text-rose-800 mb-1">
                   Justification obligatoire de l’écart *
                 </label>
                 <textarea
@@ -2102,20 +2019,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   value={varianceJustif}
                   onChange={(e) => setVarianceJustif(e.target.value)}
                   placeholder="Expliquez la cause de l'écart avant clôture..."
-                  className="w-full rounded-lg border border-red-300 bg-white p-3 text-sm text-[#172B46]"
+                  className="cs-input w-full border-rose-300 bg-white p-3 text-sm"
                 />
               </div>
             )}
 
-            {closingError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800">{closingError}</div>
-            )}
-            {closingMsg && (
-              <div className="rounded-lg bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-[#172B46] font-medium flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#27856F]" />
-                {closingMsg}
-              </div>
-            )}
+            {closingError && <BannerAlert tone="danger">{closingError}</BannerAlert>}
+            {closingMsg && <BannerAlert tone="success">{closingMsg}</BannerAlert>}
 
             <button
               type="submit"
@@ -2126,24 +2036,19 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </button>
           </form>
 
-          <div className="lg:col-span-6 cs-panel p-5">
-            <div className="flex items-center gap-2 mb-3">
-              <Receipt className="w-4 h-4 text-[#172B46]" />
-              <h2 className="text-base font-bold text-[#172B46]">Clôtures de caisse archivées</h2>
-            </div>
+          <SectionCard
+            className="lg:col-span-6"
+            title="Clôtures de caisse archivées"
+            icon={<Receipt className="w-4 h-4" />}
+          >
             {cashClosings.length === 0 ? (
-              <div className="py-10 text-center space-y-2.5">
-                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
-                  <Lock className="w-5 h-5" />
-                </div>
-                <p className="text-sm font-semibold text-[#172B46]">Aucune clôture enregistrée.</p>
-              </div>
+              <EmptyState icon={<Lock className="w-5 h-5" />} title="Aucune clôture enregistrée" />
             ) : (
-              <div className="divide-y divide-[#172B46]/10 max-h-[540px] overflow-y-auto text-xs">
+              <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto text-xs">
                 {[...cashClosings]
                   .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
                   .map((c) => (
-                    <div key={c.id} className="py-3.5 space-y-1">
+                    <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1">
                       <div className="flex justify-between font-bold text-[#172B46]">
                         <span className="font-mono text-[#172B46]">{c.reference}</span>
                         <span className="tabular-nums">{formatDateFr(c.closingDate)}</span>
@@ -2153,7 +2058,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <span>Compté : {formatFCFA(c.countedCashBalance)}</span>
                       </div>
                       <div className="flex justify-between tabular-nums">
-                        <span className={c.variance === 0 ? 'text-[#27856F] font-semibold' : 'text-red-700 font-semibold'}>
+                        <span
+                          className={
+                            c.variance === 0 ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'
+                          }
+                        >
                           Écart : {formatFCFA(c.variance)}
                         </span>
                         <span className="text-[#29445F]">
@@ -2169,18 +2078,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   ))}
               </div>
             )}
-          </div>
+          </SectionCard>
         </div>
       )}
 
       {/* TAB 5: Synthèse financière */}
       {tab === 'synthese' && (
         <div className="space-y-5">
-          <div className="cs-panel p-4 flex flex-wrap items-end justify-between gap-3 text-xs">
+          <div className="cs-panel p-4 sm:p-5 flex flex-wrap items-end justify-between gap-3 text-xs">
             <div>
               <h2 className="text-base font-bold text-[#172B46]">Synthèse financière consolidée</h2>
-              <p className="text-[#29445F]">
-                Indicateurs alignés sur les mêmes formules que l’Accueil et les Rapports.
+              <p className="text-[#29445F] mt-0.5">
+                Situation financière consolidée sur la période.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2190,7 +2099,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   setSummaryStartDate(`${today.slice(0, 7)}-01`);
                   setSummaryEndDate(today);
                 }}
-                className="cs-btn min-h-[44px] border border-[#29445F]/20 bg-[#F5F4F0] px-3 font-semibold text-[#172B46] hover:bg-[#DCE8F0]/60"
+                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
               >
                 Ce mois
               </button>
@@ -2200,7 +2109,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   setSummaryStartDate(`${today.slice(0, 4)}-01-01`);
                   setSummaryEndDate(today);
                 }}
-                className="cs-btn min-h-[44px] border border-[#29445F]/20 bg-[#F5F4F0] px-3 font-semibold text-[#172B46] hover:bg-[#DCE8F0]/60"
+                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
               >
                 Année {today.slice(0, 4)}
               </button>
@@ -2220,75 +2129,52 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           </div>
 
-          <section className="cs-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#172B46]/10 overflow-hidden">
-            <div className="p-5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#29445F]">
-                Facturé sur la période
-              </p>
-              <p className="text-xl font-bold text-[#172B46] mt-2 tabular-nums">
-                {formatFCFA(financeSummaryReport.totalBilled)}
-              </p>
-            </div>
-            <div className="p-5 bg-[#DCE8F0]/55">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#29445F]">
-                Encaissements nets écolage
-              </p>
-              <p className="text-xl font-bold text-[#27856F] mt-2 tabular-nums">
-                {formatFCFA(financeSummaryReport.netTuitionCashIn)}
-              </p>
-              <p className="text-[11px] text-[#29445F] mt-1 tabular-nums">
-                Initiaux : {formatFCFA(financeSummaryReport.initialCashIn)} · Compl. :{' '}
-                {formatFCFA(financeSummaryReport.complementaryCashIn)}
-              </p>
-            </div>
-            <div className="p-5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#29445F]">
-                Taux de recouvrement
-              </p>
-              <p className="text-xl font-bold text-[#172B46] mt-2 tabular-nums">
-                {summaryCollectionRate === null ? '—' : `${summaryCollectionRate}%`}
-              </p>
-              <p className="text-[11px] text-[#c85e1b] font-semibold mt-1 tabular-nums">
-                Créances ouvertes totales : {formatFCFA(financeSummaryReport.totalOutstandingReceivables)}
-              </p>
-            </div>
-            <div className="p-5 bg-[#E9E5F2]/60">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#172B46]">
-                Résultat d’exploitation net
-              </p>
-              <p
-                className={`text-xl font-bold mt-2 tabular-nums ${
-                  financeSummaryReport.operatingResult >= 0 ? 'text-[#27856F]' : 'text-red-700'
-                }`}
-              >
-                {formatFCFA(financeSummaryReport.operatingResult)}
-              </p>
-              <p className="text-[11px] text-[#29445F] mt-1 tabular-nums">
-                Autres rec. +{formatFCFA(financeSummaryReport.totalOtherRevenues)} · Dép. -
-                {formatFCFA(financeSummaryReport.totalExpenses)}
-              </p>
-            </div>
+          <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+            <StatCard
+              label="Facturé sur la période"
+              value={formatFCFA(financeSummaryReport.totalBilled)}
+              icon={<Receipt className="w-5 h-5" />}
+              tone="navy"
+            />
+            <StatCard
+              label="Encaissements nets écolage"
+              value={formatFCFA(financeSummaryReport.netTuitionCashIn)}
+              hint={`Initiaux : ${formatFCFA(financeSummaryReport.initialCashIn)} · Compl. : ${formatFCFA(financeSummaryReport.complementaryCashIn)}`}
+              icon={<Wallet className="w-5 h-5" />}
+              tone="teal"
+            />
+            <StatCard
+              label="Taux de recouvrement"
+              value={summaryCollectionRate === null ? '—' : `${summaryCollectionRate}%`}
+              hint={`Créances ouvertes : ${formatFCFA(financeSummaryReport.totalOutstandingReceivables)}`}
+              icon={<Percent className="w-5 h-5" />}
+              tone={financeSummaryReport.totalOutstandingReceivables > 0 ? 'orange' : 'navy'}
+            />
+            <StatCard
+              label="Résultat d’exploitation net"
+              value={formatFCFA(financeSummaryReport.operatingResult)}
+              hint={`Autres rec. +${formatFCFA(financeSummaryReport.totalOtherRevenues)} · Dép. -${formatFCFA(financeSummaryReport.totalExpenses)}`}
+              icon={<TrendingUp className="w-5 h-5" />}
+              tone={financeSummaryReport.operatingResult >= 0 ? 'teal' : 'danger'}
+            />
           </section>
 
-          <div className="cs-panel overflow-hidden">
-            <div className="px-5 py-3.5 bg-[#172B46] text-white flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-white">
-                Encaissements bruts par mode de paiement
-              </h3>
-              <span className="text-xs text-[#DCE8F0] tabular-nums">
-                {formatDateFr(summaryStartDate)} → {formatDateFr(summaryEndDate)}
-              </span>
-            </div>
+          <SectionCard
+            title="Encaissements bruts par mode de paiement"
+            subtitle={`${formatDateFr(summaryStartDate)} → ${formatDateFr(summaryEndDate)}`}
+            icon={<Wallet className="w-4 h-4" />}
+            noPadding
+          >
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#DCE8F0]/55 text-[#172B46] border-b border-[#172B46]/12">
+                <thead className="cs-table-head">
                   <tr>
-                    <th className="py-2.5 px-5 font-bold">Mode de paiement</th>
-                    <th className="py-2.5 px-5 font-bold text-right">Total encaissé</th>
-                    <th className="py-2.5 px-5 font-bold text-right">Part</th>
+                    <th className="py-3 px-5 font-bold">Mode de paiement</th>
+                    <th className="py-3 px-5 font-bold text-right">Total encaissé</th>
+                    <th className="py-3 px-5 font-bold text-right">Part</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#172B46]/10">
+                <tbody className="divide-y divide-slate-100">
                   {(() => {
                     const methodKeys = Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[];
                     const grandTotal = methodKeys.reduce(
@@ -2301,20 +2187,20 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           const val = financeSummaryReport.cashInByMethod[m];
                           const pct = grandTotal > 0 ? Math.round((val / grandTotal) * 100) : 0;
                           return (
-                            <tr key={m} className="hover:bg-[#F5F4F0]/60">
-                              <td className="py-2.5 px-5 font-semibold text-[#172B46]">
+                            <tr key={m} className="hover:bg-slate-50 transition-colors">
+                              <td className="py-3 px-5 font-semibold text-[#172B46]">
                                 {PAYMENT_METHOD_LABELS[m]}
                               </td>
-                              <td className="py-2.5 px-5 text-right font-bold text-[#172B46] tabular-nums">
+                              <td className="py-3 px-5 text-right font-bold text-[#172B46] tabular-nums">
                                 {formatFCFA(val)}
                               </td>
-                              <td className="py-2.5 px-5 text-right text-[#29445F] tabular-nums">
+                              <td className="py-3 px-5 text-right text-[#29445F] tabular-nums">
                                 {pct}%
                               </td>
                             </tr>
                           );
                         })}
-                        <tr className="bg-[#F5F4F0] font-extrabold text-[#172B46]">
+                        <tr className="bg-slate-50/90 font-extrabold text-[#172B46]">
                           <td className="py-3 px-5">Total encaissements bruts</td>
                           <td className="py-3 px-5 text-right tabular-nums text-[#27856F]">
                             {formatFCFA(grandTotal)}
@@ -2329,7 +2215,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </tbody>
               </table>
             </div>
-          </div>
+          </SectionCard>
         </div>
       )}
 
@@ -2345,124 +2231,123 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       />
 
       {/* Refund Modal */}
-      {refundTargetPayment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md cs-panel p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-bold text-[#172B46]">
-                Remboursement sur {refundTargetPayment.receiptNumber}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setRefundTargetPayment(null)}
-                aria-label="Fermer"
-                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[#29445F] hover:text-[#172B46] hover:bg-[#F5F4F0] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      <ModalShell
+        open={Boolean(refundTargetPayment)}
+        onClose={() => setRefundTargetPayment(null)}
+        title={refundTargetPayment ? `Remboursement sur ${refundTargetPayment.receiptNumber}` : ''}
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setRefundTargetPayment(null)}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="refund-form"
+              disabled={submittingRefund}
+              className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            >
+              {submittingRefund ? 'Validation...' : 'Confirmer le remboursement'}
+            </button>
+          </>
+        }
+      >
+        {refundTargetPayment && (
+          <form id="refund-form" onSubmit={handleConfirmRefund} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">
+                Montant remboursé (max {formatFCFA(getMaxRefundableAmount(refundTargetPayment, refunds))}) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={getMaxRefundableAmount(refundTargetPayment, refunds)}
+                required
+                value={refundAmount}
+                onChange={(e) => setRefundAmount(Number(e.target.value))}
+                className="cs-input w-full min-h-[44px] px-3 text-sm font-bold tabular-nums"
+              />
             </div>
-            <form onSubmit={handleConfirmRefund} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">
-                  Montant remboursé (max {formatFCFA(getMaxRefundableAmount(refundTargetPayment, refunds))}) *
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={getMaxRefundableAmount(refundTargetPayment, refunds)}
-                  required
-                  value={refundAmount}
-                  onChange={(e) => setRefundAmount(Number(e.target.value))}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm font-bold tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Mode de restitution</label>
-                <select
-                  value={refundMethod}
-                  onChange={(e) => setRefundMethod(e.target.value as PaymentMethod)}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
-                >
-                  {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
-                    <option key={m} value={m}>
-                      {PAYMENT_METHOD_LABELS[m]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Motif du remboursement *</label>
-                <input
-                  required
-                  value={refundReason}
-                  onChange={(e) => setRefundReason(e.target.value)}
-                  placeholder="Ex. Erreur de double règlement"
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
-                />
-              </div>
-              {refundError && <p className="text-red-700">{refundError}</p>}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setRefundTargetPayment(null)}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46] hover:bg-[#F5F4F0]"
-                >
-                  Annuler
-                </button>
-                <button type="submit" disabled={submittingRefund} className="cs-btn-cta min-h-[44px] px-4">
-                  {submittingRefund ? 'Validation...' : 'Confirmer le remboursement'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Mode de restitution</label>
+              <select
+                value={refundMethod}
+                onChange={(e) => setRefundMethod(e.target.value as PaymentMethod)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              >
+                {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                  <option key={m} value={m}>
+                    {PAYMENT_METHOD_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-[#172B46] mb-1">Motif du remboursement *</label>
+              <input
+                required
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+                placeholder="Ex. Erreur de double règlement"
+                className="cs-input w-full min-h-[44px] px-3 text-sm"
+              />
+            </div>
+            {refundError && <BannerAlert tone="danger">{refundError}</BannerAlert>}
+          </form>
+        )}
+      </ModalShell>
 
       {/* Corrective Adjustment Modal */}
-      {adjustTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md cs-panel p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-red-800">{adjustTarget.label}</h3>
-            <p className="text-xs text-[#29445F]">
-              Les opérations validées ne sont jamais supprimées : une écriture corrective officielle sera enregistrée dans le grand livre.
-            </p>
-            <form onSubmit={handleConfirmAdjustment} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Motif obligatoire *</label>
-                <input
-                  required
-                  value={adjustReason}
-                  onChange={(e) => setAdjustReason(e.target.value)}
-                  placeholder="Ex. Erreur de saisie de montant ou d'élève"
-                  className="cs-input w-full min-h-[44px] px-3 text-sm"
-                />
-              </div>
-              {adjustError && (
-                <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">{adjustError}</div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAdjustTarget(null);
-                    setAdjustError(null);
-                  }}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46]"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={submittingAdjust}
-                  className="cs-btn min-h-[44px] bg-red-700 hover:bg-red-800 px-4 font-semibold text-white"
-                >
-                  {submittingAdjust ? 'Traitement...' : 'Passer l’écriture corrective'}
-                </button>
-              </div>
-            </form>
+      <ModalShell
+        open={Boolean(adjustTarget)}
+        onClose={() => {
+          setAdjustTarget(null);
+          setAdjustError(null);
+        }}
+        title={adjustTarget ? adjustTarget.label : ''}
+        subtitle="Les opérations validées ne sont jamais supprimées : une écriture corrective officielle sera enregistrée dans le grand livre."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setAdjustTarget(null);
+                setAdjustError(null);
+              }}
+              className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              form="adjustment-form"
+              disabled={submittingAdjust}
+              className="cs-btn min-h-[44px] bg-rose-700 hover:bg-rose-800 px-4 font-semibold text-white text-xs"
+            >
+              {submittingAdjust ? 'Traitement...' : 'Passer l’écriture corrective'}
+            </button>
+          </>
+        }
+      >
+        <form id="adjustment-form" onSubmit={handleConfirmAdjustment} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold text-[#172B46] mb-1">Motif obligatoire *</label>
+            <input
+              required
+              value={adjustReason}
+              onChange={(e) => setAdjustReason(e.target.value)}
+              placeholder="Ex. Erreur de saisie de montant ou d'élève"
+              className="cs-input w-full min-h-[44px] px-3 text-sm"
+            />
           </div>
-        </div>
-      )}
+          {adjustError && <BannerAlert tone="danger">{adjustError}</BannerAlert>}
+        </form>
+      </ModalShell>
     </div>
   );
 };

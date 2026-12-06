@@ -22,6 +22,7 @@ import { useCapSavoir } from '../context/CapSavoirContext';
 import { getCurrentAbidjanDate } from '../engine/abidjanDate';
 import { isInvoiceApproachingDue, normalizePreBillingLeadDays } from '../engine/billingEngine';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BannerAlert } from './ui/BannerAlert';
 
 export type WorkspaceTab =
   | 'accueil'
@@ -95,7 +96,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const renderDesktopNavGroup = (section: 'core' | 'manage', heading: string) => (
     <div className="space-y-1">
-      <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-white/45">
+      <p className="px-3 pb-1 text-xs font-semibold text-white/50">
         {heading}
       </p>
       {NAV_ITEMS.filter((i) => i.section === section).map((item) => {
@@ -135,7 +136,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#F5F4F0] text-[#172B46] flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#F7F8FA] text-[#172B46] flex flex-col lg:flex-row">
       {/* Desktop Sidebar (248px) — #172B46 Navigation Anchor */}
       <aside className="no-print hidden lg:flex lg:w-[248px] lg:flex-col lg:fixed lg:inset-y-0 bg-[#172B46] text-white z-30">
         <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3">
@@ -216,33 +217,50 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-[248px] flex flex-col min-h-screen pb-[64px] lg:pb-0">
-        {/* Compact Top Bar: 44px on mobile (+ 50px bottom bar = 94px <= 15% of 667px) */}
-        <header className="no-print sticky top-0 z-20 h-[44px] lg:h-14 bg-[#172B46] text-white lg:bg-white lg:text-[#172B46] lg:border-b lg:border-[#172B46]/12 px-3 sm:px-6 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 lg:hidden min-w-0">
+        {/* Compact Top Bar: 44px on mobile (+ 52px bottom bar = 96px <= 15% of 667px) */}
+        <header className="no-print sticky top-0 z-20 h-[44px] lg:h-14 bg-white/95 backdrop-blur-md text-[#172B46] border-b border-slate-200/80 px-3 sm:px-6 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 lg:hidden min-w-0">
             <img
               src="/assets/aistudio/1001140628_858f34db.jpg"
               alt="CAP SAVOIR"
-              className="h-6 w-6 object-contain rounded bg-white p-0.5 shrink-0"
+              className="h-7 w-7 object-contain rounded-lg border border-slate-200/80 bg-white p-0.5 shrink-0"
               referrerPolicy="no-referrer"
             />
-            <span className="text-sm font-bold text-white truncate">
+            <span className="text-sm font-extrabold text-[#172B46] tracking-tight truncate">
               {activeItem?.label || 'CAP SAVOIR'}
             </span>
           </div>
 
           <div className="hidden lg:flex items-center gap-2 text-xs text-[#29445F]">
-            <span className="text-[#29445F]/65">{centerSettings?.centerName || 'CAP SAVOIR'}</span>
+            <span className="text-[#29445F]/70">{centerSettings?.centerName || 'CAP SAVOIR'}</span>
             <span aria-hidden="true">/</span>
             <span className="font-bold text-[#172B46]">{activeItem?.label}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <span className="hidden md:inline text-xs text-[#29445F]/75 whitespace-nowrap">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+            <span className="hidden md:inline text-xs text-[#29445F]/70 whitespace-nowrap">
               Abidjan · FCFA
             </span>
             <div className="hidden sm:block">
               <PWAInstallButton variant="compact" />
             </div>
+            {approachingCount > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenApproachingSignals ? onOpenApproachingSignals() : onSelectTab('finances')
+                }
+                title={`${approachingCount} échéance(s) J-${leadDays} à signaler`}
+                aria-label={`${approachingCount} échéance(s) J-${leadDays} à signaler`}
+                className="relative min-h-[44px] lg:min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
+              >
+                <BellRing className="w-4 h-4 text-[#F28A45]" />
+                <span className="hidden sm:inline">J-{leadDays}</span>
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-[#F28A45] text-[#172B46] text-[10px] font-extrabold leading-none">
+                  {approachingCount}
+                </span>
+              </button>
+            )}
             {pendingCount > 0 && (
               <button
                 type="button"
@@ -258,8 +276,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             )}
             <span
-              className={`lg:hidden inline-flex items-center justify-center min-h-[44px] px-2 text-xs font-semibold ${
-                isOnline ? 'text-[#DCE8F0]' : 'text-[#F28A45]'
+              className={`lg:hidden inline-flex items-center justify-center min-h-[44px] px-1.5 text-xs font-semibold ${
+                isOnline ? 'text-[#27856F]' : 'text-[#F28A45]'
               }`}
               title={isOnline ? 'En ligne' : 'Hors ligne'}
               aria-label={isOnline ? 'En ligne' : 'Hors ligne'}
@@ -270,7 +288,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={lockAppNow}
-                className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center text-white hover:bg-[#29445F] rounded-lg"
+                className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center text-[#172B46] hover:bg-slate-100 rounded-lg"
                 aria-label="Verrouiller"
               >
                 <Lock className="w-4 h-4" />
@@ -280,62 +298,51 @@ export const AppShell: React.FC<AppShellProps> = ({
         </header>
 
         <main className="flex-1 px-3.5 py-4 sm:px-6 sm:py-6 max-w-7xl w-full mx-auto space-y-5">
-          {/* Contextual Notices inside scrollable main flow */}
+          {/* Critical System Notices only */}
           {(deviceEnrollmentError ||
             backupAlertMessage ||
-            approachingCount > 0 ||
             (lastBillingSignal && lastBillingSignal.count > 0)) && (
             <div className="no-print space-y-2.5">
               {deviceEnrollmentError && (
-                <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-950">
-                  <div className="flex items-start sm:items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5 sm:mt-0" />
-                    <span>
-                      <strong>Appareil non enrôlé côté serveur :</strong> {deviceEnrollmentError}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => enrollCurrentDevice().catch(() => {})}
-                    className="self-start sm:self-auto min-h-[36px] px-2 font-bold text-rose-900 underline hover:no-underline shrink-0 cursor-pointer"
-                  >
-                    Réessayer
-                  </button>
-                </div>
+                <BannerAlert
+                  tone="danger"
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => enrollCurrentDevice().catch(() => {})}
+                      className="min-h-[36px] px-2 text-xs font-bold text-rose-900 underline hover:no-underline cursor-pointer"
+                    >
+                      Réessayer
+                    </button>
+                  }
+                >
+                  <strong>Appareil non autorisé :</strong> {deviceEnrollmentError}
+                </BannerAlert>
               )}
 
               {backupAlertMessage && (
-                <div className="rounded-xl border border-[#F28A45]/50 bg-[#F28A45]/12 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#172B46]">
-                  <div className="flex items-start sm:items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-[#172B46] shrink-0 mt-0.5 sm:mt-0" />
-                    <span>{backupAlertMessage}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab('parametres')}
-                    className="self-start sm:self-auto min-h-[36px] font-bold text-[#172B46] underline hover:no-underline shrink-0 cursor-pointer whitespace-nowrap"
-                  >
-                    Gérer les sauvegardes
-                  </button>
-                </div>
+                <BannerAlert
+                  tone="warning"
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('parametres')}
+                      className="min-h-[36px] text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+                    >
+                      Gérer les sauvegardes
+                    </button>
+                  }
+                >
+                  {backupAlertMessage}
+                </BannerAlert>
               )}
 
-              {(approachingCount > 0 || (lastBillingSignal && lastBillingSignal.count > 0)) && (
-                <div className="cs-info-box px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                  <div className="flex items-start sm:items-center gap-2">
-                    <BellRing className="w-4 h-4 text-[#172B46] shrink-0 mt-0.5 sm:mt-0" />
-                    <span>
-                      <strong>Pré-alerte J-{leadDays} :</strong>{' '}
-                      {lastBillingSignal && lastBillingSignal.count > 0
-                        ? `${lastBillingSignal.count} échéance(s) générée(s) aujourd’hui. `
-                        : ''}
-                      {approachingCount > 0
-                        ? `${approachingCount} échéance(s) à signaler aux parents avant la fin de cycle.`
-                        : ''}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3 self-start sm:self-auto shrink-0">
-                    {approachingCount > 0 && (
+              {lastBillingSignal && lastBillingSignal.count > 0 && (
+                <BannerAlert
+                  tone="info"
+                  onClose={dismissBillingSignal}
+                  action={
+                    approachingCount > 0 ? (
                       <button
                         type="button"
                         onClick={() =>
@@ -343,22 +350,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                             ? onOpenApproachingSignals()
                             : onSelectTab('finances')
                         }
-                        className="min-h-[36px] font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+                        className="min-h-[36px] text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
                       >
-                        Signaler ({approachingCount})
+                        Voir ({approachingCount})
                       </button>
-                    )}
-                    {lastBillingSignal && (
-                      <button
-                        type="button"
-                        onClick={dismissBillingSignal}
-                        className="min-h-[36px] text-[#29445F] hover:text-[#172B46] font-semibold cursor-pointer"
-                      >
-                        Fermer
-                      </button>
-                    )}
-                  </div>
-                </div>
+                    ) : undefined
+                  }
+                >
+                  <strong>Échéances générées :</strong> {lastBillingSignal.count} nouvelle(s)
+                  échéance(s) J-{leadDays} créée(s) aujourd’hui.
+                </BannerAlert>
               )}
             </div>
           )}
@@ -369,7 +370,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Mobile Bottom 4-Tab Bar + Plus Sheet (52px + 44px top = 96px <= 15% of 667px) */}
       <nav
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-[#172B46]/12 shadow-[0_-4px_16px_-6px_rgba(23,43,70,0.12)] z-30 pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.12)] z-30 pb-safe"
         aria-label="Navigation mobile"
       >
         <div className="grid grid-cols-5 h-[52px]">
@@ -385,49 +386,49 @@ export const AppShell: React.FC<AppShellProps> = ({
                   onSelectTab(tabId);
                   setMoreOpen(false);
                 }}
-                className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                  active ? 'text-[#172B46]' : 'text-[#29445F]/70'
+                className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors cursor-pointer ${
+                  active ? 'text-[#172B46] font-bold' : 'text-slate-500 font-medium'
                 }`}
               >
-                <div
-                  className={`relative px-2.5 py-0.5 rounded-lg transition-colors ${
-                    active ? 'bg-[#F28A45]/22 text-[#172B46]' : ''
-                  }`}
-                >
-                  <Icon className={`w-[18px] h-[18px] ${active ? 'text-[#172B46]' : ''}`} />
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[#F28A45]"
+                  />
+                )}
+                <div className="relative">
+                  <Icon className={`w-[19px] h-[19px] ${active ? 'text-[#F28A45]' : 'text-slate-500'}`} />
                   {tabId === 'finances' && approachingCount > 0 && (
-                    <span className="absolute -top-1 -right-1.5 rounded bg-[#F28A45] text-[#172B46] text-[9px] font-extrabold px-1 leading-tight tabular-nums">
+                    <span className="absolute -top-1 -right-2 rounded bg-[#F28A45] text-[#172B46] text-[9px] font-extrabold px-1 leading-tight tabular-nums">
                       {approachingCount}
                     </span>
                   )}
                 </div>
-                <span className={`truncate max-w-full px-0.5 ${active ? 'font-bold text-[#172B46]' : ''}`}>
-                  {item.label}
-                </span>
+                <span className="truncate max-w-full px-0.5">{item.label}</span>
               </button>
             );
           })}
           <button
             type="button"
             onClick={() => setMoreOpen((v) => !v)}
-            className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors cursor-pointer ${
               moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)
-                ? 'text-[#172B46]'
-                : 'text-[#29445F]/70'
+                ? 'text-[#172B46] font-bold'
+                : 'text-slate-500 font-medium'
             }`}
           >
-            <div
-              className={`px-2.5 py-0.5 rounded-lg transition-colors ${
-                moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)
-                  ? 'bg-[#F28A45]/22 text-[#172B46]'
-                  : ''
+            {(moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)) && (
+              <span
+                aria-hidden="true"
+                className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[#F28A45]"
+              />
+            )}
+            <MoreHorizontal
+              className={`w-[19px] h-[19px] ${
+                moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab) ? 'text-[#F28A45]' : 'text-slate-500'
               }`}
-            >
-              <MoreHorizontal className="w-[18px] h-[18px]" />
-            </div>
-            <span className={!MOBILE_PRIMARY_TABS.includes(activeTab) ? 'font-bold text-[#172B46]' : ''}>
-              Plus
-            </span>
+            />
+            <span>Plus</span>
           </button>
         </div>
       </nav>
@@ -442,13 +443,13 @@ export const AppShell: React.FC<AppShellProps> = ({
             className="w-full bg-white rounded-t-2xl px-4 pt-2.5 pb-8 space-y-3.5 border-t border-[#172B46]/15 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-10 h-1 bg-[#29445F]/25 rounded-full mx-auto" />
-            <div className="flex items-center justify-between pb-2 border-b border-[#172B46]/10">
+            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto" />
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <p className="text-sm font-bold text-[#172B46]">Administration & outils</p>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] rounded-lg"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:bg-slate-100 rounded-xl"
                 aria-label="Fermer"
               >
                 <X className="w-5 h-5" />
@@ -466,15 +467,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                       onSelectTab(item.id);
                       setMoreOpen(false);
                     }}
-                    className={`min-h-[72px] flex flex-col items-center justify-center gap-2 p-3 rounded-2xl border text-xs font-bold transition cursor-pointer ${
+                    className={`min-h-[82px] flex flex-col items-center justify-center gap-2 p-3 rounded-2xl border text-[13px] font-bold transition cursor-pointer ${
                       active
                         ? 'bg-[#172B46] text-white border-[#172B46]'
-                        : 'bg-[#F5F4F0]/80 text-[#172B46] border-[#172B46]/12 hover:bg-[#DCE8F0]/45'
+                        : 'bg-white text-[#172B46] border-slate-200/90 hover:border-[#172B46]/30 hover:bg-slate-50'
                     }`}
                   >
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                        active ? 'bg-[#F28A45] text-[#172B46]' : 'bg-white border border-[#172B46]/10 text-[#172B46]'
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                        active ? 'bg-[#F28A45] text-[#172B46]' : 'bg-[#EEF4F8] text-[#172B46]'
                       }`}
                     >
                       <Icon className="w-4 h-4" />
@@ -490,7 +491,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={signOutUser}
-              className="cs-btn w-full min-h-[44px] mt-1 border border-[#29445F]/25 bg-white text-xs text-[#172B46] hover:bg-[#F5F4F0]"
+              className="cs-btn-secondary w-full min-h-[44px] mt-1 text-[13px]"
             >
               <LogOut className="w-4 h-4" />
               Déconnexion ({user?.email})

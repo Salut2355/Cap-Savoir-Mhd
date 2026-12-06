@@ -13,7 +13,9 @@ import {
   Ban,
   Trash2,
   Bell,
-  Settings,
+  Users,
+  Wallet,
+  Building2,
 } from 'lucide-react';
 import { useCapSavoir, type RestoreComparisonSummary } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -29,6 +31,9 @@ import {
 } from '../lib/localNotifications';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ACADEMIC_LEVELS, type AcademicLevel } from '../types/domain';
+import { PageHeader } from '../components/ui/PageHeader';
+import { SectionCard } from '../components/ui/SectionCard';
+import { BannerAlert } from '../components/ui/BannerAlert';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -280,35 +285,18 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
-          <Settings className="w-5 h-5" />
-        </div>
-        <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
-            Paramètres, Sécurité & Sauvegardes
-          </h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Tarifs par niveau, appareils autorisés, chiffrement local, export JSON vérifié (SHA-256 · 0 FCFA) et restauration sécurisée.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="Paramètres & Sauvegardes"
+        subtitle="Centre, tarifs par niveau, sécurité et sauvegardes."
+      />
 
-      {/* SECTION 1: Local SHA-256 Backup & Restore (0 FCFA) + Optional Google Drive */}
-      <div className="cs-panel p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <HardDrive className="w-5 h-5 text-[#172B46] shrink-0" />
-            <div>
-              <h2 className="text-base font-bold text-[#172B46]">
-                Sauvegarde & Restauration complète (0 FCFA · SHA-256)
-              </h2>
-              <p className="text-xs text-[#29445F]">
-                Dernière sauvegarde réussie :{' '}
-                <strong className="text-[#172B46]">{centerSettings?.lastSuccessfulBackupAt || 'Aucune pour le moment'}</strong>
-              </p>
-            </div>
-          </div>
+      {/* SECTION 1: Local SHA-256 Backup & Restore + Optional Google Drive */}
+      <SectionCard
+        title="Sauvegarde & Restauration (SHA-256)"
+        subtitle={`Dernière sauvegarde : ${centerSettings?.lastSuccessfulBackupAt || 'Aucune pour le moment'}`}
+        icon={<HardDrive className="w-4 h-4" />}
+        bodyClassName="space-y-4"
+        action={
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -322,7 +310,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => connectDriveAndRefresh().catch((e) => setBackupErr(e.message))}
-                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
+                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
               >
                 <RefreshCw className="w-4 h-4" /> Google Drive (Optionnel)
               </button>
@@ -340,28 +328,28 @@ export const SettingsView: React.FC = () => {
                     setBackupErr(e instanceof Error ? e.message : 'Erreur Drive.');
                   }
                 }}
-                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
+                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
               >
                 <HardDrive className="w-4 h-4" />
                 {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder sur Drive'}
               </button>
             )}
           </div>
-        </div>
-
+        }
+      >
         <p className="text-xs text-[#172B46] cs-info-box p-3.5 leading-relaxed">
-          Le cache hors ligne local et la synchronisation Firestore ne remplacent pas une archive externe. Utilisez <strong>Export JSON complet</strong> pour télécharger gratuitement une copie signée par empreinte SHA-256 (à conserver sur clé USB, WhatsApp personnel ou disque). La synchronisation Google Drive reste strictement optionnelle.
+          Le cache hors ligne local et la synchronisation ne remplacent pas une archive externe. Utilisez <strong>Export JSON complet</strong> pour conserver une copie vérifiable sur clé USB ou disque externe. La sauvegarde Google Drive reste optionnelle.
         </p>
 
         {backupMsg && (
-          <div className="rounded-xl bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-xs text-[#172B46] font-medium">
+          <BannerAlert tone="success" onClose={() => setBackupMsg(null)}>
             {backupMsg}
-          </div>
+          </BannerAlert>
         )}
         {backupErr && (
-          <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-800">
+          <BannerAlert tone="danger" onClose={() => setBackupErr(null)}>
             {backupErr}
-          </div>
+          </BannerAlert>
         )}
 
         {/* Local Restore Input & Optional Drive Files (Owner-only) */}
@@ -370,9 +358,9 @@ export const SettingsView: React.FC = () => {
             <div className="cs-inset p-4 space-y-2.5">
               <p className="font-bold text-[#172B46]">Restaurer depuis un fichier JSON local</p>
               <p className="text-[#29445F]">
-                Vérification SHA-256 obligatoire et sauvegarde de sécurité automatique avant toute écriture.
+                Vérification SHA-256 obligatoire et sauvegarde automatique de sécurité avant restauration.
               </p>
-              <label className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46] hover:bg-[#DCE8F0]/40">
+              <label className="cs-btn-secondary min-h-[44px] px-4 text-xs">
                 <Upload className="w-4 h-4" />
                 Choisir un fichier .json
                 <input type="file" accept="application/json,.json" onChange={handleFileUploadPreview} className="hidden" />
@@ -380,19 +368,19 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="cs-inset p-4 space-y-2.5">
-              <p className="font-bold text-[#172B46]">Google Drive (Optionnel — non requis)</p>
+              <p className="font-bold text-[#172B46]">Google Drive (Optionnel)</p>
               {driveBackups.length === 0 ? (
                 <p className="text-[#29445F]">
                   {driveTokenActive
                     ? 'Aucune sauvegarde trouvée dans CAP_SAVOIR_BACKUPS.'
-                    : 'Option facultative : utilisez l’export JSON local gratuit ci-contre sans aucune configuration Google Cloud.'}
+                    : 'Option facultative : utilisez l’export JSON local ci-contre sans aucune configuration Drive.'}
                 </p>
               ) : (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto">
                   {driveBackups.map((f) => (
                     <div
                       key={f.id}
-                      className="flex items-center justify-between gap-2 bg-white border border-[#172B46]/10 rounded-lg px-2.5 py-1.5"
+                      className="flex items-center justify-between gap-2 bg-white border border-slate-200/85 rounded-lg px-2.5 py-1.5"
                     >
                       <span className="truncate font-mono text-[11px] text-[#172B46]">{f.name}</span>
                       <button
@@ -412,7 +400,7 @@ export const SettingsView: React.FC = () => {
           <div className="cs-inset p-4 text-xs text-[#29445F] flex items-center gap-2">
             <Lock className="w-4 h-4 text-[#29445F] shrink-0" />
             <span>
-              La restauration d’une sauvegarde complète (fichier JSON ou Google Drive) est strictement réservée au propriétaire (owner).
+              La restauration d’une sauvegarde complète est réservée au propriétaire du centre.
             </span>
           </div>
         )}
@@ -436,7 +424,7 @@ export const SettingsView: React.FC = () => {
                 ['Groupes', pendingRestoreEnv.data.groups?.length || 0],
                 ['Prospects', pendingRestoreEnv.data.prospects?.length || 0],
               ].map(([label, count]) => (
-                <div key={String(label)} className="rounded-lg border border-[#172B46]/15 bg-white px-2.5 py-2 text-center">
+                <div key={String(label)} className="rounded-lg border border-slate-200/85 bg-white px-2.5 py-2 text-center">
                   <span className="block text-[11px] text-[#29445F]">{label}</span>
                   <strong className="text-sm text-[#172B46] tabular-nums">{count}</strong>
                 </div>
@@ -455,7 +443,7 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 disabled={restoring}
                 onClick={() => setPendingRestoreEnv(null)}
-                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46] hover:bg-[#F5F4F0]"
+                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
               >
                 Annuler
               </button>
@@ -464,14 +452,16 @@ export const SettingsView: React.FC = () => {
         )}
 
         {restoreResult && (
-          <div className="rounded-xl border border-[#27856F]/35 bg-[#27856F]/10 p-4 text-xs text-[#172B46] space-y-1">
-            <p className="font-bold flex items-center gap-1.5 text-[#27856F]">
-              <CheckCircle2 className="w-4 h-4" /> Restauration vérifiée terminée
-            </p>
-            <p className="tabular-nums">
-              Créés : {restoreResult.insertedCount} · Mis à jour : {restoreResult.updatedCount} · Immuables préservés : {restoreResult.skippedImmutableCount} · Élèves restaurés : {restoreResult.totalStudentsAfter} · Total paiements valides : {formatFCFA(restoreResult.totalPaymentsCashAfter)}.
-            </p>
-          </div>
+          <BannerAlert tone="success" onClose={() => setRestoreResult(null)}>
+            <div>
+              <p className="font-bold text-[#27856F] flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4" /> Restauration vérifiée terminée
+              </p>
+              <p className="tabular-nums mt-0.5">
+                Créés : {restoreResult.insertedCount} · Mis à jour : {restoreResult.updatedCount} · Immuables préservés : {restoreResult.skippedImmutableCount} · Élèves restaurés : {restoreResult.totalStudentsAfter} · Total paiements valides : {formatFCFA(restoreResult.totalPaymentsCashAfter)}.
+              </p>
+            </div>
+          </BannerAlert>
         )}
 
         {/* Recent backup logs */}
@@ -485,12 +475,12 @@ export const SettingsView: React.FC = () => {
                 .map((b) => (
                   <div
                     key={b.id}
-                    className="flex items-center justify-between bg-[#F5F4F0] rounded-lg px-3 py-2 text-[#172B46]"
+                    className="flex items-center justify-between bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2 text-[#172B46]"
                   >
                     <span className="tabular-nums">
                       {b.timestampAbidjan} · {b.destination === 'google_drive' ? 'Google Drive' : 'Export JSON'} ({b.recordCount} enr.)
                     </span>
-                    <span className={b.status === 'success' ? 'text-[#27856F] font-semibold' : 'text-red-700 font-semibold'}>
+                    <span className={b.status === 'success' ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'}>
                       {b.status === 'success' ? 'Succès' : `Échec (${b.errorMessage || ''})`}
                     </span>
                   </div>
@@ -498,17 +488,17 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
+      </SectionCard>
 
       {/* SECTION 2: Security, Devices, Recovery & Local PIN */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className="cs-panel p-5 space-y-4 text-xs">
-          <div className="flex items-center gap-2">
-            <Shield className="w-5 h-5 text-[#172B46]" />
-            <h2 className="text-base font-bold text-[#172B46]">Appareils & Révocation (Multi-appareils KV)</h2>
-          </div>
+        <SectionCard
+          title="Appareils & Sécurité"
+          icon={<Shield className="w-4 h-4" />}
+          bodyClassName="space-y-4 text-xs"
+        >
 
-          <div className="divide-y divide-[#172B46]/10 max-h-56 overflow-y-auto">
+          <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
             {devices.map((d) => (
               <div key={d.id} className="flex items-center justify-between gap-2 py-2.5">
                 <div className="min-w-0">
@@ -535,7 +525,7 @@ export const SettingsView: React.FC = () => {
                         setSecErr(err instanceof Error ? err.message : 'Erreur lors de la révocation.');
                       }
                     }}
-                    className="cs-btn min-h-[40px] border border-red-200 bg-red-50 px-3 font-semibold text-red-800 hover:bg-red-100"
+                    className="cs-btn-danger min-h-[40px] px-3 text-xs"
                   >
                     <Ban className="w-3.5 h-3.5" /> Révoquer
                   </button>
@@ -545,20 +535,20 @@ export const SettingsView: React.FC = () => {
           </div>
 
           {isOwner && (
-            <div className="rounded-xl border border-[#F28A45]/50 bg-[#F28A45]/12 p-3.5 space-y-2.5">
+            <div className="rounded-xl border border-[#F28A45]/50 bg-[#F28A45]/10 p-3.5 space-y-2.5">
               <p className="font-bold text-[#172B46] flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-[#F28A45]" /> Procédure en cas de perte ou vol d’appareil
+                <AlertTriangle className="w-4 h-4 text-[#c85e1b]" /> Procédure en cas de perte ou vol d’appareil
               </p>
               <p className="text-[#29445F] leading-relaxed">
                 1) Révoquez l’appareil ci-dessus et coupez toutes les sessions globales ; 2) Retirez l’appareil depuis myaccount.google.com/device-activity.
-                <strong className="text-[#172B46]"> Limite explicite :</strong> si l’appareil volé est totalement hors ligne, aucune application web ne peut effacer à distance des données déjà copiées localement tant qu’il ne se reconnecte pas ; le verrouillage PIN + chiffrement AES-GCM limite l’accès local, et toute nouvelle connexion sera immédiatement rejetée et purgée dès son retour en ligne.
+                <strong className="text-[#172B46]"> Limite explicite :</strong> si l’appareil volé est hors ligne, ses données locales restent protégées par le PIN et sont purgées automatiquement dès sa reconnexion.
               </p>
               {isPrimaryOwner && (
                 !confirmCutSessions ? (
                   <button
                     type="button"
                     onClick={() => setConfirmCutSessions(true)}
-                    className="cs-btn min-h-[44px] bg-red-700 hover:bg-red-800 px-3.5 font-semibold text-white"
+                    className="cs-btn min-h-[44px] bg-rose-700 hover:bg-rose-800 px-3.5 font-semibold text-white"
                   >
                     Couper toutes les sessions globales
                   </button>
@@ -572,19 +562,19 @@ export const SettingsView: React.FC = () => {
                         try {
                           await cutAllSessionsGlobally();
                           setConfirmCutSessions(false);
-                          setSecMsg('Coupure globale appliquée : tout jeton antérieur est rejeté par Firestore et le serveur.');
+                          setSecMsg('Coupure globale appliquée : tout jeton antérieur est rejeté par le serveur.');
                         } catch (err) {
                           setSecErr(err instanceof Error ? err.message : 'Échec de la coupure globale.');
                         }
                       }}
-                      className="cs-btn min-h-[44px] bg-red-800 hover:bg-red-900 px-3.5 font-semibold text-white"
+                      className="cs-btn min-h-[44px] bg-rose-800 hover:bg-rose-900 px-3.5 font-semibold text-white"
                     >
                       Confirmer la coupure immédiate
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmCutSessions(false)}
-                      className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 font-semibold text-[#172B46]"
+                      className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
                     >
                       Annuler
                     </button>
@@ -595,17 +585,17 @@ export const SettingsView: React.FC = () => {
           )}
 
           {/* Authorized Users */}
-          <div className="pt-2 border-t border-[#172B46]/10 space-y-2.5">
+          <div className="pt-2 border-t border-slate-100 space-y-2.5">
             <p className="font-bold text-[#172B46]">
               {isOwner ? 'Comptes Google autorisés' : 'Votre accès autorisé'}
             </p>
             {authorizedUsers.map((au) => (
               <div
                 key={au.id}
-                className="flex items-center justify-between gap-2 bg-[#F5F4F0] rounded-lg px-3 py-2 text-[#172B46]"
+                className="flex items-center justify-between gap-2 bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2 text-[#172B46]"
               >
                 <span className="min-w-0 truncate">
-                  <strong>{au.email}</strong> ({au.role}) — {au.status}
+                  <strong>{au.email}</strong> ({au.role === 'owner' ? 'Propriétaire' : 'Collaborateur'}) · {au.status === 'active' ? 'Actif' : 'Révoqué'}
                 </span>
                 {isOwner && au.email !== 'mb853724@gmail.com' && (
                   <button
@@ -681,17 +671,17 @@ export const SettingsView: React.FC = () => {
               </form>
             )}
             {secMsg && <p className="text-[#27856F] font-semibold">{secMsg}</p>}
-            {secErr && <p className="text-red-700 font-semibold">{secErr}</p>}
+            {secErr && <p className="text-rose-700 font-semibold">{secErr}</p>}
           </div>
-        </div>
+        </SectionCard>
 
         {/* Local PIN & PWA Install & Center Details */}
         <div className="space-y-6">
-          <div className="cs-panel p-5 space-y-3 text-xs">
-            <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-[#172B46]" />
-              <h2 className="text-base font-bold text-[#172B46]">Code PIN local & Application PWA</h2>
-            </div>
+          <SectionCard
+            title="Code PIN local & Application PWA"
+            icon={<Lock className="w-4 h-4" />}
+            bodyClassName="space-y-3 text-xs"
+          >
             <form onSubmit={handleConfigurePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="password"
@@ -719,14 +709,14 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 disabled={savingPin}
                 onClick={handleRemovePin}
-                className="min-h-[36px] text-red-700 font-semibold underline cursor-pointer disabled:opacity-60"
+                className="min-h-[36px] text-rose-700 font-semibold underline cursor-pointer disabled:opacity-60"
               >
                 Désactiver le verrouillage PIN sur cet appareil
               </button>
             )}
             {pinMsg && <p className="text-[#27856F] font-semibold">{pinMsg}</p>}
-            {pinErr && <p className="text-red-700 font-semibold">{pinErr}</p>}
-            <div className="pt-3 border-t border-[#172B46]/10 space-y-3">
+            {pinErr && <p className="text-rose-700 font-semibold">{pinErr}</p>}
+            <div className="pt-3 border-t border-slate-100 space-y-3">
               <PWAInstallButton variant="card" />
 
               <div className="cs-lavender-box p-3.5 space-y-2.5">
@@ -734,7 +724,7 @@ export const SettingsView: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <Bell className="w-4 h-4 text-[#172B46]" />
                     <span className="font-bold text-[#172B46]">
-                      Notifications locales PWA (Signaux J-)
+                      Notifications locales (Signaux J-{preBillingLeadDays})
                     </span>
                   </div>
                   <span
@@ -742,7 +732,7 @@ export const SettingsView: React.FC = () => {
                       notifPerm === 'granted' && notifEnabled
                         ? 'text-[#27856F]'
                         : notifPerm === 'denied'
-                          ? 'text-red-700'
+                          ? 'text-rose-700'
                           : 'text-[#29445F]'
                     }`}
                   >
@@ -788,7 +778,7 @@ export const SettingsView: React.FC = () => {
                             setNotifEnabled(next);
                             setNotifMsg(next ? 'Notifications réactivées.' : 'Notifications mises en pause.');
                           }}
-                          className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
                         >
                           {notifEnabled ? 'Mettre en pause' : 'Réactiver'}
                         </button>
@@ -806,7 +796,7 @@ export const SettingsView: React.FC = () => {
                                 : 'Impossible d’afficher la notification sur ce navigateur.'
                             );
                           }}
-                          className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-[#172B46] hover:bg-[#F5F4F0]"
+                          className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
                         >
                           Tester une notification
                         </button>
@@ -817,119 +807,125 @@ export const SettingsView: React.FC = () => {
                 {notifMsg && <p className="text-[11px] font-semibold text-[#172B46]">{notifMsg}</p>}
               </div>
             </div>
-          </div>
+          </SectionCard>
 
-          <form onSubmit={handleSaveCenter} className="cs-panel p-5 space-y-3 text-xs">
-            <h2 className="text-base font-bold text-[#172B46]">Identité du centre & Délais</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
-                <label className="block font-semibold text-[#172B46] mb-1">Nom du centre</label>
-                <input
-                  value={centerName}
-                  onChange={(e) => setCenterName(e.target.value)}
-                  disabled={!isOwner}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm disabled:bg-[#F5F4F0]"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Téléphone</label>
-                <input
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  disabled={!isOwner}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm disabled:bg-[#F5F4F0]"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Adresse</label>
-                <input
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  disabled={!isOwner}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm disabled:bg-[#F5F4F0]"
-                />
-              </div>
-              <div className="sm:col-span-2 cs-info-box p-3.5 space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <label className="block font-semibold text-[#172B46]">
-                      Pré-alerte avant fin de cycle (J-{preBillingLeadDays})
-                    </label>
-                    <p className="text-[11px] text-[#29445F]">
-                      Nombre de jours avant la fin du cycle mensuel pour créer l’échéance et signaler les parents (1 à 15 j).
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {[3, 5, 7].map((presetDays) => (
-                      <button
-                        key={presetDays}
-                        type="button"
+          <SectionCard
+            title="Identité du centre & Délais"
+            icon={<Building2 className="w-4 h-4" />}
+          >
+            <form onSubmit={handleSaveCenter} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-[#172B46] mb-1">Nom du centre</label>
+                  <input
+                    value={centerName}
+                    onChange={(e) => setCenterName(e.target.value)}
+                    disabled={!isOwner}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">Téléphone</label>
+                  <input
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    disabled={!isOwner}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">Adresse</label>
+                  <input
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    disabled={!isOwner}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2 cs-info-box p-3.5 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <label className="block font-semibold text-[#172B46]">
+                        Pré-alerte avant fin de cycle (J-{preBillingLeadDays})
+                      </label>
+                      <p className="text-[11px] text-[#29445F]">
+                        Nombre de jours avant la fin du cycle mensuel pour créer l’échéance et signaler les parents (1 à 15 j).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {[3, 5, 7].map((presetDays) => (
+                        <button
+                          key={presetDays}
+                          type="button"
+                          disabled={!isOwner}
+                          onClick={() => setPreBillingLeadDays(presetDays)}
+                          className={`min-h-[44px] px-3 rounded-xl border font-semibold tabular-nums cursor-pointer disabled:opacity-50 transition ${
+                            preBillingLeadDays === presetDays
+                              ? 'bg-[#172B46] text-white border-[#172B46]'
+                              : 'bg-white text-[#172B46] border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          J-{presetDays}
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={15}
+                        value={preBillingLeadDays}
+                        onChange={(e) => setPreBillingLeadDays(Number(e.target.value))}
                         disabled={!isOwner}
-                        onClick={() => setPreBillingLeadDays(presetDays)}
-                        className={`min-h-[44px] px-3 rounded-lg border font-semibold tabular-nums cursor-pointer disabled:opacity-50 transition ${
-                          preBillingLeadDays === presetDays
-                            ? 'bg-[#172B46] text-white border-[#172B46]'
-                            : 'bg-white text-[#172B46] border-[#29445F]/25 hover:bg-[#F5F4F0]'
-                        }`}
-                      >
-                        J-{presetDays}
-                      </button>
-                    ))}
-                    <input
-                      type="number"
-                      min={1}
-                      max={15}
-                      value={preBillingLeadDays}
-                      onChange={(e) => setPreBillingLeadDays(Number(e.target.value))}
-                      disabled={!isOwner}
-                      className="cs-input w-16 min-h-[44px] px-2 text-center text-sm font-bold tabular-nums disabled:bg-[#F5F4F0]"
-                    />
+                        className="cs-input w-16 min-h-[44px] px-2 text-center text-sm font-bold tabular-nums"
+                      />
+                    </div>
                   </div>
                 </div>
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">Retard (J+)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={lateDays}
+                    onChange={(e) => setLateDays(Number(e.target.value))}
+                    disabled={!isOwner}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">Suspension (J+)</label>
+                  <input
+                    type="number"
+                    min={lateDays}
+                    max={120}
+                    value={suspensionDays}
+                    onChange={(e) => setSuspensionDays(Number(e.target.value))}
+                    disabled={!isOwner}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Retard (J+)</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={lateDays}
-                  onChange={(e) => setLateDays(Number(e.target.value))}
-                  disabled={!isOwner}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums disabled:bg-[#F5F4F0]"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Suspension (J+)</label>
-                <input
-                  type="number"
-                  min={lateDays}
-                  max={120}
-                  value={suspensionDays}
-                  onChange={(e) => setSuspensionDays(Number(e.target.value))}
-                  disabled={!isOwner}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums disabled:bg-[#F5F4F0]"
-                />
-              </div>
-            </div>
-            {centerMsg && <p className="text-[#27856F] font-semibold">{centerMsg}</p>}
-            {centerErr && <p className="text-red-700 font-semibold">{centerErr}</p>}
-            {isOwner ? (
-              <button type="submit" disabled={savingCenter} className="cs-btn-primary min-h-[44px] px-4">
-                {savingCenter ? 'Enregistrement...' : 'Enregistrer les paramètres'}
-              </button>
-            ) : (
-              <p className="text-[#29445F]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
-            )}
-          </form>
+              {centerMsg && <p className="text-[#27856F] font-semibold">{centerMsg}</p>}
+              {centerErr && <p className="text-rose-700 font-semibold">{centerErr}</p>}
+              {isOwner ? (
+                <button type="submit" disabled={savingCenter} className="cs-btn-primary min-h-[44px] px-4">
+                  {savingCenter ? 'Enregistrement...' : 'Enregistrer les paramètres'}
+                </button>
+              ) : (
+                <p className="text-[#29445F]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
+              )}
+            </form>
+          </SectionCard>
         </div>
       </div>
 
       {/* SECTION 3: Tuition Rates by Level */}
-      <div className="cs-panel p-5 space-y-4 text-xs">
-        <h2 className="text-base font-bold text-[#172B46]">
-          Tarifs mensuels par niveau (effet sur futurs cycles uniquement)
-        </h2>
+      <SectionCard
+        title="Tarifs mensuels par niveau"
+        subtitle="Les modifications s’appliquent uniquement aux futurs cycles."
+        icon={<Wallet className="w-4 h-4" />}
+        bodyClassName="space-y-4 text-xs"
+      >
         <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
           {ACADEMIC_LEVELS.map((lvl) => {
             const current = tuitionRates.find((r) => r.level === lvl)?.monthlyAmount ?? INITIAL_TUITION_RATES[lvl];
@@ -984,9 +980,9 @@ export const SettingsView: React.FC = () => {
           </button>
         </form>
         {rateMsg && <p className="text-[#27856F] font-semibold">{rateMsg}</p>}
-        {rateErr && <p className="text-red-700 font-semibold">{rateErr}</p>}
+        {rateErr && <p className="text-rose-700 font-semibold">{rateErr}</p>}
         {rateHistory.length > 0 && (
-          <div className="space-y-1 max-h-28 overflow-y-auto pt-2 border-t border-[#172B46]/10">
+          <div className="space-y-1 max-h-28 overflow-y-auto pt-2 border-t border-slate-100">
             {rateHistory.slice(0, 6).map((h) => (
               <p key={h.id} className="text-[#29445F] tabular-nums">
                 {h.level} : {formatFCFA(h.previousAmount)} → {formatFCFA(h.newAmount)} (effet {formatDateFr(h.effectiveFromDate)})
@@ -994,20 +990,16 @@ export const SettingsView: React.FC = () => {
             ))}
           </div>
         )}
-      </div>
+      </SectionCard>
 
       {/* SECTION 3B: Owner-only Group Seats Consistency & Legacy Migration */}
       {isOwner && (
-        <div className="cs-panel p-5 space-y-3 text-xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#172B46]">
-                Intégrité des places de groupes (groupSeats)
-              </h2>
-              <p className="text-[#29445F] mt-0.5">
-                Vérification et migration manuelle idempotente des élèves historiques vers le registre atomique de places.
-              </p>
-            </div>
+        <SectionCard
+          title="Places et effectifs des groupes"
+          subtitle="Vérification et synchronisation manuelle des places disponibles par groupe."
+          icon={<Users className="w-4 h-4" />}
+          bodyClassName="space-y-3 text-xs"
+          action={
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -1016,14 +1008,14 @@ export const SettingsView: React.FC = () => {
                   setSeatMigrationErr(null);
                   const check = verifyGroupSeatsIntegrity();
                   if (check.ok) {
-                    setSeatMigrationMsg('Contrôle réussi : bijection students / groupSeats / compteurs cohérente.');
+                    setSeatMigrationMsg('Contrôle réussi : tous les effectifs et places de groupes sont cohérents.');
                   } else {
                     setSeatMigrationMsg(
                       `${check.issues.length} écart(s) détecté(s) : ${check.issues.slice(0, 3).join(' ; ')}`
                     );
                   }
                 }}
-                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46] hover:bg-[#F5F4F0]"
+                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
               >
                 Vérifier cohérence
               </button>
@@ -1037,55 +1029,57 @@ export const SettingsView: React.FC = () => {
                   try {
                     const res = await migrateGroupSeatsFromLegacy();
                     setSeatMigrationMsg(
-                      `Migration terminée : ${res.seatsWritten} place(s) synchronisée(s), ${res.studentsUpdated} fiche(s) élève mise(s) à jour, ${res.groupsUpdated} groupe(s) réconcilié(s).`
+                      `Synchronisation terminée : ${res.seatsWritten} place(s) vérifiée(s), ${res.studentsUpdated} fiche(s) élève et ${res.groupsUpdated} groupe(s) mis à jour.`
                     );
                   } catch (err) {
                     setSeatMigrationErr(
-                      err instanceof Error ? err.message : 'Échec de la migration groupSeats.'
+                      err instanceof Error ? err.message : 'Échec de la synchronisation des places.'
                     );
                   } finally {
                     setSeatMigrating(false);
                   }
                 }}
-                className="cs-btn-primary min-h-[44px] px-4"
+                className="cs-btn-primary min-h-[44px] px-4 text-xs"
               >
-                {seatMigrating ? 'Migration...' : 'Migrer / Synchroniser groupSeats'}
+                {seatMigrating ? 'Synchronisation...' : 'Synchroniser les places'}
               </button>
             </div>
-          </div>
+          }
+        >
           {seatMigrationMsg && (
-            <p className="rounded-lg bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-[#172B46] font-semibold">
+            <BannerAlert tone="success" onClose={() => setSeatMigrationMsg(null)}>
               {seatMigrationMsg}
-            </p>
+            </BannerAlert>
           )}
           {seatMigrationErr && (
-            <p className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">
+            <BannerAlert tone="danger" onClose={() => setSeatMigrationErr(null)}>
               {seatMigrationErr}
-            </p>
+            </BannerAlert>
           )}
-        </div>
+        </SectionCard>
       )}
 
       {/* SECTION 4: Owner Full Data Cleanup */}
       {isPrimaryOwner && (
-        <div className="bg-white border border-red-200 rounded-2xl p-5 space-y-3 text-xs shadow-[0_2px_10px_-4px_rgba(23,43,70,0.07)]">
-          <div className="flex items-center gap-2 text-red-800">
-            <Trash2 className="w-5 h-5" />
-            <h2 className="text-base font-bold text-red-900">Nettoyage complet des données écrites (Propriétaire)</h2>
-          </div>
+        <SectionCard
+          title="Réinitialisation des données"
+          icon={<Trash2 className="w-4 h-4" />}
+          className="border-rose-200"
+          bodyClassName="space-y-3 text-xs"
+        >
           <p className="text-[#29445F] leading-relaxed">
-            Supprime définitivement tous les élèves, échéances, paiements, dépenses, présences, prospects, groupes personnalisés, journaux et le cache hors ligne local, puis réinitialise la base propre pour un nouveau démarrage. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus si vous souhaitez conserver une archive.
+            Supprime définitivement tous les élèves, échéances, paiements, dépenses, présences, prospects, groupes personnalisés, journaux et le cache hors ligne local pour repartir à zéro. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus si vous souhaitez conserver une archive.
           </p>
 
           {purgeMsg && (
-            <div className="rounded-xl bg-[#27856F]/10 border border-[#27856F]/30 p-3 text-[#172B46] font-semibold">
+            <BannerAlert tone="success" onClose={() => setPurgeMsg(null)}>
               {purgeMsg}
-            </div>
+            </BannerAlert>
           )}
           {purgeErr && (
-            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-red-800 font-semibold">
+            <BannerAlert tone="danger" onClose={() => setPurgeErr(null)}>
               {purgeErr}
-            </div>
+            </BannerAlert>
           )}
 
           {!showPurgeConfirm ? (
@@ -1097,15 +1091,15 @@ export const SettingsView: React.FC = () => {
                 setPurgeWord('');
                 setShowPurgeConfirm(true);
               }}
-              className="cs-btn min-h-[44px] border border-red-300 bg-red-50 px-4 font-semibold text-red-800 hover:bg-red-100"
+              className="cs-btn-danger min-h-[44px] px-4 text-xs"
             >
               <Trash2 className="w-4 h-4" />
               Nettoyer toutes mes données et repartir à zéro
             </button>
           ) : (
-            <div className="rounded-xl border border-red-300 bg-red-50 p-4 space-y-3">
-              <p className="font-bold text-red-900">
-                Confirmation irréversible : saisissez <span className="font-mono">NETTOYER</span> pour effacer toute la base Firestore et le cache local.
+            <div className="rounded-xl border border-rose-300 bg-rose-50 p-4 space-y-3">
+              <p className="font-bold text-rose-900">
+                Confirmation irréversible : saisissez <span className="font-mono">NETTOYER</span> pour effacer les données du centre et le cache local.
               </p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -1113,7 +1107,7 @@ export const SettingsView: React.FC = () => {
                   value={purgeWord}
                   onChange={(e) => setPurgeWord(e.target.value)}
                   placeholder="Tapez NETTOYER"
-                  className="min-h-[44px] rounded-xl border border-red-300 bg-white px-3 font-mono text-xs text-[#172B46]"
+                  className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-3 font-mono text-xs text-[#172B46]"
                 />
                 <button
                   type="button"
@@ -1133,7 +1127,7 @@ export const SettingsView: React.FC = () => {
                       setPurgingData(false);
                     }
                   }}
-                  className="cs-btn min-h-[44px] bg-red-700 hover:bg-red-800 px-4 font-semibold text-white"
+                  className="cs-btn min-h-[44px] bg-rose-700 hover:bg-rose-800 px-4 font-semibold text-white"
                 >
                   {purgingData ? 'Nettoyage en cours...' : 'Confirmer le nettoyage complet'}
                 </button>
@@ -1144,14 +1138,14 @@ export const SettingsView: React.FC = () => {
                     setShowPurgeConfirm(false);
                     setPurgeWord('');
                   }}
-                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 font-semibold text-[#172B46]"
+                  className="cs-btn-secondary min-h-[44px] px-4 text-xs"
                 >
                   Annuler
                 </button>
               </div>
             </div>
           )}
-        </div>
+        </SectionCard>
       )}
     </div>
   );

@@ -44,7 +44,7 @@ const CapSavoirWorkspace: React.FC = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#F5F4F0] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-6">
         <div className="text-center space-y-3">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
