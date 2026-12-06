@@ -187,6 +187,8 @@
         },
         "preArchiveStatus": { "type": "string", "maxLength": 30 },
         "groupId": { "type": "string", "maxLength": 128 },
+        "seatId": { "type": "string", "maxLength": 128 },
+        "seatNumber": { "type": "number" },
         "enrollmentDate": { "type": "string", "maxLength": 20 },
         "courseStartDate": { "type": "string", "maxLength": 20 },
         "effectiveDepartureDate": { "type": "string", "maxLength": 20 },
@@ -231,6 +233,7 @@
         "levels": { "type": "array" },
         "capacity": { "type": "number" },
         "activeStudentCount": { "type": "number" },
+        "lastSeatMutationId": { "type": "string", "maxLength": 128 },
         "room": { "type": "string", "maxLength": 80 },
         "teacherName": { "type": "string", "maxLength": 100 },
         "activeDays": { "type": "array" },
@@ -253,6 +256,35 @@
         "endTime",
         "effectiveFromDate",
         "isArchived",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupSeat": {
+      "title": "GroupSeat",
+      "description": "Dedicated group seat reservation enforcing atomic capacity and bidirectional bijection with students.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "groupId": { "type": "string", "maxLength": 96 },
+        "seatNumber": { "type": "number" },
+        "occupied": { "type": "boolean" },
+        "studentId": { "type": "string", "maxLength": 96 },
+        "isOverrideSeat": { "type": "boolean" },
+        "capacityOverrideReason": { "type": "string", "maxLength": 240 },
+        "overrideAuthorizedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "groupId",
+        "seatNumber",
+        "occupied",
+        "studentId",
+        "isOverrideSeat",
         "deviceId",
         "createdAt",
         "updatedAt"
@@ -932,6 +964,10 @@
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/Group" },
       "description": "Learning groups including initial G1, G2, G3."
+    },
+    "/groupSeats/{seatId}": {
+      "schema": { "$ref": "#/entities/GroupSeat" },
+      "description": "Dedicated group seat reservations enforcing capacity and bijection with students."
     },
     "/groupScheduleHistory/{historyId}": {
       "schema": { "$ref": "#/entities/GroupScheduleHistory" },

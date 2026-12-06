@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
 
   if (isInstalled) {
     return variant === 'card' ? (
-      <div className="text-sm text-emerald-700 font-medium">
+      <div className="text-sm text-[#27856F] font-semibold">
         Application déjà installée sur cet appareil (mode autonome actif).
       </div>
     ) : null;
@@ -79,8 +79,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
         onClick={install}
         className={
           variant === 'card'
-            ? 'min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#0F5E59] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0B4642] transition whitespace-nowrap shrink-0'
-            : 'min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
+            ? 'cs-btn-primary min-h-[44px] px-4 py-2.5 text-sm'
+            : 'cs-btn min-h-[36px] border border-[#29445F]/25 bg-white px-3 py-1.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40'
         }
       >
         <Download className="w-4 h-4 shrink-0" />
@@ -97,8 +97,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
           onClick={() => setShowIOSGuide(true)}
           className={
             variant === 'card'
-              ? 'min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
-              : 'min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F5E59] hover:bg-slate-50 transition whitespace-nowrap shrink-0'
+              ? 'cs-btn min-h-[44px] border border-[#29445F]/30 bg-white px-4 py-2.5 text-sm text-[#172B46] hover:bg-[#DCE8F0]/40'
+              : 'cs-btn min-h-[36px] border border-[#29445F]/25 bg-white px-3 py-1.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40'
           }
         >
           <Smartphone className="w-4 h-4 shrink-0" />
@@ -106,20 +106,20 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-            <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl border border-slate-200">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
+            <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl border border-[#172B46]/15">
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-base font-bold text-slate-900">Installer sur iPhone / iPad</h3>
+                <h3 className="text-base font-bold text-[#172B46]">Installer sur iPhone / iPad</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  className="p-2 text-slate-500 hover:text-slate-900"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:text-[#172B46]"
                   aria-label="Fermer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <ol className="text-sm text-slate-600 space-y-2 list-decimal pl-4">
+              <ol className="text-sm text-[#29445F] space-y-2 list-decimal pl-4">
                 <li>Touchez le bouton <strong>Partager</strong> dans la barre Safari.</li>
                 <li>Faites défiler vers le bas puis touchez <strong>Sur l’écran d’accueil</strong>.</li>
                 <li>Confirmez en touchant <strong>Ajouter</strong>.</li>
@@ -127,7 +127,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full min-h-[44px] rounded-lg bg-[#0F5E59] text-white text-sm font-semibold hover:bg-[#0B4642]"
+                className="cs-btn-primary mt-5 w-full min-h-[44px] text-sm"
               >
                 Compris
               </button>
@@ -139,7 +139,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
   }
 
   return variant === 'card' ? (
-    <p className="text-xs text-slate-500">
+    <p className="text-xs text-[#29445F]">
       Utilisez le menu de votre navigateur (« Installer l’application » ou « Ajouter à l’écran d’accueil ») pour installer CAP SAVOIR MANAGER en mode PWA hors ligne.
     </p>
   ) : null;

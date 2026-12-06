@@ -24,7 +24,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidEmailDocId(id) {
@@ -77,39 +77,50 @@ service cloud.firestore {
 
     // Contrôle autorisation serveur (uniquement pour get/create/update/delete, jamais dans allow list)
     function isAuthorizedAccount() {
+      let email = authEmailLower();
+      let authPath = /databases/$(database)/documents/authorizedUsers/$(email);
       return isSignedIn()
         && request.auth.token.email_verified == true
         && request.auth.token.email != null
         && (
-          authEmailLower() == 'mb853724@gmail.com'
-          || (
-            exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
-            && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.status == 'active'
-          )
+          email == 'mb853724@gmail.com'
+          || (exists(authPath) && get(authPath).data.status == 'active')
         );
     }
 
     function isOwnerRole() {
-      return isOwnerEmail()
-        || (
-          isAuthorizedAccount()
-          && exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
-          && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.role == 'owner'
+      let email = authEmailLower();
+      let authPath = /databases/$(database)/documents/authorizedUsers/$(email);
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email != null
+        && (
+          email == 'mb853724@gmail.com'
+          || (
+            exists(authPath)
+            && get(authPath).data.status == 'active'
+            && get(authPath).data.role == 'owner'
+          )
         );
     }
 
     // Barrière anti-contournement globale (bloque tout jeton antérieur à la révocation d'urgence)
     function meetsMinAuthTime() {
-      return !exists(/databases/$(database)/documents/settings/security)
-        || request.auth.token.auth_time >= get(/databases/$(database)/documents/settings/security).data.minAuthTimeSeconds;
+      let secPath = /databases/$(database)/documents/settings/security;
+      return !exists(secPath)
+        || request.auth.token.auth_time >= get(secPath).data.minAuthTimeSeconds;
+    }
+
+    function deviceIsActiveForCaller(devData) {
+      return devData.status == 'active' && devData.ownerEmail == authEmailLower();
     }
 
     // Vérifie qu'un appareil enregistré est actif (jamais révoqué)
     function isActiveDevice(deviceId) {
+      let devPath = /databases/$(database)/documents/devices/$(deviceId);
       return isValidId(deviceId)
-        && exists(/databases/$(database)/documents/devices/$(deviceId))
-        && get(/databases/$(database)/documents/devices/$(deviceId)).data.status == 'active'
-        && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerEmail == authEmailLower();
+        && exists(devPath)
+        && deviceIsActiveForCaller(get(devPath).data);
     }
 
     // Règle dédiée pour allow list avec vérification O(1) du compte autorisé et du seuil auth_time
@@ -352,7 +363,7 @@ service cloud.firestore {
     // --- Élèves ---
     function isValidStudent(d) {
       return d.keys().hasAll(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'level', 'status', 'groupId', 'enrollmentDate', 'courseStartDate', 'guardianName', 'guardianPhone', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'neighborhood', 'phone', 'level', 'status', 'preArchiveStatus', 'groupId', 'enrollmentDate', 'courseStartDate', 'effectiveDepartureDate', 'departureReason', 'guardianName', 'guardianPhone', 'guardianRelation', 'guardianEmail', 'familyCode', 'sourceProspectId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'matricule', 'firstName', 'lastName', 'fullNameNormalized', 'neighborhood', 'phone', 'level', 'status', 'preArchiveStatus', 'groupId', 'seatId', 'seatNumber', 'enrollmentDate', 'courseStartDate', 'effectiveDepartureDate', 'departureReason', 'guardianName', 'guardianPhone', 'guardianRelation', 'guardianEmail', 'familyCode', 'sourceProspectId', 'notes', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.matricule, 40)
         && isNonEmptyStr(d.firstName, 80)
@@ -364,6 +375,8 @@ service cloud.firestore {
         && d.status in ['preinscrit', 'inscrit', 'actif', 'suspendu', 'en_pause', 'parti', 'archive']
         && (!('preArchiveStatus' in d) || isOptStr(d.preArchiveStatus, 30))
         && isOptStr(d.groupId, 128)
+        && (!('seatId' in d) || isOptStr(d.seatId, 128))
+        && (!('seatNumber' in d) || (d.seatNumber is int && d.seatNumber >= 0 && d.seatNumber <= 500))
         && isNonEmptyStr(d.enrollmentDate, 20)
         && isNonEmptyStr(d.courseStartDate, 20)
         && (!('effectiveDepartureDate' in d) || isOptStr(d.effectiveDepartureDate, 20))
@@ -374,110 +387,197 @@ service cloud.firestore {
         && (!('guardianEmail' in d) || isOptStr(d.guardianEmail, 120))
         && (!('familyCode' in d) || isOptStr(d.familyCode, 40))
         && (!('sourceProspectId' in d) || isOptStr(d.sourceProspectId, 128))
-        && (!('notes' in d) || isOptStr(d.notes, 500))
-        && isValidId(d.deviceId);
+        && (!('notes' in d) || isOptStr(d.notes, 500));
     }
 
-    function staffCreateGroupCounterSyncOk(d) {
+    function hasValidStudentSeatShape(d, occupies) {
+      return occupies
+        ? (
+            d.groupId != ''
+            && 'seatNumber' in d && d.seatNumber is int && d.seatNumber >= 1 && d.seatNumber <= 500
+            && 'seatId' in d && d.seatId == d.groupId + '__seat_' + string(d.seatNumber)
+          )
+        : (
+            (!('seatNumber' in d) || d.seatNumber == 0)
+            && (!('seatId' in d) || d.seatId == '')
+          );
+    }
+
+    function studentSeatBijectionDataOk(studentId, d, seatData) {
+      return seatData.occupied == true
+        && seatData.studentId == studentId
+        && seatData.groupId == d.groupId
+        && seatData.seatNumber == d.seatNumber;
+    }
+
+    function studentSeatBijectionOk(studentId, d, occupies) {
+      let seatPath = /databases/$(database)/documents/groupSeats/$(d.seatId);
+      return !occupies
+        || (existsAfter(seatPath) && studentSeatBijectionDataOk(studentId, d, getAfter(seatPath).data));
+    }
+
+    function oldSeatIsReleasedForStudent(studentId, seatData) {
+      return seatData.occupied == false || seatData.studentId != studentId;
+    }
+
+    function studentReleasedOldSeatOk(studentId, prev, next, willOcc) {
+      let oldSeatPath = /databases/$(database)/documents/groupSeats/$(prev.seatId);
+      return !('seatId' in prev)
+        || prev.seatId == ''
+        || (willOcc && next.seatId == prev.seatId)
+        || !existsAfter(oldSeatPath)
+        || oldSeatIsReleasedForStudent(studentId, getAfter(oldSeatPath).data);
+    }
+
+    function groupIncBeforeMatches(grpAfter, grpBefore) {
+      return !('activeStudentCount' in grpBefore)
+        ? grpAfter.activeStudentCount >= 1
+        : grpAfter.activeStudentCount == grpBefore.activeStudentCount + 1;
+    }
+
+    function groupAllowsIncAfter(grpAfter, grpBeforePath) {
+      return grpAfter.isArchived == false
+        && 'activeStudentCount' in grpAfter
+        && grpAfter.activeStudentCount <= grpAfter.capacity
+        && (!exists(grpBeforePath) ? grpAfter.activeStudentCount >= 1 : groupIncBeforeMatches(grpAfter, get(grpBeforePath).data));
+    }
+
+    function groupDecBeforeMatches(grpAfter, grpBefore) {
+      return !('activeStudentCount' in grpBefore)
+        || grpAfter.activeStudentCount == grpBefore.activeStudentCount - 1;
+    }
+
+    function groupAllowsDecAfter(grpAfter, grpBeforePath) {
+      return !exists(grpBeforePath)
+        || groupDecBeforeMatches(grpAfter, get(grpBeforePath).data);
+    }
+
+    function groupCountBeforeMatches(grpAfter, grpBefore) {
+      return !('activeStudentCount' in grpBefore)
+        || grpAfter.activeStudentCount == grpBefore.activeStudentCount;
+    }
+
+    function groupCountUnchangedAfter(grpAfter, grpBeforePath) {
+      return !exists(grpBeforePath)
+        || groupCountBeforeMatches(grpAfter, get(grpBeforePath).data);
+    }
+
+    function checkStudentCreateWithGroup(d, isOwner, grpPath, grpAfter, occupies) {
+      return (!occupies || grpAfter.isArchived == false)
+        && (!occupies || isOwner || d.level in grpAfter.levels)
+        && (
+          isOwner
+          || (
+            occupies
+              ? groupAllowsIncAfter(grpAfter, grpPath)
+              : groupCountUnchangedAfter(grpAfter, grpPath)
+          )
+        );
+    }
+
+    function checkStudentCreateAccessAndCounter(d, isOwner, occupies) {
+      let grpPath = /databases/$(database)/documents/groups/$(d.groupId);
       return d.groupId != ''
-        && existsAfter(/databases/$(database)/documents/groups/$(d.groupId))
-        && getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.isArchived == false
+        && existsAfter(grpPath)
+        && checkStudentCreateWithGroup(d, isOwner, grpPath, getAfter(grpPath).data, occupies);
+    }
+
+    function checkSameGroupStaffCounter(wasOcc, willOcc, grpPath, grpAfter) {
+      return (!wasOcc && willOcc)
+        ? groupAllowsIncAfter(grpAfter, grpPath)
+        : (
+            (wasOcc && !willOcc)
+              ? groupAllowsDecAfter(grpAfter, grpPath)
+              : true
+          );
+    }
+
+    function checkTransferPrevGroupDec(prevGrpPath, wasOcc, prevGrpId) {
+      return prevGrpId == ''
+        || !wasOcc
+        || !exists(prevGrpPath)
+        || groupDecBeforeMatches(getAfter(prevGrpPath).data, get(prevGrpPath).data);
+    }
+
+    function checkStudentUpdateWithNextGroup(prev, next, isOwner, willOcc, nextGrpPath, nextGrpAfter) {
+      let wasOcc = studentStatusOccupiesSeat(prev.status);
+      let sameGrp = next.groupId == prev.groupId;
+      return (!willOcc || (wasOcc && sameGrp) || nextGrpAfter.isArchived == false)
+        && (!willOcc || isOwner || (wasOcc && sameGrp && prev.level == next.level) || next.level in nextGrpAfter.levels)
         && (
-          studentStatusOccupiesSeat(d.status)
-            ? (
-                'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data
-                && getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.capacity
-                && (
-                  ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(d.groupId)).data)
-                    ? getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount + 1
-                    : getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount >= 1
+          isOwner
+          || (
+            sameGrp
+              ? checkSameGroupStaffCounter(wasOcc, willOcc, nextGrpPath, nextGrpAfter)
+              : (
+                  (!willOcc || groupAllowsIncAfter(nextGrpAfter, nextGrpPath))
+                  && checkTransferPrevGroupDec(/databases/$(database)/documents/groups/$(prev.groupId), wasOcc, prev.groupId)
                 )
-              )
-            : (
-                !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(d.groupId)).data)
-                || getAfter(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(d.groupId)).data.activeStudentCount
-              )
+          )
         );
     }
 
-    function staffUpdateGroupCounterSyncOk(prev, next) {
+    function checkStudentUpdateAccessAndCounter(prev, next, isOwner, willOcc) {
+      let nextGrpPath = /databases/$(database)/documents/groups/$(next.groupId);
       return next.groupId != ''
-        && existsAfter(/databases/$(database)/documents/groups/$(next.groupId))
         && (
-          next.groupId == prev.groupId
-            ? (
-                (!studentStatusOccupiesSeat(prev.status) && studentStatusOccupiesSeat(next.status))
-                  ? (
-                      getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.isArchived == false
-                      && 'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data
-                      && getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.capacity
-                      && (
-                        ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
-                          ? getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount + 1
-                          : getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount >= 1
-                      )
-                    )
-                  : (
-                      (studentStatusOccupiesSeat(prev.status) && !studentStatusOccupiesSeat(next.status))
-                        ? (
-                            !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
-                            || getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount - 1
-                          )
-                        : true
-                    )
-              )
-            : (
-                (
-                  !studentStatusOccupiesSeat(next.status)
-                  || (
-                    getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.isArchived == false
-                    && 'activeStudentCount' in getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data
-                    && getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount <= getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.capacity
-                    && (
-                      ('activeStudentCount' in get(/databases/$(database)/documents/groups/$(next.groupId)).data)
-                        ? getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount + 1
-                        : getAfter(/databases/$(database)/documents/groups/$(next.groupId)).data.activeStudentCount >= 1
-                    )
-                  )
-                )
-                && (
-                  prev.groupId == ''
-                  || !exists(/databases/$(database)/documents/groups/$(prev.groupId))
-                  || !studentStatusOccupiesSeat(prev.status)
-                  || !('activeStudentCount' in get(/databases/$(database)/documents/groups/$(prev.groupId)).data)
-                  || getAfter(/databases/$(database)/documents/groups/$(prev.groupId)).data.activeStudentCount == get(/databases/$(database)/documents/groups/$(prev.groupId)).data.activeStudentCount - 1
-                )
-              )
+          (!willOcc && isOwner)
+          || (
+            existsAfter(nextGrpPath)
+            && checkStudentUpdateWithNextGroup(prev, next, isOwner, willOcc, nextGrpPath, getAfter(nextGrpPath).data)
+          )
         );
+    }
+
+    function callerIsOwnerAfterAuth() {
+      let email = authEmailLower();
+      return email == 'mb853724@gmail.com'
+        || get(/databases/$(database)/documents/authorizedUsers/$(email)).data.role == 'owner';
+    }
+
+    function allowStudentCreate(studentId, next) {
+      let willOcc = studentStatusOccupiesSeat(next.status);
+      return isValidId(studentId)
+        && next.createdAt == request.time && next.updatedAt == request.time
+        && canWriteWithDevice(next)
+        && isValidStudent(next)
+        && hasValidStudentSeatShape(next, willOcc)
+        && studentSeatBijectionOk(studentId, next, willOcc)
+        && checkStudentCreateAccessAndCounter(next, callerIsOwnerAfterAuth(), willOcc);
+    }
+
+    function allowStudentUpdate(studentId, prev, next) {
+      let willOcc = studentStatusOccupiesSeat(next.status);
+      return isValidId(studentId)
+        && next.matricule == prev.matricule
+        && next.createdAt == prev.createdAt && next.updatedAt == request.time
+        && canWriteWithDevice(next)
+        && isValidStudent(next)
+        && hasValidStudentSeatShape(next, willOcc)
+        && studentSeatBijectionOk(studentId, next, willOcc)
+        && studentReleasedOldSeatOk(studentId, prev, next, willOcc)
+        && checkStudentUpdateAccessAndCounter(prev, next, callerIsOwnerAfterAuth(), willOcc);
     }
 
     match /students/{studentId} {
       allow get: if isValidId(studentId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
-      allow create: if isValidId(studentId) && isValidStudent(incoming())
-        && incoming().groupId != ''
-        && existsAfter(/databases/$(database)/documents/groups/$(incoming().groupId))
-        && (isOwnerRole() || staffCreateGroupCounterSyncOk(incoming()))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && canWriteWithDevice(incoming());
-      allow update: if isValidId(studentId) && isValidStudent(incoming())
-        && incoming().matricule == existing().matricule
-        && (isOwnerRole() || staffUpdateGroupCounterSyncOk(existing(), incoming()))
-        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-        && canWriteWithDevice(incoming());
+      allow create: if allowStudentCreate(studentId, incoming());
+      allow update: if allowStudentUpdate(studentId, existing(), incoming());
       allow delete: if isValidId(studentId) && canOwnerDeleteTenantDoc();
     }
 
-    // --- Groupes & Historique des horaires & Affectations ---
+    // --- Groupes, Places dédiées (groupSeats), Historique des horaires & Affectations ---
     function isValidGroup(d) {
       return d.keys().hasAll(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeStudentCount', 'room', 'teacherName', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'code', 'name', 'levels', 'capacity', 'activeStudentCount', 'lastSeatMutationId', 'room', 'teacherName', 'activeDays', 'startTime', 'endTime', 'effectiveFromDate', 'isArchived', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.code, 20)
         && isNonEmptyStr(d.name, 100)
         && d.levels is list && d.levels.size() >= 1 && d.levels.size() <= 10 && d.levels[0] is string
         && d.capacity is int && d.capacity >= 1 && d.capacity <= 500
         && (!('activeStudentCount' in d) || (d.activeStudentCount is int && d.activeStudentCount >= 0 && d.activeStudentCount <= 1000))
+        && (!('lastSeatMutationId' in d) || isOptStr(d.lastSeatMutationId, 128))
         && (!('room' in d) || isOptStr(d.room, 80))
         && (!('teacherName' in d) || isOptStr(d.teacherName, 100))
         && d.activeDays is list && d.activeDays.size() >= 1 && d.activeDays.size() <= 7 && d.activeDays[0] is int
@@ -491,24 +591,55 @@ service cloud.firestore {
     function canKeepCapacityAboveActiveCount(prev, next) {
       return next.capacity >= prev.capacity
         || (
-          (!('activeStudentCount' in prev) || next.capacity >= prev.activeStudentCount)
+          'activeStudentCount' in prev
+          && next.capacity >= prev.activeStudentCount
           && (!('activeStudentCount' in next) || next.capacity >= next.activeStudentCount)
         );
     }
 
-    function isValidStaffGroupCounterUpdate(prev, next) {
-      return !('activeStudentCount' in next.diff(prev).affectedKeys())
+    function seatMutationMatchesCounter(prev, next, groupId, seatAfter, seatBeforeExists, seatBefore) {
+      return seatAfter.groupId == groupId
+        && (
+          (
+            (!seatBeforeExists || seatBefore.occupied == false)
+            && seatAfter.occupied == true
+            && 'activeStudentCount' in prev
+            && next.activeStudentCount == prev.activeStudentCount + 1
+            && next.activeStudentCount <= next.capacity
+          )
+          || (
+            seatBeforeExists
+            && seatBefore.occupied == true
+            && seatAfter.occupied == false
+            && 'activeStudentCount' in prev
+            && prev.activeStudentCount >= 1
+            && next.activeStudentCount == prev.activeStudentCount - 1
+          )
+          || (
+            !('activeStudentCount' in prev)
+            && next.activeStudentCount >= 0
+            && next.activeStudentCount <= next.capacity
+          )
+        );
+    }
+
+    function isValidStaffGroupCounterUpdate(prev, next, groupId) {
+      let diffKeys = next.diff(prev).affectedKeys();
+      let seatPath = /databases/$(database)/documents/groupSeats/$(next.lastSeatMutationId);
+      return (!('activeStudentCount' in diffKeys) && !('lastSeatMutationId' in diffKeys))
         || (
-          next.diff(prev).affectedKeys().hasOnly(['activeStudentCount', 'deviceId', 'updatedAt'])
-          && ('activeStudentCount' in next)
-          && (
-            ('activeStudentCount' in prev)
-              ? (
-                  next.activeStudentCount == prev.activeStudentCount
-                  || (next.activeStudentCount == prev.activeStudentCount + 1 && next.activeStudentCount <= next.capacity)
-                  || (next.activeStudentCount == prev.activeStudentCount - 1 && next.activeStudentCount >= 0)
-                )
-              : (next.activeStudentCount >= 0 && next.activeStudentCount <= next.capacity)
+          diffKeys.hasOnly(['activeStudentCount', 'lastSeatMutationId', 'deviceId', 'updatedAt'])
+          && 'activeStudentCount' in next
+          && 'lastSeatMutationId' in next
+          && isValidId(next.lastSeatMutationId)
+          && existsAfter(seatPath)
+          && seatMutationMatchesCounter(
+            prev,
+            next,
+            groupId,
+            getAfter(seatPath).data,
+            exists(seatPath),
+            exists(seatPath) ? get(seatPath).data : {}
           )
         );
     }
@@ -516,19 +647,124 @@ service cloud.firestore {
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
-      allow create: if isValidId(groupId) && isValidGroup(incoming())
-        && (incoming().capacity <= 20 || isOwnerRole())
-        && (isOwnerRole() || !('activeStudentCount' in incoming()) || incoming().activeStudentCount == 0)
-        && (!('activeStudentCount' in incoming()) || incoming().activeStudentCount <= incoming().capacity || isOwnerRole())
+      allow create: if isValidId(groupId)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && canWriteWithDevice(incoming());
-      allow update: if isValidId(groupId) && isValidGroup(incoming())
-        && canKeepCapacityAboveActiveCount(existing(), incoming())
-        && (incoming().capacity <= 20 || incoming().capacity <= existing().capacity || isOwnerRole())
-        && (isOwnerRole() || isValidStaffGroupCounterUpdate(existing(), incoming()))
+        && canWriteWithDevice(incoming())
+        && isValidGroup(incoming())
+        && (
+          callerIsOwnerAfterAuth()
+          || (
+            incoming().capacity <= 20
+            && (!('activeStudentCount' in incoming()) || incoming().activeStudentCount == 0)
+          )
+        );
+      allow update: if isValidId(groupId)
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-        && canWriteWithDevice(incoming());
+        && canWriteWithDevice(incoming())
+        && isValidGroup(incoming())
+        && canKeepCapacityAboveActiveCount(existing(), incoming())
+        && (
+          callerIsOwnerAfterAuth()
+          || (
+            (incoming().capacity <= 20 || incoming().capacity <= existing().capacity)
+            && isValidStaffGroupCounterUpdate(existing(), incoming(), groupId)
+          )
+        );
       allow delete: if isValidId(groupId) && canOwnerDeleteTenantDoc();
+    }
+
+    function isValidGroupSeat(d, seatId, isOwner) {
+      return d.keys().hasAll(['tenantId', 'groupId', 'seatNumber', 'occupied', 'studentId', 'isOverrideSeat', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'groupId', 'seatNumber', 'occupied', 'studentId', 'isOverrideSeat', 'capacityOverrideReason', 'overrideAuthorizedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.groupId)
+        && d.groupId.size() <= 96
+        && d.seatNumber is int && d.seatNumber >= 1 && d.seatNumber <= 500
+        && seatId == d.groupId + '__seat_' + string(d.seatNumber)
+        && d.occupied is bool
+        && (d.occupied == true ? (isValidId(d.studentId) && d.studentId.size() <= 96) : (d.studentId == ''))
+        && d.isOverrideSeat is bool
+        && (
+          d.isOverrideSeat == true
+            ? (
+                isOwner
+                && 'capacityOverrideReason' in d
+                && d.capacityOverrideReason is string
+                && d.capacityOverrideReason.trim().size() >= 3
+                && d.capacityOverrideReason.size() <= 240
+                && 'overrideAuthorizedBy' in d
+                && d.overrideAuthorizedBy == authEmailLower()
+              )
+            : (!('capacityOverrideReason' in d) && !('overrideAuthorizedBy' in d))
+        )
+        && isValidId(d.deviceId);
+    }
+
+    function seatMatchesGroupAndStudent(d, seatId, isOwner, grpAfter, stuAfter) {
+      return grpAfter.isArchived == false
+        && ((d.seatNumber <= grpAfter.capacity && d.isOverrideSeat == false) || (d.isOverrideSeat == true && isOwner))
+        && studentStatusOccupiesSeat(stuAfter.status)
+        && stuAfter.groupId == d.groupId
+        && stuAfter.seatId == seatId
+        && stuAfter.seatNumber == d.seatNumber;
+    }
+
+    function seatOccupancyMatchesStudent(d, seatId, isOwner) {
+      let grpPath = /databases/$(database)/documents/groups/$(d.groupId);
+      let stuPath = /databases/$(database)/documents/students/$(d.studentId);
+      return d.occupied == false
+        || (
+          existsAfter(grpPath)
+          && existsAfter(stuPath)
+          && seatMatchesGroupAndStudent(d, seatId, isOwner, getAfter(grpPath).data, getAfter(stuPath).data)
+        );
+    }
+
+    function seatHolderReleasedData(stuAfter, seatId) {
+      return !studentStatusOccupiesSeat(stuAfter.status) || stuAfter.seatId != seatId;
+    }
+
+    function seatPreviousHolderReleased(prev, next, seatId) {
+      let prevStuPath = /databases/$(database)/documents/students/$(prev.studentId);
+      return prev.occupied == false
+        || (next.occupied == true && next.studentId == prev.studentId)
+        || !existsAfter(prevStuPath)
+        || seatHolderReleasedData(getAfter(prevStuPath).data, seatId);
+    }
+
+    function allowGroupSeatCreate(seatId, next) {
+      let isOwner = callerIsOwnerAfterAuth();
+      return isValidId(seatId)
+        && next.createdAt == request.time && next.updatedAt == request.time
+        && canWriteWithDevice(next)
+        && isValidGroupSeat(next, seatId, isOwner)
+        && seatOccupancyMatchesStudent(next, seatId, isOwner);
+    }
+
+    function allowGroupSeatUpdate(seatId, prev, next) {
+      let isOwner = callerIsOwnerAfterAuth();
+      return isValidId(seatId)
+        && next.groupId == prev.groupId
+        && next.seatNumber == prev.seatNumber
+        && next.createdAt == prev.createdAt && next.updatedAt == request.time
+        && canWriteWithDevice(next)
+        && isValidGroupSeat(next, seatId, isOwner)
+        && seatOccupancyMatchesStudent(next, seatId, isOwner)
+        && seatPreviousHolderReleased(prev, next, seatId);
+    }
+
+    match /groupSeats/{seatId} {
+      allow get: if isValidId(seatId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if allowGroupSeatCreate(seatId, incoming());
+      allow update: if allowGroupSeatUpdate(seatId, existing(), incoming());
+      allow delete: if isValidId(seatId)
+        && canOwnerDeleteTenantDoc()
+        && (
+          existing().occupied == false
+          || !existsAfter(/databases/$(database)/documents/students/$(existing().studentId))
+          || seatHolderReleasedData(getAfter(/databases/$(database)/documents/students/$(existing().studentId)).data, seatId)
+        );
     }
 
     function isValidGroupScheduleHistory(d) {
@@ -641,6 +877,7 @@ service cloud.firestore {
         && canWriteWithDevice(incoming());
       allow update: if isValidId(sessionId) && isValidSession(incoming())
         && incoming().groupId == existing().groupId
+        && (existing().status != 'annulee' || isOwnerRole())
         && (incoming().status != 'realisee' || isNotFutureAbidjanDate(incoming().date))
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
@@ -669,14 +906,18 @@ service cloud.firestore {
         && isNotFutureAbidjanDate(incoming().date)
         && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
         && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.date == incoming().date
-        && (isOwnerRole() || getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status != 'annulee')
+        && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.groupId == incoming().groupId
+        && !(getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status in ['annulee', 'reportee'])
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(attendanceId) && isValidAttendance(incoming())
         && isNotFutureAbidjanDate(incoming().date)
         && existsAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId))
         && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.date == incoming().date
-        && (isOwnerRole() || getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status != 'annulee')
+        && getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.groupId == incoming().groupId
+        && !(getAfter(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.status in ['annulee', 'reportee'])
+        && exists(/databases/$(database)/documents/students/$(incoming().studentId))
         && incoming().sessionId == existing().sessionId
         && incoming().studentId == existing().studentId
         && incoming().version == existing().version + 1

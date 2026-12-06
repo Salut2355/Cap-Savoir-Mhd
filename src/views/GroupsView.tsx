@@ -20,7 +20,7 @@ import {
 import {
   compute14DayPlanningWindow,
   formatGroupScheduleText,
-  studentOccupiesGroupSeat,
+  getDisplayedGroupOccupancy,
 } from '../engine/groupEngine';
 import {
   ACADEMIC_LEVELS,
@@ -45,6 +45,7 @@ export const GroupsView: React.FC = () => {
   const {
     userRole,
     groups,
+    groupSeats,
     students,
     groupScheduleHistory,
     sessions,
@@ -79,7 +80,6 @@ export const GroupsView: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [savingGroup, setSavingGroup] = useState(false);
 
-  // Closure & session exception
   const [showClosureModal, setShowClosureModal] = useState(false);
   const [closureDate, setClosureDate] = useState(today);
   const [closureEndDate, setClosureEndDate] = useState('');
@@ -98,6 +98,14 @@ export const GroupsView: React.FC = () => {
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
   const [closureError, setClosureError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+
+  const studentCountByGroup = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of groups) {
+      counts.set(g.id, getDisplayedGroupOccupancy(g, students, groupSeats));
+    }
+    return counts;
+  }, [groups, students, groupSeats]);
 
   const openCreate = () => {
     setEditingGroup(null);
@@ -157,10 +165,7 @@ export const GroupsView: React.FC = () => {
       return;
     }
     if (editingGroup) {
-      const currentOccupied = Math.max(
-        studentCountByGroup.get(editingGroup.id) || 0,
-        typeof editingGroup.activeStudentCount === 'number' ? editingGroup.activeStudentCount : 0
-      );
+      const currentOccupied = studentCountByGroup.get(editingGroup.id) || 0;
       if (capacity < editingGroup.capacity && capacity < currentOccupied) {
         setError(
           `Impossible de réduire la capacité à ${capacity} : le groupe ${editingGroup.code} compte actuellement ${currentOccupied} élève(s) occupant une place.`
@@ -347,16 +352,6 @@ export const GroupsView: React.FC = () => {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [sessions]);
 
-  const studentCountByGroup = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const s of students) {
-      if (studentOccupiesGroupSeat(s.status)) {
-        counts.set(s.groupId, (counts.get(s.groupId) || 0) + 1);
-      }
-    }
-    return counts;
-  }, [students]);
-
   const historyCountByGroup = useMemo(() => {
     const counts = new Map<string, number>();
     for (const h of groupScheduleHistory) {
@@ -375,8 +370,8 @@ export const GroupsView: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Groupes & Séances</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-xl font-bold text-[#172B46] tracking-tight">Groupes & Séances</h1>
+          <p className="text-xs text-[#29445F] mt-0.5">
             Horaires évolutifs avec date de prise d’effet et conservation complète de l’historique.
           </p>
         </div>
@@ -385,7 +380,7 @@ export const GroupsView: React.FC = () => {
             type="button"
             disabled={generatingPlanning}
             onClick={handleGenerateWeekSessions}
-            className="cs-btn min-h-[40px] border border-slate-300 bg-white px-3.5 text-xs text-[#0F5E59] hover:bg-slate-50 disabled:opacity-60"
+            className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
           >
             <CalendarPlus className="w-4 h-4" />
             {generatingPlanning ? 'Génération...' : 'Générer planning (14j)'}
@@ -397,7 +392,7 @@ export const GroupsView: React.FC = () => {
               setClosureError(null);
               setShowClosureModal(true);
             }}
-            className="cs-btn min-h-[40px] border border-amber-300 bg-amber-50 px-3.5 text-xs text-amber-900 hover:bg-amber-100"
+            className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
           >
             <CalendarX2 className="w-4 h-4" />
             Fermeture centre
@@ -405,7 +400,7 @@ export const GroupsView: React.FC = () => {
           <button
             type="button"
             onClick={openCreate}
-            className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-xs text-white"
+            className="cs-btn-cta min-h-[44px] px-4 text-xs"
           >
             <Plus className="w-4 h-4" />
             Nouveau groupe
@@ -413,8 +408,8 @@ export const GroupsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Sous-navigation 4 espaces — onglets éditoriaux */}
-      <div className="flex items-center gap-6 border-b border-slate-200 overflow-x-auto no-scrollbar">
+      {/* Sous-navigation 4 espaces */}
+      <div className="flex items-center gap-6 border-b border-[#172B46]/12 overflow-x-auto no-scrollbar">
         {[
           { id: 'groupes' as const, label: 'Groupes', icon: Layers },
           { id: 'horaires' as const, label: 'Horaires', icon: History },
@@ -436,10 +431,10 @@ export const GroupsView: React.FC = () => {
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`min-h-[40px] pb-2.5 pt-1 border-b-2 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+              className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
                 active
-                  ? 'border-[#0F5E59] text-[#0F5E59]'
-                  : 'border-transparent text-slate-500 hover:text-slate-900'
+                  ? 'border-[#172B46] text-[#172B46]'
+                  : 'border-transparent text-[#29445F]/70 hover:text-[#172B46]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -450,12 +445,12 @@ export const GroupsView: React.FC = () => {
       </div>
 
       {bannerMsg && (
-        <div className="cs-panel px-4 py-3 text-xs text-slate-800 flex items-center justify-between gap-3">
+        <div className="cs-info-box px-4 py-3 text-xs flex items-center justify-between gap-3">
           <span>{bannerMsg}</span>
           <button
             type="button"
             onClick={() => setBannerMsg(null)}
-            className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer"
+            className="min-h-[36px] text-[#172B46] hover:underline font-bold cursor-pointer shrink-0"
           >
             Fermer
           </button>
@@ -478,42 +473,42 @@ export const GroupsView: React.FC = () => {
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-xs font-mono font-bold text-[#0F5E59]">{g.code}</span>
-                        <h2 className="text-base font-bold text-slate-900">{g.name}</h2>
+                        <span className="text-xs font-mono font-bold text-[#29445F]">{g.code}</span>
+                        <h2 className="text-base font-bold text-[#172B46]">{g.name}</h2>
                       </div>
                       <button
                         type="button"
                         onClick={() => openEdit(g)}
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:text-[#0F5E59] hover:bg-slate-50 cursor-pointer"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-[#29445F]/20 text-[#29445F] hover:text-[#172B46] hover:bg-[#DCE8F0]/40 cursor-pointer"
                         aria-label={`Modifier ${g.code}`}
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <p className="mt-2.5 text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-[#0F5E59]" />
+                    <p className="mt-2.5 text-xs font-semibold text-[#172B46] flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-[#27856F]" />
                       {formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}
                     </p>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-[#29445F]">
                       Niveaux : {g.levels.join(', ')} {g.room ? `· ${g.room}` : ''}
                       {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
                     </p>
-                    <p className="mt-1 text-[11px] text-slate-400">
+                    <p className="mt-1 text-[11px] text-[#29445F]/75 tabular-nums">
                       Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
+                  <div className="pt-3 border-t border-[#172B46]/10 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-600">Effectif actuel</span>
-                      <strong className="tabular-nums text-slate-900">
+                      <span className="text-[#29445F]">Effectif actuel</span>
+                      <strong className="tabular-nums text-[#172B46]">
                         {count} / {g.capacity} places ({pct}%)
                       </strong>
                     </div>
-                    <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-2 rounded-full bg-[#DCE8F0] overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-amber-600' : 'bg-[#0F5E59]'}`}
+                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#172B46]'}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -529,15 +524,15 @@ export const GroupsView: React.FC = () => {
         <div className="cs-panel p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <History className="w-4 h-4 text-[#0F5E59]" />
-              <h2 className="text-base font-bold text-slate-900">
+              <History className="w-4 h-4 text-[#172B46]" />
+              <h2 className="text-base font-bold text-[#172B46]">
                 Historique complet des horaires
               </h2>
             </div>
             <select
               value={scheduleGroupFilter}
               onChange={(e) => setScheduleGroupFilter(e.target.value)}
-              className="cs-input min-h-[38px] px-3 text-xs"
+              className="cs-input min-h-[44px] px-3 text-xs"
             >
               <option value="all">Tous les groupes</option>
               {groups.map((g) => (
@@ -548,24 +543,24 @@ export const GroupsView: React.FC = () => {
             </select>
           </div>
           {filteredScheduleHistory.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">
+            <p className="text-xs text-[#29445F] py-6 text-center">
               Aucun historique d’horaire enregistré pour cette sélection.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-[#172B46]/10 text-xs">
               {filteredScheduleHistory.map((h) => (
                 <div key={h.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2 font-semibold text-slate-900">
-                      <span className="font-mono text-[#0F5E59]">{h.groupCode}</span>
+                    <div className="flex items-center gap-2 font-bold text-[#172B46]">
+                      <span className="font-mono text-[#27856F]">{h.groupCode}</span>
                       <span>· {formatGroupScheduleText(h.days, h.startTime, h.endTime)}</span>
-                      <span className="text-slate-500 font-normal">
+                      <span className="text-[#29445F] font-normal tabular-nums">
                         ({h.capacity} places{h.room ? ` · ${h.room}` : ''})
                       </span>
                     </div>
-                    {h.reason && <p className="text-slate-500 mt-0.5">{h.reason}</p>}
+                    {h.reason && <p className="text-[#29445F] mt-0.5">{h.reason}</p>}
                   </div>
-                  <div className="text-slate-500 tabular-nums shrink-0">
+                  <div className="text-[#29445F] tabular-nums shrink-0">
                     Effet {formatDateFr(h.effectiveFromDate)} · {h.changedBy}
                   </div>
                 </div>
@@ -580,8 +575,8 @@ export const GroupsView: React.FC = () => {
         <div className="cs-panel p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Planning des séances</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-base font-bold text-[#172B46]">Planning des séances</h2>
+              <p className="text-xs text-[#29445F] tabular-nums">
                 Fenêtre 14 jours exacte : du {formatDateFr(window14.dateStart)} au{' '}
                 {formatDateFr(window14.dateEnd)} ({sessionsInNext14.length} séance(s)).
               </p>
@@ -590,7 +585,7 @@ export const GroupsView: React.FC = () => {
               <select
                 value={planningFilter}
                 onChange={(e) => setPlanningFilter(e.target.value as PlanningFilter)}
-                className="cs-input min-h-[38px] px-3 text-xs"
+                className="cs-input min-h-[44px] px-3 text-xs"
               >
                 <option value="next14">14 prochains jours ({sessionsInNext14.length})</option>
                 <option value="last7">7 derniers jours</option>
@@ -599,7 +594,7 @@ export const GroupsView: React.FC = () => {
               <select
                 value={planningGroupFilter}
                 onChange={(e) => setPlanningGroupFilter(e.target.value)}
-                className="cs-input min-h-[38px] px-3 text-xs"
+                className="cs-input min-h-[44px] px-3 text-xs"
               >
                 <option value="all">Tous les groupes</option>
                 {groups
@@ -614,20 +609,20 @@ export const GroupsView: React.FC = () => {
           </div>
 
           {filteredPlanningSessions.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">
+            <p className="text-xs text-[#29445F] py-6 text-center">
               Aucune séance sur cette fenêtre. Cliquez sur « Générer planning (14j) » ou ouvrez une séance dans Présences.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
+            <div className="divide-y divide-[#172B46]/10 max-h-[480px] overflow-y-auto">
               {filteredPlanningSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
-                    <p className="font-semibold text-slate-900">
-                      <span className="font-mono text-[#0F5E59] mr-1">{s.groupCode}</span> ·{' '}
+                    <p className="font-bold text-[#172B46] tabular-nums">
+                      <span className="font-mono text-[#27856F] mr-1">{s.groupCode}</span> ·{' '}
                       {formatDateFr(s.date)} ({s.startTime}–{s.endTime})
                       {s.room ? ` · ${s.room}` : ''}
                     </p>
-                    <p className="text-slate-500 mt-0.5">
+                    <p className="text-[#29445F] mt-0.5">
                       {SESSION_STATUS_LABELS[s.status]}
                       {s.rescheduledToDate ? ` → reportée au ${formatDateFr(s.rescheduledToDate)}` : ''}
                       {s.reason ? ` — ${s.reason}` : ''}
@@ -644,7 +639,7 @@ export const GroupsView: React.FC = () => {
                       setSessReason(s.reason || '');
                       setSessionError(null);
                     }}
-                    className="cs-btn min-h-[36px] border border-slate-200 px-3 text-xs text-slate-700 hover:bg-slate-50"
+                    className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
                   >
                     Exception
                   </button>
@@ -660,10 +655,10 @@ export const GroupsView: React.FC = () => {
         <div className="cs-panel p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-[#172B46]">
                 Fermetures exceptionnelles & séances modifiées
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-[#29445F]">
                 Les séances annulées sont automatiquement exclues des calculs d’assiduité.
               </p>
             </div>
@@ -674,27 +669,27 @@ export const GroupsView: React.FC = () => {
                 setClosureError(null);
                 setShowClosureModal(true);
               }}
-              className="cs-btn min-h-[38px] border border-amber-300 bg-amber-50 px-3.5 text-xs text-amber-900 hover:bg-amber-100"
+              className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
             >
               <CalendarX2 className="w-4 h-4" />
               Déclarer une fermeture
             </button>
           </div>
           {exceptionAndClosureSessions.length === 0 ? (
-            <p className="text-xs text-slate-500 py-6 text-center">
+            <p className="text-xs text-[#29445F] py-6 text-center">
               Aucune fermeture ou exception enregistrée pour l’instant.
             </p>
           ) : (
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-[#172B46]/10 text-xs">
               {exceptionAndClosureSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3">
                   <div>
-                    <p className="font-semibold text-slate-900">
-                      <span className="font-mono text-[#0F5E59] mr-1">{s.groupCode}</span> ·{' '}
+                    <p className="font-bold text-[#172B46] tabular-nums">
+                      <span className="font-mono text-[#27856F] mr-1">{s.groupCode}</span> ·{' '}
                       {formatDateFr(s.date)} · {SESSION_STATUS_LABELS[s.status]}
                       {s.isCenterClosure ? ' (Fermeture centre)' : ''}
                     </p>
-                    <p className="text-slate-500 mt-0.5">
+                    <p className="text-[#29445F] mt-0.5">
                       {s.reason || 'Sans motif saisi'}
                       {s.rescheduledToDate ? ` · Report au ${formatDateFr(s.rescheduledToDate)}` : ''}
                     </p>
@@ -710,7 +705,7 @@ export const GroupsView: React.FC = () => {
                       setSessReason(s.reason || '');
                       setSessionError(null);
                     }}
-                    className="cs-btn min-h-[36px] border border-slate-200 px-3 text-xs text-slate-700 hover:bg-slate-50"
+                    className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
                   >
                     Modifier
                   </button>
@@ -723,13 +718,18 @@ export const GroupsView: React.FC = () => {
 
       {/* Create / Edit Group Schedule Modal */}
       {showGroupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-3 sm:p-4">
+          <div className="w-full max-w-xl bg-white border border-[#172B46]/15 rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#172B46]/10 bg-[#F5F4F0]">
+              <h3 className="text-base font-bold text-[#172B46]">
                 {editingGroup ? `Modifier l’horaire — ${editingGroup.code}` : 'Créer un groupe'}
               </h3>
-              <button type="button" onClick={() => setShowGroupModal(false)} className="p-2 text-slate-500 hover:text-slate-800 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setShowGroupModal(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:text-[#172B46] cursor-pointer"
+                aria-label="Fermer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -737,28 +737,28 @@ export const GroupsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 {!editingGroup && (
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Code groupe *</label>
+                    <label className="block font-semibold text-[#172B46] mb-1">Code groupe *</label>
                     <input
                       required
                       value={code}
                       onChange={(e) => setCode(e.target.value)}
                       placeholder="Ex. G4"
-                      className="cs-input w-full min-h-[40px] px-3 text-sm uppercase"
+                      className="cs-input w-full min-h-[44px] px-3 text-sm uppercase"
                     />
                   </div>
                 )}
                 <div className={editingGroup ? 'col-span-2' : ''}>
-                  <label className="block font-semibold text-slate-700 mb-1">Libellé *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Libellé *</label>
                   <input
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Ex. Groupe G4"
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Capacité *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Capacité *</label>
                   <input
                     type="number"
                     min={1}
@@ -766,62 +766,55 @@ export const GroupsView: React.FC = () => {
                     required
                     value={capacity}
                     onChange={(e) => setCapacity(Number(e.target.value))}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                   />
                   {editingGroup && (
-                    <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                      Effectif actuel :{' '}
-                      {Math.max(
-                        studentCountByGroup.get(editingGroup.id) || 0,
-                        typeof editingGroup.activeStudentCount === 'number'
-                          ? editingGroup.activeStudentCount
-                          : 0
-                      )}{' '}
-                      élève(s) occupant une place
+                    <p className="mt-1 text-[11px] text-[#29445F] tabular-nums">
+                      Effectif actuel : {studentCountByGroup.get(editingGroup.id) || 0} élève(s) occupant une place
                     </p>
                   )}
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Salle</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Salle</label>
                   <input
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Intervenant / Enseignant (optionnel — si ajout futur)
+                  <label className="block font-semibold text-[#172B46] mb-1">
+                    Intervenant / Enseignant (optionnel)
                   </label>
                   <input
                     value={teacherName}
                     onChange={(e) => setTeacherName(e.target.value)}
                     placeholder="Laisser vide si gestion en solo"
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Heure début *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Heure début *</label>
                   <input
                     type="time"
                     required
                     value={startTime}
                     onChange={(e) => setStartTime(e.target.value)}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Heure fin *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Heure fin *</label>
                   <input
                     type="time"
                     required
                     value={endTime}
                     onChange={(e) => setEndTime(e.target.value)}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[#172B46] mb-1">
                     Date de prise d’effet *
                   </label>
                   <input
@@ -829,23 +822,23 @@ export const GroupsView: React.FC = () => {
                     required
                     value={effectiveFromDate}
                     onChange={(e) => setEffectiveFromDate(e.target.value)}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">Jours de cours *</label>
+                <label className="block font-semibold text-[#172B46] mb-1.5">Jours de cours *</label>
                 <div className="flex flex-wrap gap-1.5">
                   {[1, 2, 3, 4, 5, 6, 0].map((d) => (
                     <button
                       key={d}
                       type="button"
                       onClick={() => toggleDay(d)}
-                      className={`min-h-[36px] px-3 rounded-lg font-semibold border cursor-pointer transition ${
+                      className={`min-h-[40px] px-3 rounded-lg font-semibold border cursor-pointer transition ${
                         activeDays.includes(d)
-                          ? 'bg-[#0F5E59] text-white border-[#0F5E59]'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          ? 'bg-[#172B46] text-white border-[#172B46]'
+                          : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15 hover:bg-[#DCE8F0]/50'
                       }`}
                     >
                       {DAY_LABELS_FR[d]}
@@ -855,17 +848,17 @@ export const GroupsView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1.5">Niveaux admis *</label>
+                <label className="block font-semibold text-[#172B46] mb-1.5">Niveaux admis *</label>
                 <div className="flex flex-wrap gap-1.5">
                   {ACADEMIC_LEVELS.map((lvl) => (
                     <button
                       key={lvl}
                       type="button"
                       onClick={() => toggleLevel(lvl)}
-                      className={`min-h-[34px] px-2.5 rounded-lg font-semibold border cursor-pointer transition ${
+                      className={`min-h-[40px] px-3 rounded-lg font-semibold border cursor-pointer transition ${
                         levels.includes(lvl)
-                          ? 'bg-emerald-700 text-white border-emerald-700'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          ? 'bg-[#27856F] text-white border-[#27856F]'
+                          : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15 hover:bg-[#DCE8F0]/50'
                       }`}
                     >
                       {lvl}
@@ -876,34 +869,34 @@ export const GroupsView: React.FC = () => {
 
               {editingGroup && (
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                  <label className="block font-semibold text-[#172B46] mb-1">
                     Motif de modification (historique)
                   </label>
                   <input
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
                     placeholder="Ex. Ajustement horaire du trimestre"
-                    className="cs-input w-full min-h-[40px] px-3 text-sm"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
                   />
                 </div>
               )}
 
               {error && (
-                <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800">{error}</div>
+                <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-rose-800">{error}</div>
               )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowGroupModal(false)}
-                  className="cs-btn min-h-[40px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50"
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={savingGroup}
-                  className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-5 text-white disabled:opacity-60"
+                  className="cs-btn-primary min-h-[44px] px-5"
                 >
                   {savingGroup ? 'Enregistrement...' : 'Enregistrer'}
                 </button>
@@ -915,47 +908,47 @@ export const GroupsView: React.FC = () => {
 
       {/* Center Closure Modal */}
       {showClosureModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-slate-900">Fermeture exceptionnelle du centre</h3>
-            <p className="text-xs text-slate-600">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-[#172B46]">Fermeture exceptionnelle du centre</h3>
+            <p className="text-xs text-[#29445F]">
               Toutes les séances prévues sur la date ou la plage sélectionnée seront créées si besoin puis marquées comme annulées et exclues du calcul de taux de présence.
             </p>
             <form onSubmit={handleConfirmClosure} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Du *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Du *</label>
                   <input
                     type="date"
                     required
                     value={closureDate}
                     onChange={(e) => setClosureDate(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Au (optionnel)</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Au (optionnel)</label>
                   <input
                     type="date"
                     min={closureDate}
                     value={closureEndDate}
                     onChange={(e) => setClosureEndDate(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm tabular-nums"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Motif *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
                 <input
                   required
                   value={closureReason}
                   onChange={(e) => setClosureReason(e.target.value)}
                   placeholder="Ex. Jour férié / Vacances scolaires / Maintenance"
-                  className="w-full min-h-[40px] rounded-xl border border-slate-300 px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
               {closureError && (
-                <div className="rounded-xl bg-red-50 border border-red-200 p-2.5 text-red-800">
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
                   {closureError}
                 </div>
               )}
@@ -966,14 +959,14 @@ export const GroupsView: React.FC = () => {
                     setShowClosureModal(false);
                     setClosureError(null);
                   }}
-                  className="min-h-[38px] rounded-xl border border-slate-300 px-4 font-semibold"
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={savingClosure}
-                  className="min-h-[38px] rounded-xl bg-amber-700 px-4 font-semibold text-white disabled:opacity-60"
+                  className="cs-btn-cta min-h-[44px] px-4 text-xs"
                 >
                   {savingClosure ? 'Application...' : 'Confirmer la fermeture'}
                 </button>
@@ -985,18 +978,18 @@ export const GroupsView: React.FC = () => {
 
       {/* Session Exception Modal */}
       {exceptionSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-[#172B46]">
               Exception séance — {exceptionSession.groupCode} ({formatDateFr(exceptionSession.date)})
             </h3>
             <form onSubmit={handleSaveSessionException} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Statut séance</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Statut séance</label>
                 <select
                   value={nextSessStatus}
                   onChange={(e) => setNextSessStatus(e.target.value as SessionStatus)}
-                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 >
                   <option value="annulee">Annulée (exclue des taux)</option>
                   <option value="reportee">Reportée à une autre date</option>
@@ -1007,50 +1000,50 @@ export const GroupsView: React.FC = () => {
               </div>
               {nextSessStatus === 'reportee' && (
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nouvelle date de report *</label>
+                  <label className="block font-semibold text-[#172B46] mb-1">Nouvelle date de report *</label>
                   <input
                     type="date"
                     required
                     value={rescheduledDate}
                     onChange={(e) => setRescheduledDate(e.target.value)}
-                    className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                   />
                 </div>
               )}
               {nextSessStatus === 'deplacee' && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Début</label>
+                    <label className="block font-semibold text-[#172B46] mb-1">Début</label>
                     <input
                       type="time"
                       value={newStartTime}
                       onChange={(e) => setNewStartTime(e.target.value)}
-                      className="cs-input w-full min-h-[40px] px-3 text-sm"
+                      className="cs-input w-full min-h-[44px] px-3 text-sm"
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Fin</label>
+                    <label className="block font-semibold text-[#172B46] mb-1">Fin</label>
                     <input
                       type="time"
                       value={newEndTime}
                       onChange={(e) => setNewEndTime(e.target.value)}
-                      className="cs-input w-full min-h-[40px] px-3 text-sm"
+                      className="cs-input w-full min-h-[44px] px-3 text-sm"
                     />
                   </div>
                 </div>
               )}
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Motif *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
                 <input
                   required
                   value={sessReason}
                   onChange={(e) => setSessReason(e.target.value)}
                   placeholder="Ex. Pluie / Absence"
-                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
               {sessionError && (
-                <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">
+                <div className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-rose-800">
                   {sessionError}
                 </div>
               )}
@@ -1061,14 +1054,14 @@ export const GroupsView: React.FC = () => {
                     setExceptionSession(null);
                     setSessionError(null);
                   }}
-                  className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50"
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={savingException}
-                  className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60"
+                  className="cs-btn-primary min-h-[44px] px-4 text-xs"
                 >
                   {savingException ? 'Application...' : 'Appliquer'}
                 </button>

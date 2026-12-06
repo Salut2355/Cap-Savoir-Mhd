@@ -16,7 +16,7 @@ const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ defa
 const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
 
 const ViewFallback: React.FC = () => (
-  <div className="cs-panel p-8 text-center text-xs text-slate-500">
+  <div className="cs-panel p-8 text-center text-sm text-[#29445F]">
     Chargement du module...
   </div>
 );
@@ -51,14 +51,14 @@ const CapSavoirWorkspace: React.FC = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#F6F8FA] flex items-center justify-center p-6">
+      <div className="min-h-screen bg-[#F5F4F0] flex items-center justify-center p-6">
         <div className="text-center space-y-3">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
-            className="h-16 w-auto mx-auto object-contain rounded-lg"
+            className="h-16 w-auto mx-auto object-contain rounded-xl border border-[#172B46]/15 bg-white p-1"
           />
-          <p className="text-sm font-medium text-slate-600">Vérification sécurisée de la session...</p>
+          <p className="text-sm font-semibold text-[#172B46]">Vérification sécurisée de la session...</p>
         </div>
       </div>
     );

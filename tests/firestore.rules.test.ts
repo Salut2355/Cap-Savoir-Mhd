@@ -142,6 +142,39 @@ before(async () => {
       updatedAt: ts,
     });
 
+    // Élève actif de référence dans group_G1 (occupe la place 1)
+    await setDoc(doc(adminDb, 'students', 'stu_1'), {
+      tenantId: TENANT_ID,
+      matricule: 'CS-2026-001',
+      firstName: 'Amina',
+      lastName: 'Koné',
+      fullNameNormalized: 'amina kone',
+      level: 'CP1',
+      status: 'actif',
+      groupId: 'group_G1',
+      seatId: 'group_G1__seat_1',
+      seatNumber: 1,
+      enrollmentDate: '2026-10-01',
+      courseStartDate: '2026-10-01',
+      guardianName: 'M. Koné',
+      guardianPhone: '0701020304',
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+
+    await setDoc(doc(adminDb, 'groupSeats', 'group_G1__seat_1'), {
+      tenantId: TENANT_ID,
+      groupId: 'group_G1',
+      seatNumber: 1,
+      occupied: true,
+      studentId: 'stu_1',
+      isOverrideSeat: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+
     // Affectation historique sans champs de dérogation
     await setDoc(doc(adminDb, 'groupAssignments', 'assign_legacy_1'), {
       tenantId: TENANT_ID,
@@ -349,12 +382,12 @@ test('Firestore Rules — Falsification de l’auteur de dérogation refusée (m
   );
 });
 
-test('Firestore Rules — Contrôle capacité groupes (20e autorisé staff, 21e et capacité > 20 réservés owner)', async () => {
+test('Firestore Rules — Contrôle capacité groupes et interdiction manipulation isolée activeStudentCount par staff', async () => {
   const staffDb = staffCtx().firestore();
   const ownerDb = ownerCtx().firestore();
 
-  // 19 -> 20 autorisé pour staff
-  await assertSucceeds(
+  // ÉTAPE 1.2 : Staff refusé s'il modifie activeStudentCount isolément sans place groupSeats liée
+  await assertFails(
     updateDoc(doc(staffDb, 'groups', 'group_G1'), {
       activeStudentCount: 20,
       deviceId: STAFF_DEVICE,
@@ -362,10 +395,11 @@ test('Firestore Rules — Contrôle capacité groupes (20e autorisé staff, 21e 
     })
   );
 
-  // 20 -> 21 refusé pour staff
+  // 20 -> 21 refusé pour staff même avec lastSeatMutationId
   await assertFails(
     updateDoc(doc(staffDb, 'groups', 'group_G1'), {
       activeStudentCount: 21,
+      lastSeatMutationId: 'group_G1__seat_21',
       deviceId: STAFF_DEVICE,
       updatedAt: serverTimestamp(),
     })
@@ -380,7 +414,7 @@ test('Firestore Rules — Contrôle capacité groupes (20e autorisé staff, 21e 
     })
   );
 
-  // 20 -> 21 autorisé pour owner (dérogation)
+  // 19 -> 21 autorisé pour owner (réconciliation / dérogation direction)
   await assertSucceeds(
     updateDoc(doc(ownerDb, 'groups', 'group_G1'), {
       activeStudentCount: 21,
@@ -389,11 +423,20 @@ test('Firestore Rules — Contrôle capacité groupes (20e autorisé staff, 21e 
     })
   );
 
-  // Décrémentation 21 -> 20 autorisée pour staff lors d'un départ élève
-  await assertSucceeds(
+  // Décrémentation isolée 21 -> 20 refusée pour staff (sans libération de place groupSeats)
+  await assertFails(
     updateDoc(doc(staffDb, 'groups', 'group_G1'), {
       activeStudentCount: 20,
       deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Owner réconcilie proprement à 19
+  await assertSucceeds(
+    updateDoc(doc(ownerDb, 'groups', 'group_G1'), {
+      activeStudentCount: 19,
+      deviceId: OWNER_DEVICE,
       updatedAt: serverTimestamp(),
     })
   );
@@ -583,7 +626,13 @@ test('Firestore Rules — Synchronisation atomique du compteur groupe à la cré
     updatedAt: serverTimestamp(),
   });
 
-  const makeStuPayload = (matricule: string, groupId: string, status: string, device: string) => ({
+  const makeStuPayload = (
+    matricule: string,
+    groupId: string,
+    status: string,
+    device: string,
+    seatNumber: number = 0
+  ) => ({
     tenantId: TENANT_ID,
     matricule,
     firstName: 'Koffi',
@@ -592,6 +641,8 @@ test('Firestore Rules — Synchronisation atomique du compteur groupe à la cré
     level: 'CP1',
     status,
     groupId,
+    seatId: seatNumber > 0 ? `${groupId}__seat_${seatNumber}` : '',
+    seatNumber,
     enrollmentDate: '2026-12-04',
     courseStartDate: '2026-12-04',
     guardianName: 'M. Mensah',
@@ -601,11 +652,11 @@ test('Firestore Rules — Synchronisation atomique du compteur groupe à la cré
     updatedAt: serverTimestamp(),
   });
 
-  // 1. Staff sans incrément atomique sur group_sync_19 -> refusé
+  // 1. Staff sans incrément atomique ni groupSeats sur group_sync_19 -> refusé
   await assertFails(
     setDoc(
       doc(staffDb, 'students', 'stu_sync_no_inc'),
-      makeStuPayload('CS-2026-101', 'group_sync_19', 'actif', STAFF_DEVICE)
+      makeStuPayload('CS-2026-101', 'group_sync_19', 'actif', STAFF_DEVICE, 20)
     )
   );
 
@@ -613,24 +664,37 @@ test('Firestore Rules — Synchronisation atomique du compteur groupe à la cré
   await assertFails(
     setDoc(
       doc(staffDb, 'students', 'stu_sync_arch'),
-      makeStuPayload('CS-2026-102', 'group_sync_arch', 'actif', STAFF_DEVICE)
+      makeStuPayload('CS-2026-102', 'group_sync_arch', 'actif', STAFF_DEVICE, 1)
     )
   );
 
-  // 3. Staff avec transaction atomique 19 -> 20 -> autorisé
+  // 3. Staff avec transaction atomique 19 -> 20 + groupSeats bijection -> autorisé
   await assertSucceeds(
     runTransaction(staffDb, async (tx) => {
       const grpRef = doc(staffDb, 'groups', 'group_sync_19');
+      const seatId = 'group_sync_19__seat_20';
       const grpSnap = await tx.get(grpRef);
       const cur = grpSnap.data()?.activeStudentCount as number;
+      tx.set(doc(staffDb, 'groupSeats', seatId), {
+        tenantId: TENANT_ID,
+        groupId: 'group_sync_19',
+        seatNumber: 20,
+        occupied: true,
+        studentId: 'stu_sync_20',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       tx.update(grpRef, {
         activeStudentCount: cur + 1,
+        lastSeatMutationId: seatId,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
       tx.set(
         doc(staffDb, 'students', 'stu_sync_20'),
-        makeStuPayload('CS-2026-103', 'group_sync_19', 'actif', STAFF_DEVICE)
+        makeStuPayload('CS-2026-103', 'group_sync_19', 'actif', STAFF_DEVICE, 20)
       );
     })
   );
@@ -639,57 +703,96 @@ test('Firestore Rules — Synchronisation atomique du compteur groupe à la cré
   await assertFails(
     runTransaction(staffDb, async (tx) => {
       const grpRef = doc(staffDb, 'groups', 'group_sync_19');
+      const seatId = 'group_sync_19__seat_21';
+      tx.set(doc(staffDb, 'groupSeats', seatId), {
+        tenantId: TENANT_ID,
+        groupId: 'group_sync_19',
+        seatNumber: 21,
+        occupied: true,
+        studentId: 'stu_sync_21_staff',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       tx.update(grpRef, {
         activeStudentCount: 21,
+        lastSeatMutationId: seatId,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
       tx.set(
         doc(staffDb, 'students', 'stu_sync_21_staff'),
-        makeStuPayload('CS-2026-104', 'group_sync_19', 'actif', STAFF_DEVICE)
+        makeStuPayload('CS-2026-104', 'group_sync_19', 'actif', STAFF_DEVICE, 21)
       );
     })
   );
 
-  // 5. Départ/archivage par staff sans décrémenter le compteur -> refusé
+  // 5. Départ/archivage par staff sans libérer la place ni décrémenter le compteur -> refusé
   await assertFails(
     updateDoc(doc(staffDb, 'students', 'stu_sync_20'), {
       status: 'archive',
+      seatId: '',
+      seatNumber: 0,
       deviceId: STAFF_DEVICE,
       updatedAt: serverTimestamp(),
     })
   );
 
-  // 6. Départ/archivage par staff avec décrémentation atomique (20 -> 19) -> autorisé
+  // 6. Départ/archivage par staff avec libération atomique groupSeats + décrémentation (20 -> 19) -> autorisé
   await assertSucceeds(
     runTransaction(staffDb, async (tx) => {
       const grpRef = doc(staffDb, 'groups', 'group_sync_19');
+      const seatId = 'group_sync_19__seat_20';
+      tx.update(doc(staffDb, 'groupSeats', seatId), {
+        occupied: false,
+        studentId: '',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
       tx.update(grpRef, {
         activeStudentCount: 19,
+        lastSeatMutationId: seatId,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
       tx.update(doc(staffDb, 'students', 'stu_sync_20'), {
         status: 'archive',
+        seatId: '',
+        seatNumber: 0,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
     })
   );
 
-  // 7. Première inscription par staff sur groupe historique dépourvu d'activeStudentCount -> autorisé
+  // 7. Première inscription par staff sur groupe historique dépourvu d'activeStudentCount (niveau 6e compatible GLEG) -> autorisé
   await assertSucceeds(
     runTransaction(staffDb, async (tx) => {
       const grpRef = doc(staffDb, 'groups', 'group_legacy');
+      const seatId = 'group_legacy__seat_1';
+      tx.set(doc(staffDb, 'groupSeats', seatId), {
+        tenantId: TENANT_ID,
+        groupId: 'group_legacy',
+        seatNumber: 1,
+        occupied: true,
+        studentId: 'stu_legacy_init_1',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       tx.update(grpRef, {
         activeStudentCount: 1,
+        lastSeatMutationId: seatId,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
-      tx.set(
-        doc(staffDb, 'students', 'stu_legacy_init_1'),
-        makeStuPayload('CS-2026-105', 'group_legacy', 'actif', STAFF_DEVICE)
-      );
+      tx.set(doc(staffDb, 'students', 'stu_legacy_init_1'), {
+        ...makeStuPayload('CS-2026-105', 'group_legacy', 'actif', STAFF_DEVICE, 1),
+        level: '6e',
+      });
     })
   );
 });
@@ -916,7 +1019,7 @@ test('Firestore Rules — Conversion prospect atomique (groupe + élève + affec
     })
   );
 
-  // Transaction atomique complète de conversion -> autorisée
+  // Transaction atomique complète de conversion avec place groupSeats -> autorisée
   await assertSucceeds(
     runTransaction(staffDb, async (tx) => {
       const grpRef = doc(staffDb, 'groups', 'group_conv');
@@ -925,9 +1028,22 @@ test('Firestore Rules — Conversion prospect atomique (groupe + élève + affec
       await tx.get(prosRef);
       const curCount = grpSnap.data()?.activeStudentCount as number;
       const studentId = 'stu_p_pros_conv_1';
+      const seatId = 'group_conv__seat_3';
 
+      tx.set(doc(staffDb, 'groupSeats', seatId), {
+        tenantId: TENANT_ID,
+        groupId: 'group_conv',
+        seatNumber: 3,
+        occupied: true,
+        studentId,
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       tx.update(grpRef, {
         activeStudentCount: curCount + 1,
+        lastSeatMutationId: seatId,
         deviceId: STAFF_DEVICE,
         updatedAt: serverTimestamp(),
       });
@@ -940,6 +1056,8 @@ test('Firestore Rules — Conversion prospect atomique (groupe + élève + affec
         level: 'CP1',
         status: 'actif',
         groupId: 'group_conv',
+        seatId,
+        seatNumber: 3,
         enrollmentDate: '2026-12-04',
         courseStartDate: '2026-12-04',
         guardianName: 'Mme Touré',
@@ -1071,3 +1189,684 @@ test('Firestore Rules — Révocation appareil et coupure globale atomiques avec
     });
   });
 });
+
+test('Firestore Rules — ÉTAPE 1.2 : Bijection groupSeats, blocage batch multi-élèves et niveau staff', async () => {
+  const staffDb = staffCtx().firestore();
+  const ownerDb = ownerCtx().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const ts = Timestamp.now();
+    await setDoc(doc(adminDb, 'groups', 'group_b4'), {
+      tenantId: TENANT_ID,
+      code: 'GB4',
+      name: 'Groupe B4',
+      levels: ['CP1', 'CP2'],
+      capacity: 20,
+      activeStudentCount: 19,
+      activeDays: [1, 3],
+      startTime: '16:00',
+      endTime: '18:00',
+      effectiveFromDate: '2026-12-01',
+      isArchived: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const makeStudentDoc = (id: string, level: string, seatNumber: number, device: string) => ({
+    tenantId: TENANT_ID,
+    matricule: `CS-B4-${id}`,
+    firstName: 'Elève',
+    lastName: id,
+    fullNameNormalized: `eleve ${id.toLowerCase()}`,
+    level,
+    status: 'actif',
+    groupId: 'group_b4',
+    seatId: `group_b4__seat_${seatNumber}`,
+    seatNumber,
+    enrollmentDate: '2026-12-04',
+    courseStartDate: '2026-12-04',
+    guardianName: 'Parent B4',
+    guardianPhone: '0701010101',
+    deviceId: device,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // 1. writeBatch tentant de créer 2 élèves avec un seul incrément -> refusé
+  const badBatch = writeBatch(staffDb);
+  badBatch.set(doc(staffDb, 'groupSeats', 'group_b4__seat_20'), {
+    tenantId: TENANT_ID,
+    groupId: 'group_b4',
+    seatNumber: 20,
+    occupied: true,
+    studentId: 'stu_b4_a',
+    isOverrideSeat: false,
+    deviceId: STAFF_DEVICE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  badBatch.set(doc(staffDb, 'students', 'stu_b4_a'), makeStudentDoc('A', 'CP1', 20, STAFF_DEVICE));
+  badBatch.set(doc(staffDb, 'groupSeats', 'group_b4__seat_21'), {
+    tenantId: TENANT_ID,
+    groupId: 'group_b4',
+    seatNumber: 21,
+    occupied: true,
+    studentId: 'stu_b4_b',
+    isOverrideSeat: false,
+    deviceId: STAFF_DEVICE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  badBatch.set(doc(staffDb, 'students', 'stu_b4_b'), makeStudentDoc('B', 'CP1', 21, STAFF_DEVICE));
+  badBatch.update(doc(staffDb, 'groups', 'group_b4'), {
+    activeStudentCount: 20,
+    lastSeatMutationId: 'group_b4__seat_20',
+    deviceId: STAFF_DEVICE,
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(badBatch.commit());
+
+  // 2. Staff tentant d'inscrire un élève 6e dans un groupe CP1/CP2 -> refusé
+  await assertFails(
+    runTransaction(staffDb, async (tx) => {
+      tx.set(doc(staffDb, 'groupSeats', 'group_b4__seat_20'), {
+        tenantId: TENANT_ID,
+        groupId: 'group_b4',
+        seatNumber: 20,
+        occupied: true,
+        studentId: 'stu_b4_wrong_lvl',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'groups', 'group_b4'), {
+        activeStudentCount: 20,
+        lastSeatMutationId: 'group_b4__seat_20',
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(
+        doc(staffDb, 'students', 'stu_b4_wrong_lvl'),
+        makeStudentDoc('WL', '6e', 20, STAFF_DEVICE)
+      );
+    })
+  );
+
+  // 3. Inscription valide du 20e élève par staff sur seat_20 -> autorisé
+  await assertSucceeds(
+    runTransaction(staffDb, async (tx) => {
+      tx.set(doc(staffDb, 'groupSeats', 'group_b4__seat_20'), {
+        tenantId: TENANT_ID,
+        groupId: 'group_b4',
+        seatNumber: 20,
+        occupied: true,
+        studentId: 'stu_b4_20',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'groups', 'group_b4'), {
+        activeStudentCount: 20,
+        lastSeatMutationId: 'group_b4__seat_20',
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(doc(staffDb, 'students', 'stu_b4_20'), makeStudentDoc('20', 'CP1', 20, STAFF_DEVICE));
+    })
+  );
+
+  // 4. Vol de place occupée (seat_20 déjà pris par stu_b4_20) -> refusé
+  await assertFails(
+    runTransaction(staffDb, async (tx) => {
+      tx.update(doc(staffDb, 'groupSeats', 'group_b4__seat_20'), {
+        occupied: true,
+        studentId: 'stu_b4_thief',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(doc(staffDb, 'students', 'stu_b4_thief'), makeStudentDoc('Thief', 'CP1', 20, STAFF_DEVICE));
+    })
+  );
+
+  // 5. Dérogation owner (21e place + niveau hors groupe 6e) -> autorisé pour owner, refusé pour staff
+  await assertFails(
+    setDoc(doc(staffDb, 'groupSeats', 'group_b4__seat_21'), {
+      tenantId: TENANT_ID,
+      groupId: 'group_b4',
+      seatNumber: 21,
+      occupied: true,
+      studentId: 'stu_b4_21_staff_override',
+      isOverrideSeat: true,
+      capacityOverrideReason: 'Tentative staff',
+      overrideAuthorizedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    runTransaction(ownerDb, async (tx) => {
+      tx.set(doc(ownerDb, 'groupSeats', 'group_b4__seat_21'), {
+        tenantId: TENANT_ID,
+        groupId: 'group_b4',
+        seatNumber: 21,
+        occupied: true,
+        studentId: 'stu_b4_21_owner',
+        isOverrideSeat: true,
+        capacityOverrideReason: 'Dérogation direction fratrie',
+        overrideAuthorizedBy: OWNER_EMAIL,
+        deviceId: OWNER_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(ownerDb, 'groups', 'group_b4'), {
+        activeStudentCount: 21,
+        lastSeatMutationId: 'group_b4__seat_21',
+        deviceId: OWNER_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(doc(ownerDb, 'students', 'stu_b4_21_owner'), makeStudentDoc('21O', '6e', 21, OWNER_DEVICE));
+    })
+  );
+
+  // 6. Édition mineure (notes) par staff sur élève en sureffectif/dérogation sans toucher au compteur -> autorisé
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'students', 'stu_b4_21_owner'), {
+      notes: 'Note secrétariat mise à jour',
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('Firestore Rules — ÉTAPE 1.2 : Séances annulées/reportées et incohérence groupe sur attendances', async () => {
+  const staffDb = staffCtx().firestore();
+  const ownerDb = ownerCtx().firestore();
+  const todayUtc = new Date().toISOString().slice(0, 10);
+
+  await setDoc(doc(staffDb, 'sessions', 'sess_b4_cancelled'), {
+    tenantId: TENANT_ID,
+    groupId: 'group_G1',
+    groupCode: 'G1',
+    date: todayUtc,
+    startTime: '16:00',
+    endTime: '18:00',
+    status: 'annulee',
+    reason: 'Fermeture test',
+    deviceId: STAFF_DEVICE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(staffDb, 'sessions', 'sess_b4_postponed'), {
+    tenantId: TENANT_ID,
+    groupId: 'group_G1',
+    groupCode: 'G1',
+    date: todayUtc,
+    startTime: '16:00',
+    endTime: '18:00',
+    status: 'reportee',
+    reason: 'Reporté test',
+    deviceId: STAFF_DEVICE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(staffDb, 'sessions', 'sess_b4_active'), {
+    tenantId: TENANT_ID,
+    groupId: 'group_G1',
+    groupCode: 'G1',
+    date: todayUtc,
+    startTime: '16:00',
+    endTime: '18:00',
+    status: 'prevue',
+    deviceId: STAFF_DEVICE,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Staff ne peut pas rouvrir une séance annulée
+  await assertFails(
+    updateDoc(doc(staffDb, 'sessions', 'sess_b4_cancelled'), {
+      status: 'prevue',
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Même owner ne peut pas pointer sur une séance reportée ou annulée
+  await assertFails(
+    setDoc(doc(ownerDb, 'attendances', 'att_owner_postponed'), {
+      tenantId: TENANT_ID,
+      sessionId: 'sess_b4_postponed',
+      groupId: 'group_G1',
+      studentId: 'stu_1',
+      date: todayUtc,
+      status: 'present',
+      version: 1,
+      operationId: 'op_att_postponed',
+      deviceId: OWNER_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Incohérence groupId entre attendance et session -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'attendances', 'att_wrong_group'), {
+      tenantId: TENANT_ID,
+      sessionId: 'sess_b4_active',
+      groupId: 'group_legacy',
+      studentId: 'stu_1',
+      date: todayUtc,
+      status: 'present',
+      version: 1,
+      operationId: 'op_att_wrong_grp',
+      deviceId: STAFF_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Élève inexistant sur attendance -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'attendances', 'att_missing_stu'), {
+      tenantId: TENANT_ID,
+      sessionId: 'sess_b4_active',
+      groupId: 'group_G1',
+      studentId: 'stu_does_not_exist',
+      date: todayUtc,
+      status: 'present',
+      version: 1,
+      operationId: 'op_att_missing_stu',
+      deviceId: STAFF_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Owner peut rouvrir une séance annulée si nécessaire
+  await assertSucceeds(
+    updateDoc(doc(ownerDb, 'sessions', 'sess_b4_cancelled'), {
+      status: 'prevue',
+      deviceId: OWNER_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('Firestore Rules — Transfert inter-groupes par staff avec bijection groupSeats et double compteur', async () => {
+  const staffDb = staffCtx().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const ts = Timestamp.now();
+    await setDoc(doc(adminDb, 'groups', 'group_tr_a'), {
+      tenantId: TENANT_ID,
+      code: 'GTRA',
+      name: 'Groupe Transfert A',
+      levels: ['CP1'],
+      capacity: 20,
+      activeStudentCount: 5,
+      activeDays: [1, 3],
+      startTime: '16:00',
+      endTime: '18:00',
+      effectiveFromDate: '2026-12-01',
+      isArchived: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'groups', 'group_tr_b'), {
+      tenantId: TENANT_ID,
+      code: 'GTRB',
+      name: 'Groupe Transfert B',
+      levels: ['CP1'],
+      capacity: 20,
+      activeStudentCount: 19,
+      activeDays: [2, 4],
+      startTime: '16:00',
+      endTime: '18:00',
+      effectiveFromDate: '2026-12-01',
+      isArchived: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'groupSeats', 'group_tr_a__seat_1'), {
+      tenantId: TENANT_ID,
+      groupId: 'group_tr_a',
+      seatNumber: 1,
+      occupied: true,
+      studentId: 'stu_tr_1',
+      isOverrideSeat: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'students', 'stu_tr_1'), {
+      tenantId: TENANT_ID,
+      matricule: 'CS-TR-001',
+      firstName: 'Fatou',
+      lastName: 'Diallo',
+      fullNameNormalized: 'fatou diallo',
+      level: 'CP1',
+      status: 'actif',
+      groupId: 'group_tr_a',
+      seatId: 'group_tr_a__seat_1',
+      seatNumber: 1,
+      enrollmentDate: '2026-12-01',
+      courseStartDate: '2026-12-01',
+      guardianName: 'M. Diallo',
+      guardianPhone: '0705050505',
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // 1. Transfert sans libérer l'ancienne place ni décrémenter le groupe d'origine -> refusé
+  await assertFails(
+    runTransaction(staffDb, async (tx) => {
+      tx.set(doc(staffDb, 'groupSeats', 'group_tr_b__seat_20'), {
+        tenantId: TENANT_ID,
+        groupId: 'group_tr_b',
+        seatNumber: 20,
+        occupied: true,
+        studentId: 'stu_tr_1',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'groups', 'group_tr_b'), {
+        activeStudentCount: 20,
+        lastSeatMutationId: 'group_tr_b__seat_20',
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'students', 'stu_tr_1'), {
+        groupId: 'group_tr_b',
+        seatId: 'group_tr_b__seat_20',
+        seatNumber: 20,
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+    })
+  );
+
+  // 2. Transfert atomique complet (libération seat A + dec A + occupation seat B + inc B + élève) -> autorisé
+  await assertSucceeds(
+    runTransaction(staffDb, async (tx) => {
+      tx.update(doc(staffDb, 'groupSeats', 'group_tr_a__seat_1'), {
+        occupied: false,
+        studentId: '',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'groups', 'group_tr_a'), {
+        activeStudentCount: 4,
+        lastSeatMutationId: 'group_tr_a__seat_1',
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(doc(staffDb, 'groupSeats', 'group_tr_b__seat_20'), {
+        tenantId: TENANT_ID,
+        groupId: 'group_tr_b',
+        seatNumber: 20,
+        occupied: true,
+        studentId: 'stu_tr_1',
+        isOverrideSeat: false,
+        deviceId: STAFF_DEVICE,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'groups', 'group_tr_b'), {
+        activeStudentCount: 20,
+        lastSeatMutationId: 'group_tr_b__seat_20',
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(doc(staffDb, 'students', 'stu_tr_1'), {
+        groupId: 'group_tr_b',
+        seatId: 'group_tr_b__seat_20',
+        seatNumber: 20,
+        deviceId: STAFF_DEVICE,
+        updatedAt: serverTimestamp(),
+      });
+    })
+  );
+});
+
+test('Firestore Rules — Privilèges co-propriétaire vs staff et protection propriétaire principal', async () => {
+  const COOWNER_UID = 'uid_coowner';
+  const COOWNER_EMAIL = 'codir@capsavoir.ci';
+  const COOWNER_DEVICE = 'dev_coowner_1';
+  const coOwnerDb = testEnv
+    .authenticatedContext(COOWNER_UID, {
+      email: COOWNER_EMAIL,
+      email_verified: true,
+      auth_time: 1_800_000_000,
+    })
+    .firestore();
+  const staffDb = staffCtx().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const ts = Timestamp.now();
+    await setDoc(doc(adminDb, 'authorizedUsers', COOWNER_EMAIL), {
+      tenantId: TENANT_ID,
+      email: COOWNER_EMAIL,
+      displayName: 'Co-Directeur',
+      role: 'owner',
+      status: 'active',
+      addedBy: OWNER_EMAIL,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'devices', COOWNER_DEVICE), {
+      tenantId: TENANT_ID,
+      deviceId: COOWNER_DEVICE,
+      label: 'PC Co-Directeur',
+      ownerUid: COOWNER_UID,
+      ownerEmail: COOWNER_EMAIL,
+      status: 'active',
+      sessionEpoch: 1,
+      lastSeenAt: '2026-12-04T09:00:00Z',
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Co-propriétaire autorisé à créer/modifier les tarifs
+  await assertSucceeds(
+    setDoc(doc(coOwnerDb, 'tuitionRates', 'rate_cp1_test'), {
+      tenantId: TENANT_ID,
+      level: 'CP1',
+      monthlyAmount: 25000,
+      effectiveFromDate: '2026-12-01',
+      updatedBy: COOWNER_EMAIL,
+      deviceId: COOWNER_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Staff refusé sur modification de tarif
+  await assertFails(
+    updateDoc(doc(staffDb, 'tuitionRates', 'rate_cp1_test'), {
+      monthlyAmount: 10000,
+      updatedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Co-propriétaire ne peut pas révoquer le propriétaire principal ni modifier settings/security
+  await assertFails(
+    updateDoc(doc(coOwnerDb, 'authorizedUsers', OWNER_EMAIL), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(coOwnerDb, 'settings', 'security'), {
+      tenantId: TENANT_ID,
+      ownerEmail: OWNER_EMAIL,
+      minAuthTimeSeconds: 1_950_000_000,
+      updatedBy: COOWNER_EMAIL,
+      deviceId: COOWNER_DEVICE,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('Firestore Rules — Sureffectif historique : staff bloqué sur changement niveau non autorisé et autorisé sur notes', async () => {
+  const staffDb = staffCtx().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const ts = Timestamp.now();
+    await setDoc(doc(adminDb, 'groups', 'group_overcap'), {
+      tenantId: TENANT_ID,
+      code: 'GOVC',
+      name: 'Groupe Sureffectif',
+      levels: ['CP1'],
+      capacity: 20,
+      activeStudentCount: 21,
+      activeDays: [1, 3],
+      startTime: '16:00',
+      endTime: '18:00',
+      effectiveFromDate: '2026-10-01',
+      isArchived: false,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'groupSeats', 'group_overcap__seat_21'), {
+      tenantId: TENANT_ID,
+      groupId: 'group_overcap',
+      seatNumber: 21,
+      occupied: true,
+      studentId: 'stu_overcap_21',
+      isOverrideSeat: true,
+      capacityOverrideReason: 'Historique',
+      overrideAuthorizedBy: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await setDoc(doc(adminDb, 'students', 'stu_overcap_21'), {
+      tenantId: TENANT_ID,
+      matricule: 'CS-OVC-021',
+      firstName: 'Nadia',
+      lastName: 'Bamba',
+      fullNameNormalized: 'nadia bamba',
+      level: '6e',
+      status: 'actif',
+      groupId: 'group_overcap',
+      seatId: 'group_overcap__seat_21',
+      seatNumber: 21,
+      enrollmentDate: '2026-10-01',
+      courseStartDate: '2026-10-01',
+      guardianName: 'Mme Bamba',
+      guardianPhone: '0708080808',
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  // Édition mineure de notes autorisée
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'students', 'stu_overcap_21'), {
+      notes: 'Contact parent vérifié',
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Changement de niveau par staff vers un niveau non autorisé par le groupe (5e hors ['CP1']) -> refusé
+  await assertFails(
+    updateDoc(doc(staffDb, 'students', 'stu_overcap_21'), {
+      level: '5e',
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('Firestore Rules — Paiements : incrément atomique printCount (+1) et refus falsification montant', async () => {
+  const staffDb = staffCtx().firestore();
+
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'payments', 'pay_rule_test_1'), {
+      tenantId: TENANT_ID,
+      receiptNumber: 'REC-2026-0999',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 25000,
+      creditApplied: 0,
+      totalSettled: 25000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-12-04',
+      paymentDateTimeAbidjan: '2026-12-04 10:00:00',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_pay_rule_1',
+      deviceId: STAFF_DEVICE,
+      createdBy: STAFF_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Incrément duplicata exact (+1) autorisé
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'payments', 'pay_rule_test_1'), {
+      printCount: 2,
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Saut de compteur (2 -> 4) refusé
+  await assertFails(
+    updateDoc(doc(staffDb, 'payments', 'pay_rule_test_1'), {
+      printCount: 4,
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Modification du montant encaissé refusée
+  await assertFails(
+    updateDoc(doc(staffDb, 'payments', 'pay_rule_test_1'), {
+      amountCashReceived: 10000,
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Remboursement supérieur au montant encaissé refusé
+  await assertFails(
+    updateDoc(doc(staffDb, 'payments', 'pay_rule_test_1'), {
+      refundedAmount: 30000,
+      deviceId: STAFF_DEVICE,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+

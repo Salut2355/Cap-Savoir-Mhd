@@ -4,6 +4,7 @@ import type {
   CourseSession,
   Group,
   GroupScheduleHistory,
+  GroupSeat,
   ProspectStage,
   Student,
   StudentStatus,
@@ -11,6 +12,7 @@ import type {
 import { addDaysToIsoDate, DAY_SHORT_FR, getCurrentAbidjanDate } from './abidjanDate';
 
 export const DEFAULT_GROUP_CAPACITY = 20;
+export const MAX_GROUP_SEATS = 500;
 
 export const OCCUPYING_GROUP_STATUSES: ReadonlyArray<StudentStatus> = [
   'inscrit',
@@ -134,6 +136,396 @@ export function getEffectiveGroupCapacity(
     return DEFAULT_GROUP_CAPACITY;
   }
   return group.capacity;
+}
+
+export function makeGroupSeatId(groupId: string, seatNumber: number): string {
+  return `${groupId}__seat_${seatNumber}`;
+}
+
+export function parseGroupSeatId(seatId: string): { groupId: string; seatNumber: number } | null {
+  const marker = '__seat_';
+  const idx = seatId.lastIndexOf(marker);
+  if (idx <= 0) return null;
+  const groupId = seatId.slice(0, idx);
+  const rawNum = seatId.slice(idx + marker.length);
+  if (!/^[1-9][0-9]*$/.test(rawNum)) return null;
+  const seatNumber = Number(rawNum);
+  if (!Number.isInteger(seatNumber) || seatNumber < 1 || seatNumber > MAX_GROUP_SEATS) {
+    return null;
+  }
+  return { groupId, seatNumber };
+}
+
+export function getDisplayedGroupOccupancy(
+  group: Pick<Group, 'id' | 'activeStudentCount'> | undefined | null,
+  students: ReadonlyArray<Pick<Student, 'id' | 'groupId' | 'status'>>,
+  seats?: ReadonlyArray<Pick<GroupSeat, 'groupId' | 'occupied' | 'studentId'>>,
+  excludeStudentId?: string
+): number {
+  if (!group) return 0;
+  const studentCount = countActiveStudentsInGroup(students, group.id, excludeStudentId);
+  const seatCount = seats
+    ? seats.filter(
+        (s) =>
+          s.groupId === group.id &&
+          s.occupied &&
+          (!excludeStudentId || s.studentId !== excludeStudentId)
+      ).length
+    : 0;
+  const excludedOccupies = Boolean(
+    excludeStudentId &&
+      students.some(
+        (s) =>
+          s.id === excludeStudentId &&
+          s.groupId === group.id &&
+          studentOccupiesGroupSeat(s.status)
+      )
+  );
+  const counterCount =
+    typeof group.activeStudentCount === 'number'
+      ? Math.max(0, group.activeStudentCount - (excludedOccupies ? 1 : 0))
+      : 0;
+  return Math.max(studentCount, seatCount, counterCount);
+}
+
+export function selectFreeSeatNumber(params: {
+  groupId: string;
+  capacity: number;
+  existingSeats: ReadonlyArray<Pick<GroupSeat, 'groupId' | 'seatNumber' | 'occupied' | 'studentId'>>;
+  allowCapacityOverride?: boolean;
+  preferredStudentId?: string;
+}): { seatNumber: number; seatId: string; isOverrideSeat: boolean } | null {
+  const { groupId, capacity, existingSeats, allowCapacityOverride, preferredStudentId } = params;
+  const safeCapacity = Math.max(1, Math.min(MAX_GROUP_SEATS, Math.floor(capacity)));
+  const occupiedByNumber = new Map<number, string>();
+  for (const s of existingSeats) {
+    if (s.groupId !== groupId || !s.occupied) continue;
+    occupiedByNumber.set(s.seatNumber, s.studentId);
+  }
+
+  for (let n = 1; n <= safeCapacity; n += 1) {
+    const holder = occupiedByNumber.get(n);
+    if (!holder || (preferredStudentId && holder === preferredStudentId)) {
+      return {
+        seatNumber: n,
+        seatId: makeGroupSeatId(groupId, n),
+        isOverrideSeat: false,
+      };
+    }
+  }
+
+  if (!allowCapacityOverride) {
+    return null;
+  }
+
+  for (let n = safeCapacity + 1; n <= MAX_GROUP_SEATS; n += 1) {
+    const holder = occupiedByNumber.get(n);
+    if (!holder || (preferredStudentId && holder === preferredStudentId)) {
+      return {
+        seatNumber: n,
+        seatId: makeGroupSeatId(groupId, n),
+        isOverrideSeat: true,
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface SeatCompactionMove {
+  fromSeat: GroupSeat;
+  toSeatNumber: number;
+  toSeatId: string;
+}
+
+export function planCapacityReductionCompaction(params: {
+  groupId: string;
+  newCapacity: number;
+  seats: ReadonlyArray<GroupSeat>;
+}): SeatCompactionMove[] {
+  const { groupId, newCapacity, seats } = params;
+  const groupSeats = seats.filter((s) => s.groupId === groupId && s.occupied);
+  if (groupSeats.length > newCapacity) {
+    throw new Error(
+      `Impossible de réduire la capacité à ${newCapacity} : ${groupSeats.length} place(s) sont actuellement occupée(s).`
+    );
+  }
+
+  const occupiedNumbers = new Set(groupSeats.map((s) => s.seatNumber));
+  const freeTargetSlots: number[] = [];
+  for (let n = 1; n <= newCapacity; n += 1) {
+    if (!occupiedNumbers.has(n)) {
+      freeTargetSlots.push(n);
+    }
+  }
+
+  const overflowSeats = groupSeats
+    .filter((s) => s.seatNumber > newCapacity)
+    .sort((a, b) => a.seatNumber - b.seatNumber);
+
+  const moves: SeatCompactionMove[] = [];
+  for (let i = 0; i < overflowSeats.length; i += 1) {
+    const toSeatNumber = freeTargetSlots[i];
+    if (!toSeatNumber) {
+      throw new Error(
+        `Aucune place libre <= ${newCapacity} pour compacter la place n°${overflowSeats[i].seatNumber}.`
+      );
+    }
+    moves.push({
+      fromSeat: overflowSeats[i],
+      toSeatNumber,
+      toSeatId: makeGroupSeatId(groupId, toSeatNumber),
+    });
+  }
+  return moves;
+}
+
+export interface GroupSeatsMigrationPlan {
+  seatsToWrite: Array<{
+    seatId: string;
+    groupId: string;
+    seatNumber: number;
+    occupied: boolean;
+    studentId: string;
+    isOverrideSeat: boolean;
+    capacityOverrideReason?: string;
+    overrideAuthorizedBy?: string;
+  }>;
+  studentUpdates: Array<{
+    studentId: string;
+    seatId: string;
+    seatNumber: number;
+  }>;
+  groupCountUpdates: Array<{
+    groupId: string;
+    activeStudentCount: number;
+  }>;
+  overCapacityGroups: Array<{ groupId: string; code: string; occupied: number; capacity: number }>;
+  studentsWithoutGroup: string[];
+  orphanedOccupiedSeats: string[];
+}
+
+export function planGroupSeatsMigration(params: {
+  groups: ReadonlyArray<Pick<Group, 'id' | 'code' | 'capacity' | 'activeStudentCount'>>;
+  students: ReadonlyArray<Pick<Student, 'id' | 'groupId' | 'status' | 'seatId' | 'seatNumber' | 'enrollmentDate'>>;
+  existingSeats: ReadonlyArray<GroupSeat>;
+  overrideAuthorizedBy: string;
+}): GroupSeatsMigrationPlan {
+  const { groups, students, existingSeats, overrideAuthorizedBy } = params;
+  const seatsToWrite: GroupSeatsMigrationPlan['seatsToWrite'] = [];
+  const studentUpdates: GroupSeatsMigrationPlan['studentUpdates'] = [];
+  const groupCountUpdates: GroupSeatsMigrationPlan['groupCountUpdates'] = [];
+  const overCapacityGroups: GroupSeatsMigrationPlan['overCapacityGroups'] = [];
+  const studentsWithoutGroup: string[] = [];
+  const orphanedOccupiedSeats: string[] = [];
+
+  const groupIds = new Set(groups.map((g) => g.id));
+  const studentById = new Map(students.map((s) => [s.id, s]));
+
+  // Detect students occupying a seat without a valid group
+  for (const stu of students) {
+    if (studentOccupiesGroupSeat(stu.status) && (!stu.groupId || !groupIds.has(stu.groupId))) {
+      studentsWithoutGroup.push(stu.id);
+    }
+    if (!studentOccupiesGroupSeat(stu.status) && ((stu.seatId || '') !== '' || (stu.seatNumber || 0) !== 0)) {
+      studentUpdates.push({ studentId: stu.id, seatId: '', seatNumber: 0 });
+    }
+  }
+
+  for (const seat of existingSeats) {
+    if (!seat.occupied) continue;
+    const stu = studentById.get(seat.studentId);
+    if (!stu || stu.groupId !== seat.groupId || !studentOccupiesGroupSeat(stu.status)) {
+      orphanedOccupiedSeats.push(seat.id);
+      seatsToWrite.push({
+        seatId: seat.id,
+        groupId: seat.groupId,
+        seatNumber: seat.seatNumber,
+        occupied: false,
+        studentId: '',
+        isOverrideSeat: false,
+      });
+    }
+  }
+
+  for (const grp of groups) {
+    const cap = getEffectiveGroupCapacity(grp);
+    const occupyingStudents = students
+      .filter((s) => s.groupId === grp.id && studentOccupiesGroupSeat(s.status))
+      .sort((a, b) => {
+        const seatA = typeof a.seatNumber === 'number' && a.seatNumber > 0 ? a.seatNumber : Number.MAX_SAFE_INTEGER;
+        const seatB = typeof b.seatNumber === 'number' && b.seatNumber > 0 ? b.seatNumber : Number.MAX_SAFE_INTEGER;
+        if (seatA !== seatB) return seatA - seatB;
+        const dateCmp = (a.enrollmentDate || '').localeCompare(b.enrollmentDate || '');
+        if (dateCmp !== 0) return dateCmp;
+        return a.id.localeCompare(b.id);
+      });
+
+    if (occupyingStudents.length > cap) {
+      overCapacityGroups.push({
+        groupId: grp.id,
+        code: grp.code,
+        occupied: occupyingStudents.length,
+        capacity: cap,
+      });
+    }
+
+    const usedSeatNums = new Set<number>();
+    let nextCandidate = 1;
+    for (const stu of occupyingStudents) {
+      let targetSeatNum: number;
+      if (
+        typeof stu.seatNumber === 'number' &&
+        stu.seatNumber >= 1 &&
+        stu.seatNumber <= MAX_GROUP_SEATS &&
+        !usedSeatNums.has(stu.seatNumber)
+      ) {
+        targetSeatNum = stu.seatNumber;
+      } else {
+        while (usedSeatNums.has(nextCandidate)) nextCandidate += 1;
+        targetSeatNum = nextCandidate;
+      }
+      usedSeatNums.add(targetSeatNum);
+      const targetSeatId = makeGroupSeatId(grp.id, targetSeatNum);
+      const isOverride = targetSeatNum > cap;
+
+      const existingSeat = existingSeats.find((s) => s.id === targetSeatId);
+      const needsSeatWrite =
+        !existingSeat ||
+        !existingSeat.occupied ||
+        existingSeat.studentId !== stu.id ||
+        existingSeat.isOverrideSeat !== isOverride;
+
+      if (needsSeatWrite) {
+        seatsToWrite.push({
+          seatId: targetSeatId,
+          groupId: grp.id,
+          seatNumber: targetSeatNum,
+          occupied: true,
+          studentId: stu.id,
+          isOverrideSeat: isOverride,
+          capacityOverrideReason: isOverride
+            ? existingSeat?.capacityOverrideReason || 'Migration historique groupe en sureffectif'
+            : undefined,
+          overrideAuthorizedBy: isOverride
+            ? existingSeat?.overrideAuthorizedBy || overrideAuthorizedBy
+            : undefined,
+        });
+      }
+
+      if (stu.seatId !== targetSeatId || stu.seatNumber !== targetSeatNum) {
+        studentUpdates.push({
+          studentId: stu.id,
+          seatId: targetSeatId,
+          seatNumber: targetSeatNum,
+        });
+      }
+    }
+
+    if (grp.activeStudentCount !== occupyingStudents.length) {
+      groupCountUpdates.push({
+        groupId: grp.id,
+        activeStudentCount: occupyingStudents.length,
+      });
+    }
+  }
+
+  return {
+    seatsToWrite,
+    studentUpdates,
+    groupCountUpdates,
+    overCapacityGroups,
+    studentsWithoutGroup,
+    orphanedOccupiedSeats,
+  };
+}
+
+export function verifyGroupSeatsConsistency(params: {
+  groups: ReadonlyArray<Pick<Group, 'id' | 'code' | 'activeStudentCount'>>;
+  students: ReadonlyArray<Pick<Student, 'id' | 'groupId' | 'status' | 'seatId' | 'seatNumber'>>;
+  seats: ReadonlyArray<Pick<GroupSeat, 'id' | 'groupId' | 'seatNumber' | 'occupied' | 'studentId'>>;
+}): {
+  ok: boolean;
+  issues: string[];
+  duplicateSeats: string[];
+  missingSeatsForOccupyingStudents: string[];
+  staleOccupiedSeats: string[];
+  countMismatches: Array<{ groupId: string; expected: number; actual: number | undefined }>;
+} {
+  const { groups, students, seats } = params;
+  const issues: string[] = [];
+  const duplicateSeats: string[] = [];
+  const missingSeatsForOccupyingStudents: string[] = [];
+  const staleOccupiedSeats: string[] = [];
+  const countMismatches: Array<{ groupId: string; expected: number; actual: number | undefined }> = [];
+
+  const seatById = new Map(seats.map((s) => [s.id, s]));
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  const seenSeatIds = new Set<string>();
+
+  for (const stu of students) {
+    if (studentOccupiesGroupSeat(stu.status)) {
+      const expectedSeatId =
+        stu.groupId && stu.seatNumber && stu.seatNumber >= 1
+          ? makeGroupSeatId(stu.groupId, stu.seatNumber)
+          : '';
+      if (!stu.seatId || !stu.seatNumber || stu.seatId !== expectedSeatId) {
+        missingSeatsForOccupyingStudents.push(stu.id);
+        issues.push(`Élève ${stu.id} (${stu.status}) sans référence seatId/seatNumber valide.`);
+        continue;
+      }
+      if (seenSeatIds.has(stu.seatId)) {
+        duplicateSeats.push(stu.seatId);
+        issues.push(`Conflit de place ${stu.seatId} référencée par plusieurs élèves.`);
+      }
+      seenSeatIds.add(stu.seatId);
+
+      const seat = seatById.get(stu.seatId);
+      if (!seat || !seat.occupied || seat.studentId !== stu.id || seat.groupId !== stu.groupId) {
+        missingSeatsForOccupyingStudents.push(stu.id);
+        issues.push(`Place ${stu.seatId} incohérente avec l’élève ${stu.id}.`);
+      }
+    } else if ((stu.seatId && stu.seatId !== '') || (stu.seatNumber && stu.seatNumber !== 0)) {
+      issues.push(`Élève non occupant ${stu.id} (${stu.status}) conserve une référence de place (${stu.seatId}).`);
+    }
+  }
+
+  for (const seat of seats) {
+    if (!seat.occupied) continue;
+    const stu = studentById.get(seat.studentId);
+    if (
+      !stu ||
+      !studentOccupiesGroupSeat(stu.status) ||
+      stu.groupId !== seat.groupId ||
+      stu.seatId !== seat.id
+    ) {
+      staleOccupiedSeats.push(seat.id);
+      issues.push(`Place occupée orpheline ou désynchronisée : ${seat.id} -> ${seat.studentId}.`);
+    }
+  }
+
+  for (const grp of groups) {
+    const expected = countActiveStudentsInGroup(students, grp.id);
+    if (grp.activeStudentCount !== expected) {
+      countMismatches.push({
+        groupId: grp.id,
+        expected,
+        actual: grp.activeStudentCount,
+      });
+      issues.push(
+        `Compteur activeStudentCount du groupe ${grp.code} (${grp.activeStudentCount}) != effectif réel (${expected}).`
+      );
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    duplicateSeats,
+    missingSeatsForOccupyingStudents,
+    staleOccupiedSeats,
+    countMismatches,
+  };
 }
 
 export interface GroupCounterReconciliationItem {

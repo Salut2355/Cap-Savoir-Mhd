@@ -148,6 +148,8 @@ export interface Student {
   status: StudentStatus;
   preArchiveStatus?: StudentStatus;
   groupId: string;
+  seatId?: string;
+  seatNumber?: number;
   enrollmentDate: string;
   courseStartDate: string;
   effectiveDepartureDate?: string;
@@ -170,6 +172,7 @@ export interface Group {
   levels: AcademicLevel[];
   capacity: number;
   activeStudentCount?: number;
+  lastSeatMutationId?: string;
   room?: string;
   teacherName?: string;
   activeDays: number[]; // 0 = Dimanche ... 6 = Samedi
@@ -177,6 +180,19 @@ export interface Group {
   endTime: string; // HH:mm
   effectiveFromDate: string;
   isArchived: boolean;
+  deviceId: string;
+}
+
+export interface GroupSeat {
+  id: string;
+  tenantId: string;
+  groupId: string;
+  seatNumber: number;
+  occupied: boolean;
+  studentId: string;
+  isOverrideSeat: boolean;
+  capacityOverrideReason?: string;
+  overrideAuthorizedBy?: string;
   deviceId: string;
 }
 

@@ -20,7 +20,7 @@ import {
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
 import { computeCollectionRatePercent, computeFinancialReport } from '../engine/financeEngine';
-import { isAbandonedProspectStage } from '../engine/groupEngine';
+import { computeAttendanceStats, isAbandonedProspectStage } from '../engine/groupEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
 import { ACADEMIC_LEVELS } from '../types/domain';
@@ -39,6 +39,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const {
     students,
     groups,
+    sessions,
+    attendances,
     invoices,
     payments,
     refunds,
@@ -126,6 +128,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         dateEnd: today,
       }),
     [invoices, payments, refunds, expenses, otherRevenues, monthStart, today]
+  );
+
+  const monthAttendance = useMemo(() => {
+    const monthSessions = sessions.filter((s) => s.date >= monthStart && s.date <= today);
+    return computeAttendanceStats(monthSessions, attendances);
+  }, [sessions, attendances, monthStart, today]);
+
+  const todayAttendancesCount = useMemo(
+    () => attendances.filter((a) => a.date === today && a.status !== 'non_pointe').length,
+    [attendances, today]
   );
 
   const followUpsDue = useMemo(
@@ -267,37 +279,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header & Command Strip (1 Primary CTA + 2 Quiet Secondary Links) */}
+      {/* Header & Command Strip */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold text-[#172B46]">
             Tableau de bord — {centerSettings?.centerName || 'CAP SAVOIR'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Situation au <strong className="tabular-nums text-slate-800">{formatDateFr(today)}</strong> · Africa/Abidjan
+          <p className="text-xs sm:text-sm text-[#29445F] mt-0.5">
+            Situation au <strong className="tabular-nums text-[#172B46]">{formatDateFr(today)}</strong> · Africa/Abidjan
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => onNavigate('eleves')}
-            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-slate-800 hover:bg-slate-50"
+            className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
           >
-            <UserPlus className="w-4 h-4 text-slate-600" />
+            <UserPlus className="w-4 h-4 text-[#29445F]" />
             Inscrire un élève
           </button>
           <button
             type="button"
             onClick={() => onNavigate('presences')}
-            className="cs-btn min-h-[42px] border border-slate-300 bg-white px-3.5 text-xs text-slate-800 hover:bg-slate-50"
+            className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3.5 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
           >
-            <CalendarCheck className="w-4 h-4 text-slate-600" />
+            <CalendarCheck className="w-4 h-4 text-[#29445F]" />
             Pointer les présences
           </button>
           <button
             type="button"
             onClick={() => onNavigate('finances')}
-            className="cs-btn min-h-[42px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642]"
+            className="cs-btn-cta min-h-[44px] px-4 text-xs"
           >
             <Wallet className="w-4 h-4" />
             Nouvel encaissement
@@ -306,12 +318,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {actionMsg && (
-        <div className="cs-panel px-4 py-3 text-xs text-slate-800 flex items-center justify-between gap-3">
+        <div className="cs-info-box px-4 py-3 text-xs flex items-center justify-between gap-3">
           <span>{actionMsg}</span>
           <button
             type="button"
             onClick={() => setActionMsg(null)}
-            className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer"
+            className="min-h-[36px] text-[#172B46] hover:underline font-bold cursor-pointer shrink-0"
           >
             Fermer
           </button>
@@ -319,26 +331,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Unified Architectural 4-Column KPI Ledger Strip */}
-      <section className="cs-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 overflow-hidden">
+      <section className="cs-panel grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#172B46]/10 overflow-hidden">
         {/* Focal Anchor: Net Tuition Cash In */}
-        <div className="p-5 bg-[#0F5E59]/[0.03] flex flex-col justify-between">
+        <div className="p-5 bg-[#DCE8F0]/45 flex flex-col justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-600">Encaissé net réel (mois)</p>
-            <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#0F5E59] tabular-nums">
+            <p className="text-xs font-semibold text-[#29445F]">Encaissé net réel (mois)</p>
+            <p className="mt-2 text-2xl font-extrabold tracking-tight text-[#27856F] tabular-nums">
               {formatFCFA(monthReport.netTuitionCashIn)}
             </p>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-200/70 space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
+          <div className="mt-3 pt-3 border-t border-[#172B46]/10 space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#29445F] tabular-nums">
               <span>Facturé : {formatFCFA(monthReport.totalBilled)}</span>
               {collectionRatePct !== null && (
-                <span className="font-bold text-[#0F5E59]">{collectionRatePct}%</span>
+                <span className="font-bold text-[#172B46]">{collectionRatePct}%</span>
               )}
             </div>
             {collectionRatePct !== null && (
-              <div className="h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+              <div className="h-1.5 rounded-full bg-white overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-[#0F5E59] transition-all"
+                  className="h-full rounded-full bg-[#27856F] transition-all"
                   style={{ width: `${collectionRatePct}%` }}
                 />
               </div>
@@ -348,53 +360,58 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div className="p-5 flex flex-col justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-600">Élèves suivis (actifs)</p>
-            <p className="mt-2 text-2xl font-extrabold text-slate-900 tabular-nums">
+            <p className="text-xs font-semibold text-[#29445F]">Élèves suivis (actifs)</p>
+            <p className="mt-2 text-2xl font-extrabold text-[#172B46] tabular-nums">
               {activeStudents.length}
             </p>
           </div>
-          <p className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500 tabular-nums">
+          <p className="mt-3 pt-3 border-t border-[#172B46]/10 text-xs text-[#29445F] tabular-nums">
             {suspendedStudents.length} suspendu(s) · {students.length} dossier(s)
           </p>
         </div>
 
         <div className="p-5 flex flex-col justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-600">Créances impayées</p>
+            <p className="text-xs font-semibold text-[#29445F]">Créances impayées</p>
             <p
               className={`mt-2 text-2xl font-extrabold tabular-nums ${
-                monthReport.totalOutstandingReceivables > 0 ? 'text-amber-700' : 'text-emerald-700'
+                monthReport.totalOutstandingReceivables > 0 ? 'text-[#172B46]' : 'text-[#27856F]'
               }`}
             >
               {formatFCFA(monthReport.totalOutstandingReceivables)}
             </p>
           </div>
-          <p className="mt-3 pt-3 border-t border-slate-100 text-xs text-slate-500 tabular-nums">
+          <p className="mt-3 pt-3 border-t border-[#172B46]/10 text-xs text-[#29445F] tabular-nums">
             {lateStudents.length} élève(s) en retard (≥ J+{lateDays})
           </p>
         </div>
 
-        <div className="p-5 flex flex-col justify-between">
+        <div className="p-5 bg-[#E9E5F2]/35 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between text-xs font-medium text-slate-600">
-              <span>Sauvegarde</span>
-              <HardDrive className="w-4 h-4 text-slate-400" />
+            <div className="flex items-center justify-between text-xs font-semibold text-[#29445F]">
+              <span>Assiduité (mois) & Sauvegarde</span>
+              <HardDrive className="w-4 h-4 text-[#29445F]/70" />
             </div>
-            <p className="mt-2 text-sm font-bold text-slate-900 tabular-nums">
-              {centerSettings?.lastSuccessfulBackupAt
-                ? centerSettings.lastSuccessfulBackupAt
-                : 'Aucune sauvegarde Drive'}
+            <p className="mt-2 text-2xl font-extrabold text-[#172B46] tabular-nums">
+              {monthAttendance.attendanceRatePercent}%
+            </p>
+            <p className="text-[11px] text-[#29445F] mt-0.5 tabular-nums">
+              {todayAttendancesCount} pointage(s) aujourd’hui · {monthAttendance.realizedSessions} séance(s)
             </p>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-500">
-              {driveTokenActive ? 'Drive connecté' : 'Export JSON prêt'}
+          <div className="mt-3 pt-3 border-t border-[#172B46]/10 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#29445F] truncate">
+              {centerSettings?.lastSuccessfulBackupAt
+                ? `Sauv. ${centerSettings.lastSuccessfulBackupAt}`
+                : driveTokenActive
+                  ? 'Drive prêt'
+                  : 'Export JSON prêt'}
             </span>
             <button
               type="button"
               disabled={backupInProgress}
               onClick={handleQuickBackup}
-              className="font-semibold text-[#0F5E59] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              className="font-bold text-[#172B46] hover:underline cursor-pointer whitespace-nowrap shrink-0"
             >
               {backupInProgress ? 'Envoi...' : 'Sauvegarder'}
             </button>
@@ -404,15 +421,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Signal J-N : Échéances créées N jours avant la fin de cycle */}
       {approachingRows.length > 0 && (
-        <section className="cs-panel border-amber-200 overflow-hidden">
-          <div className="px-5 py-3.5 bg-amber-50/55 border-b border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="cs-panel border-[#F28A45]/60 overflow-hidden">
+          <div className="px-5 py-3.5 bg-[#F28A45]/12 border-b border-[#F28A45]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
+              <BellRing className="w-4 h-4 text-[#172B46] shrink-0" />
               <div>
-                <h2 className="text-sm font-bold text-slate-900">
+                <h2 className="text-sm font-bold text-[#172B46]">
                   Signal J-{leadDays} : {approachingRows.length} échéance(s) à signaler aux parents
                 </h2>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs text-[#29445F]">
                   Échéances générées {leadDays} jour(s) avant la fin de cycle pour prévenir les tuteurs.
                 </p>
               </div>
@@ -422,13 +439,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() =>
                 onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
               }
-              className="cs-btn min-h-[36px] bg-[#0F5E59] px-3.5 text-xs text-white hover:bg-[#0B4642] self-start sm:self-auto"
+              className="cs-btn-primary min-h-[44px] sm:min-h-[38px] px-3.5 text-xs self-start sm:self-auto"
             >
               Ouvrir dans Finances
             </button>
           </div>
 
-          <div className="px-5 divide-y divide-slate-100">
+          <div className="px-5 divide-y divide-[#172B46]/10">
             {approachingRows.slice(0, 5).map((row) => {
               const lastReminder = latestReminderByStudentId.get(row.student.id);
               const waHref = buildWhatsAppUrl(row.student.guardianPhone, buildPreDueMessage(row));
@@ -438,27 +455,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                    <p className="font-bold text-[#172B46] flex items-center gap-1.5 flex-wrap">
                       <span>
                         {row.student.firstName} {row.student.lastName}
                       </span>
-                      <span className="font-mono text-slate-500">{row.student.matricule}</span>
-                      <span className="text-amber-800 font-semibold">
+                      <span className="font-mono text-[#29445F] font-normal">{row.student.matricule}</span>
+                      <span className="text-[#172B46] font-semibold">
                         · Fin dans {row.daysLeft} j ({formatDateFr(row.invoice.cycleEndDate)})
                       </span>
                       {lastReminder && (
-                        <span className="text-emerald-700 font-medium">
+                        <span className="text-[#27856F] font-semibold">
                           · Relancé {formatDateFr(lastReminder.reminderDate)}
                         </span>
                       )}
                     </p>
-                    <p className="text-slate-500 mt-0.5 tabular-nums">
+                    <p className="text-[#29445F] mt-0.5 tabular-nums">
                       {row.student.guardianName} ({row.student.guardianPhone}) · Cycle{' '}
                       {formatDateFr(row.invoice.cycleStartDate)} → {formatDateFr(row.invoice.cycleEndDate)}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span className="font-bold text-amber-800 tabular-nums mr-1">
+                    <span className="font-bold text-[#172B46] tabular-nums mr-1">
                       {formatFCFA(row.invoice.remainingAmount)}
                     </span>
                     {waHref && (
@@ -466,7 +483,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         href={waHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="cs-btn min-h-[36px] border border-emerald-300 bg-emerald-50 px-2.5 text-emerald-900 hover:bg-emerald-100"
+                        className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#27856F]/35 bg-[#27856F]/10 px-3 text-[#27856F] hover:bg-[#27856F]/15"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
                         WhatsApp
@@ -475,7 +492,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleCopyPreDueNotice(row)}
-                      className="cs-btn min-h-[36px] border border-slate-200 bg-white px-2.5 text-slate-700 hover:bg-slate-50"
+                      className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-[#172B46] hover:bg-[#DCE8F0]/40"
                     >
                       <Copy className="w-3 h-3" />
                       {copiedInvId === row.invoice.id ? 'Copié !' : 'Copier'}
@@ -484,7 +501,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       type="button"
                       disabled={loggingInvId === row.invoice.id}
                       onClick={() => handleQuickLogPreDueReminder(row)}
-                      className="cs-btn min-h-[36px] border border-slate-200 bg-white px-2.5 text-slate-800 hover:bg-slate-50"
+                      className="cs-btn min-h-[44px] sm:min-h-[38px] border border-[#29445F]/25 bg-white px-3 text-[#172B46] hover:bg-[#DCE8F0]/40"
                     >
                       {loggingInvId === row.invoice.id ? 'Enreg...' : 'Relance faite'}
                     </button>
@@ -492,7 +509,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenPaymentForStudent(row.student.id)}
-                        className="cs-btn min-h-[36px] bg-[#0F5E59] px-3 text-white hover:bg-[#0B4642]"
+                        className="cs-btn-cta min-h-[44px] sm:min-h-[38px] px-3.5"
                       >
                         Encaisser
                       </button>
@@ -502,7 +519,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               );
             })}
             {approachingRows.length > 5 && (
-              <p className="py-3 text-xs text-slate-500">
+              <p className="py-3 text-xs text-[#29445F]">
                 + {approachingRows.length - 5} autre(s) échéance(s) à signaler dans Finances.
               </p>
             )}
@@ -516,20 +533,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="lg:col-span-2 cs-panel p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-[#172B46]">
                 Effectifs & Taux d’occupation par groupe
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('groupes')}
-                className="text-xs font-semibold text-[#0F5E59] inline-flex items-center gap-1 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[36px] text-xs font-bold text-[#172B46] inline-flex items-center gap-1 hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Gérer <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {activeGroups.length === 0 ? (
-              <p className="text-sm text-slate-500 py-4">Aucun groupe actif configuré.</p>
+              <p className="text-sm text-[#29445F] py-4">Aucun groupe actif configuré.</p>
             ) : (
               <div className="space-y-4">
                 {activeGroups.map((g) => {
@@ -538,18 +555,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   return (
                     <div key={g.id} className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs sm:text-sm">
-                        <span className="font-semibold text-slate-900">
-                          <span className="font-mono text-[#0F5E59] mr-1.5">{g.code}</span>
+                        <span className="font-semibold text-[#172B46]">
+                          <span className="font-mono text-[#29445F] mr-1.5 font-bold">{g.code}</span>
                           {g.name}
                         </span>
-                        <span className="tabular-nums text-slate-600 text-xs font-semibold">
+                        <span className="tabular-nums text-[#29445F] text-xs font-semibold">
                           {count} / {g.capacity} places · {pct}%
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="h-2 rounded-full bg-[#DCE8F0] overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all ${
-                            pct >= 90 ? 'bg-amber-600' : 'bg-[#0F5E59]'
+                            pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#172B46]'
                           }`}
                           style={{ width: `${pct}%` }}
                         />
@@ -561,18 +578,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {/* Hairline Level Matrix (no nested mini-card boxes) */}
-          <div className="mt-6 pt-5 border-t border-slate-100">
-            <p className="text-xs font-semibold text-slate-500 mb-2.5">
+          {/* Hairline Level Matrix */}
+          <div className="mt-6 pt-5 border-t border-[#172B46]/10">
+            <p className="text-xs font-semibold text-[#29445F] mb-2.5">
               Répartition par niveau scolaire
             </p>
-            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 divide-x divide-y md:divide-y-0 divide-slate-200/80 border border-slate-200/80 rounded-lg bg-slate-50/40 overflow-hidden">
+            <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 divide-x divide-y md:divide-y-0 divide-[#172B46]/10 border border-[#172B46]/12 rounded-lg bg-[#F5F4F0]/60 overflow-hidden">
               {ACADEMIC_LEVELS.map((lvl) => {
                 const c = levelStudentCount.get(lvl) || 0;
                 return (
                   <div key={lvl} className="px-2 py-2 text-center">
-                    <p className="text-[11px] font-medium text-slate-500">{lvl}</p>
-                    <p className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{c}</p>
+                    <p className="text-[11px] font-semibold text-[#29445F]">{lvl}</p>
+                    <p className="text-sm font-bold text-[#172B46] tabular-nums mt-0.5">{c}</p>
                   </div>
                 );
               })}
@@ -583,23 +600,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Operational Priorities */}
         <div className="cs-panel p-5 flex flex-col justify-between space-y-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900 mb-2">
+            <h2 className="text-base font-bold text-[#172B46] mb-2">
               Priorités & Actions rapides
             </h2>
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-[#172B46]/10 text-xs">
               <div className="py-3 flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-semibold text-slate-900">
+                  <p className="font-bold text-[#172B46]">
                     Retards & Suspensions ({lateStudents.length})
                   </p>
-                  <p className="text-slate-500 mt-0.5">
+                  <p className="text-[#29445F] mt-0.5 tabular-nums">
                     {suspendedStudents.length} suspendu(s) à J+{suspensionDays} · {lateStudents.length} retard à J+{lateDays}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => onNavigate('finances')}
-                  className="font-semibold text-amber-700 hover:underline shrink-0 cursor-pointer"
+                  className="font-bold text-[#172B46] hover:underline shrink-0 cursor-pointer"
                 >
                   Voir
                 </button>
@@ -607,10 +624,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="py-3 flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-semibold text-slate-900">
+                  <p className="font-bold text-[#172B46]">
                     Relances prospects ({followUpsDue.length})
                   </p>
-                  <p className="text-slate-500 mt-0.5">
+                  <p className="text-[#29445F] mt-0.5">
                     {followUpsDue.length > 0
                       ? `${followUpsDue.length} prospect(s) à relancer`
                       : 'Aucune relance en retard'}
@@ -619,7 +636,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('prospects')}
-                  className="font-semibold text-[#0F5E59] hover:underline shrink-0 cursor-pointer"
+                  className="font-bold text-[#172B46] hover:underline shrink-0 cursor-pointer"
                 >
                   Ouvrir
                 </button>
@@ -627,15 +644,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="py-3 flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-semibold text-slate-900">Échéancier individuel</p>
-                  <p className="text-slate-500 mt-0.5">
+                  <p className="font-bold text-[#172B46]">Échéancier individuel</p>
+                  <p className="text-[#29445F] mt-0.5 tabular-nums">
                     Vérifier les cycles dus au {formatDateFr(today)}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={handleSyncBilling}
-                  className="font-semibold text-[#0F5E59] hover:underline shrink-0 cursor-pointer"
+                  className="font-bold text-[#172B46] hover:underline shrink-0 cursor-pointer"
                 >
                   Vérifier
                 </button>
@@ -643,29 +660,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="py-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="font-semibold text-slate-900">
+                  <p className="font-bold text-[#172B46]">
                     Prochains signaux J-{leadDays} (7 j) : {upcoming7Days.length}
                   </p>
-                  <span className="font-bold text-[#0F5E59] tabular-nums">
+                  <span className="font-bold text-[#27856F] tabular-nums">
                     {formatFCFA(upcoming7DaysTotal)}
                   </span>
                 </div>
                 {upcoming7Days.length === 0 ? (
-                  <p className="text-slate-500">Aucune création J-{leadDays} sur les 7 prochains jours.</p>
+                  <p className="text-[#29445F]">Aucune création J-{leadDays} sur les 7 prochains jours.</p>
                 ) : (
                   <div className="space-y-1">
                     {upcoming7Days.slice(0, 3).map(({ student, nextCycle }) => (
-                      <p key={student.id} className="text-slate-600 flex items-center justify-between gap-2">
+                      <p key={student.id} className="text-[#29445F] flex items-center justify-between gap-2">
                         <span className="truncate">
                           {student.firstName} {student.lastName}
                         </span>
-                        <span className="tabular-nums shrink-0 font-medium text-slate-700">
+                        <span className="tabular-nums shrink-0 font-semibold text-[#172B46]">
                           {formatDateFr(nextCycle.triggerDate)} (fin {formatDateFr(nextCycle.dueDate)})
                         </span>
                       </p>
                     ))}
                     {upcoming7Days.length > 3 && (
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-[#29445F]">
                         + {upcoming7Days.length - 3} autre(s) élève(s)
                       </p>
                     )}
@@ -675,24 +692,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-2">
+          <div className="pt-3 border-t border-[#172B46]/10 grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => onNavigate('eleves')}
-              className="cs-btn min-h-[40px] border border-slate-200 bg-white px-3 text-xs text-slate-800 hover:bg-slate-50"
+              className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
             >
-              <UserPlus className="w-3.5 h-3.5 text-[#0F5E59]" />
+              <UserPlus className="w-3.5 h-3.5 text-[#172B46]" />
               Nouvel élève
             </button>
             <button
               type="button"
               onClick={() => onNavigate('rapports')}
-              className="cs-btn min-h-[40px] border border-slate-200 bg-white px-3 text-xs text-slate-800 hover:bg-slate-50"
+              className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]/40"
             >
               {monthReport.operatingResult >= 0 ? (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#27856F]" />
               ) : (
-                <Clock className="w-3.5 h-3.5 text-amber-700" />
+                <Clock className="w-3.5 h-3.5 text-[#F28A45]" />
               )}
               Rapports
             </button>

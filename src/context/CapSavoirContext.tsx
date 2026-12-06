@@ -59,6 +59,7 @@ import {
   listDriveBackups,
   triggerFileDownload,
   uploadBackupToGoogleDrive,
+  validateAndNormalizeRestoreEnvelope,
   verifyBackupEnvelopeIntegrity,
   type BackupEnvelope,
   type DriveBackupFileMeta,
@@ -88,15 +89,21 @@ import {
 import {
   countActiveStudentsInGroup,
   findPotentialDuplicateStudent,
+  getEffectiveGroupCapacity,
   INITIAL_GROUPS_SEED,
   isAbandonedProspectStage,
   isFutureAttendanceDate,
+  planCapacityReductionCompaction,
+  planGroupSeatsMigration,
   reconcileGroupCounts,
+  reserveGroupSeatOptimistic,
   resolveScheduleForDate,
   resolveSessionForGroupDate,
+  selectFreeSeatNumber,
   studentOccupiesGroupSeat,
   validateGroupPlacement,
   validateProspectStageTransition,
+  verifyGroupSeatsConsistency,
 } from '../engine/groupEngine';
 import type {
   AcademicLevel,
@@ -115,6 +122,7 @@ import type {
   Group,
   GroupAssignment,
   GroupScheduleHistory,
+  GroupSeat,
   Invoice,
   OfflineOperation,
   OtherRevenue,
@@ -226,6 +234,7 @@ export interface CapSavoirContextValue {
   rateHistory: RateHistory[];
   students: Student[];
   groups: Group[];
+  groupSeats: GroupSeat[];
   groupScheduleHistory: GroupScheduleHistory[];
   groupAssignments: GroupAssignment[];
   sessions: CourseSession[];
@@ -322,6 +331,14 @@ export interface CapSavoirContextValue {
     }
   ) => Promise<void>;
   deleteTestStudentCascade: (studentId: string) => Promise<{ deletedCount: number }>;
+  migrateGroupSeatsFromLegacy: () => Promise<{
+    seatsWritten: number;
+    studentsUpdated: number;
+    groupsUpdated: number;
+    overCapacityGroups: Array<{ groupId: string; code: string; occupied: number; capacity: number }>;
+    studentsWithoutGroup: string[];
+  }>;
+  verifyGroupSeatsIntegrity: () => ReturnType<typeof verifyGroupSeatsConsistency>;
 
   // Billing Cycles & Pre-Billing Parent Signal
   lastBillingSignal: { count: number; date: string } | null;
@@ -547,6 +564,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [rateHistory, setRateHistory] = useState<RateHistory[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [groupSeats, setGroupSeats] = useState<GroupSeat[]>([]);
   const [groupScheduleHistory, setGroupScheduleHistory] = useState<GroupScheduleHistory[]>([]);
   const [groupAssignments, setGroupAssignments] = useState<GroupAssignment[]>([]);
   const [sessions, setSessions] = useState<CourseSession[]>([]);
@@ -1005,15 +1023,29 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Réconciliation atomique des compteurs activeStudentCount depuis les données Firestore fraîches (owner uniquement)
   const reconcileGroupCountersFromFirestore = useCallback(
     async (options?: { logAudit?: boolean }): Promise<number> => {
-      if (!user || !deviceId) return 0;
+      if (!user || !deviceId || !auth.currentUser) return 0;
       const isOwnerAccount =
         userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
       if (!isOwnerAccount) return 0;
 
-      const [groupsSnap, studentsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'groups'), where('tenantId', '==', TENANT_ID))),
-        getDocs(query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))),
-      ]);
+      let groupsSnap;
+      try {
+        groupsSnap = await getDocs(
+          query(collection(db, 'groups'), where('tenantId', '==', TENANT_ID))
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'groups');
+      }
+
+      let studentsSnap;
+      try {
+        studentsSnap = await getDocs(
+          query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'students');
+      }
+
       const freshGroups = groupsSnap.docs.map((d) => ({ ...(d.data() as Group), id: d.id }));
       const freshStudents = studentsSnap.docs.map((d) => ({ ...(d.data() as Student), id: d.id }));
       const itemsToUpdate = reconcileGroupCounts(freshGroups, freshStudents).filter(
@@ -1031,7 +1063,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
         }
-        await batch.commit();
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.UPDATE,
+            `groups/${chunk.map((c) => c.groupId).join(',')}`
+          );
+        }
       }
 
       if (options?.logAudit) {
@@ -1050,6 +1090,189 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     [user, deviceId, userRole, writeAuditLog]
   );
 
+  const verifyGroupSeatsIntegrity = useCallback(() => {
+    return verifyGroupSeatsConsistency({
+      groups,
+      students,
+      seats: groupSeats,
+    });
+  }, [groups, students, groupSeats]);
+
+  const migrateGroupSeatsFromLegacy = useCallback(async () => {
+    if (!user || !deviceId || !auth.currentUser) {
+      throw new Error('Non authentifié.');
+    }
+    const isOwnerAccount =
+      userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
+    if (!isOwnerAccount) {
+      throw new Error('Action strictement réservée au propriétaire (owner).');
+    }
+    await ensureDeviceRegisteredForWrite();
+
+    const [groupsSnap, studentsSnap, seatsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'groups'), where('tenantId', '==', TENANT_ID))),
+      getDocs(query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))),
+      getDocs(query(collection(db, 'groupSeats'), where('tenantId', '==', TENANT_ID))),
+    ]);
+
+    const freshGroups = groupsSnap.docs.map((d) => ({ ...(d.data() as Group), id: d.id }));
+    const freshStudents = studentsSnap.docs.map((d) => ({ ...(d.data() as Student), id: d.id }));
+    const freshSeats = seatsSnap.docs.map((d) => ({ ...(d.data() as GroupSeat), id: d.id }));
+
+    const plan = planGroupSeatsMigration({
+      groups: freshGroups,
+      students: freshStudents,
+      existingSeats: freshSeats,
+      overrideAuthorizedBy: user.email!.toLowerCase(),
+    });
+
+    const studentMap = new Map(freshStudents.map((s) => [s.id, s]));
+    const seatById = new Map(freshSeats.map((s) => [s.id, s]));
+    const studentUpdatesById = new Map(plan.studentUpdates.map((u) => [u.studentId, u]));
+    const seatWritesByStudentId = new Map<string, (typeof plan.seatsToWrite)[number]>();
+    const releaseSeats: Array<(typeof plan.seatsToWrite)[number]> = [];
+
+    for (const sw of plan.seatsToWrite) {
+      if (sw.occupied && sw.studentId) {
+        seatWritesByStudentId.set(sw.studentId, sw);
+      } else {
+        releaseSeats.push(sw);
+      }
+    }
+
+    // 1. Pair each student update with its seat in its own atomic transaction (bijection safe)
+    const studentIdsToProcess = new Set<string>([
+      ...studentUpdatesById.keys(),
+      ...seatWritesByStudentId.keys(),
+    ]);
+
+    let seatsWritten = 0;
+    let studentsUpdated = 0;
+
+    for (const stuId of studentIdsToProcess) {
+      const stu = studentMap.get(stuId);
+      if (!stu) continue;
+      const stuUpd = studentUpdatesById.get(stuId);
+      const seatWrite = seatWritesByStudentId.get(stuId);
+      const targetSeatId = stuUpd ? stuUpd.seatId : seatWrite?.seatId || stu.seatId || '';
+      const targetSeatNum = stuUpd ? stuUpd.seatNumber : seatWrite?.seatNumber ?? stu.seatNumber ?? 0;
+
+      await runTransaction(db, async (tx) => {
+        const stuRef = doc(db, 'students', stuId);
+        const stuSnap = await tx.get(stuRef);
+        if (!stuSnap.exists()) return;
+        const liveStu = stuSnap.data() as Student;
+
+        const targetSeatRef = targetSeatId ? doc(db, 'groupSeats', targetSeatId) : null;
+        const targetSeatSnap = targetSeatRef ? await tx.get(targetSeatRef) : null;
+        const oldSeatRef =
+          liveStu.seatId && liveStu.seatId !== targetSeatId
+            ? doc(db, 'groupSeats', liveStu.seatId)
+            : null;
+        const oldSeatSnap = oldSeatRef ? await tx.get(oldSeatRef) : null;
+
+        if (oldSeatRef && oldSeatSnap?.exists()) {
+          const oldSeat = oldSeatSnap.data() as GroupSeat;
+          if (oldSeat.occupied && oldSeat.studentId === stuId) {
+            tx.set(oldSeatRef, {
+              tenantId: TENANT_ID,
+              groupId: oldSeat.groupId,
+              seatNumber: oldSeat.seatNumber,
+              occupied: false,
+              studentId: '',
+              isOverrideSeat: false,
+              deviceId,
+              createdAt: (oldSeatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            seatsWritten += 1;
+          }
+        }
+
+        if (targetSeatRef && seatWrite) {
+          tx.set(
+            targetSeatRef,
+            stripUndefined({
+              tenantId: TENANT_ID,
+              groupId: seatWrite.groupId,
+              seatNumber: seatWrite.seatNumber,
+              occupied: true,
+              studentId: stuId,
+              isOverrideSeat: seatWrite.isOverrideSeat,
+              capacityOverrideReason: seatWrite.isOverrideSeat
+                ? seatWrite.capacityOverrideReason
+                : undefined,
+              overrideAuthorizedBy: seatWrite.isOverrideSeat
+                ? seatWrite.overrideAuthorizedBy
+                : undefined,
+              deviceId,
+              createdAt: targetSeatSnap?.exists()
+                ? (targetSeatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                : serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          seatsWritten += 1;
+        }
+
+        if (stuUpd) {
+          tx.update(stuRef, {
+            seatId: targetSeatId,
+            seatNumber: targetSeatNum,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          studentsUpdated += 1;
+        }
+      });
+    }
+
+    // 2. Release orphaned occupied seats
+    for (const rel of releaseSeats) {
+      const existingSeat = seatById.get(rel.seatId);
+      if (!existingSeat) continue;
+      const seatRef = doc(db, 'groupSeats', rel.seatId);
+      const seatSnap = await getDoc(seatRef);
+      if (!seatSnap.exists()) continue;
+      await setDoc(seatRef, {
+        tenantId: TENANT_ID,
+        groupId: rel.groupId,
+        seatNumber: rel.seatNumber,
+        occupied: false,
+        studentId: '',
+        isOverrideSeat: false,
+        deviceId,
+        createdAt: (seatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      seatsWritten += 1;
+    }
+
+    // 3. Synchronize group counters
+    for (const gUpd of plan.groupCountUpdates) {
+      await updateDoc(doc(db, 'groups', gUpd.groupId), {
+        activeStudentCount: gUpd.activeStudentCount,
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await writeAuditLog({
+      actionType: 'MIGRATE_GROUP_SEATS',
+      targetCollection: 'groupSeats',
+      targetId: 'batch',
+      summary: `Migration groupSeats : ${seatsWritten} place(s), ${studentsUpdated} élève(s), ${plan.groupCountUpdates.length} groupe(s)`,
+    });
+
+    return {
+      seatsWritten,
+      studentsUpdated,
+      groupsUpdated: plan.groupCountUpdates.length,
+      overCapacityGroups: plan.overCapacityGroups,
+      studentsWithoutGroup: plan.studentsWithoutGroup,
+    };
+  }, [user, userRole, deviceId, ensureDeviceRegisteredForWrite, writeAuditLog]);
+
   // First-run automatic seed of SecurityPolicy, Owner AuthorizedUser, G1/G2/G3, TuitionRates (when clean DB)
   const ensureInitialBootstrap = useCallback(
     async (options?: { throwOnError?: boolean }) => {
@@ -1060,12 +1283,30 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const email = (user.email || '').toLowerCase();
-      if (email !== OWNER_EMAIL) return;
+      if (email !== OWNER_EMAIL) {
+        if (userRole === 'owner') {
+          try {
+            await enrollCurrentDevice();
+            await reconcileGroupCountersFromFirestore({ logAudit: false });
+            initialBootstrapDoneRef.current = true;
+          } catch (err) {
+            console.error('Co-owner bootstrap warning:', err);
+          }
+        }
+        return;
+      }
 
       const task = (async () => {
         // 1. Ensure device doc exists FIRST (required by isActiveDevice() in rules)
         await enrollCurrentDevice();
-        const deviceSnap = await getDoc(doc(db, 'devices', deviceId));
+        if (!auth.currentUser) return;
+
+        let deviceSnap;
+        try {
+          deviceSnap = await getDoc(doc(db, 'devices', deviceId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
+        }
         if (!deviceSnap.exists()) {
           throw new Error("L'enregistrement de cet appareil dans Firestore n'a pas pu être confirmé.");
         }
@@ -1080,87 +1321,138 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
         // 2. Security Policy
         const secRef = doc(db, 'settings', 'security');
-        if (!(await getDoc(secRef)).exists()) {
-          await setDoc(secRef, {
-            tenantId: TENANT_ID,
-            ownerEmail: OWNER_EMAIL,
-            minAuthTimeSeconds: 0,
-            updatedBy: email,
-            deviceId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        let secSnap;
+        try {
+          secSnap = await getDoc(secRef);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, 'settings/security');
+        }
+        if (!secSnap.exists()) {
+          try {
+            await setDoc(secRef, {
+              tenantId: TENANT_ID,
+              ownerEmail: OWNER_EMAIL,
+              minAuthTimeSeconds: 0,
+              updatedBy: email,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, 'settings/security');
+          }
         }
 
         // 3. Owner AuthorizedUser
         const ownerRef = doc(db, 'authorizedUsers', OWNER_EMAIL);
-        if (!(await getDoc(ownerRef)).exists()) {
-          await setDoc(ownerRef, {
-            tenantId: TENANT_ID,
-            email: OWNER_EMAIL,
-            displayName: user.displayName || 'Propriétaire CAP SAVOIR',
-            role: 'owner',
-            status: 'active',
-            addedBy: OWNER_EMAIL,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        let ownerSnap;
+        try {
+          ownerSnap = await getDoc(ownerRef);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `authorizedUsers/${OWNER_EMAIL}`);
+        }
+        if (!ownerSnap.exists()) {
+          const safeDisplayName =
+            (user.displayName || 'Propriétaire CAP SAVOIR').trim().slice(0, 120) ||
+            'Propriétaire CAP SAVOIR';
+          try {
+            await setDoc(ownerRef, {
+              tenantId: TENANT_ID,
+              email: OWNER_EMAIL,
+              displayName: safeDisplayName,
+              role: 'owner',
+              status: 'active',
+              addedBy: OWNER_EMAIL,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.CREATE, `authorizedUsers/${OWNER_EMAIL}`);
+          }
         }
 
         // 4. Seed initial 9 TuitionRates if missing
         for (const lvl of ACADEMIC_LEVELS) {
           const rateId = `rate_${lvl}`;
           const rateRef = doc(db, 'tuitionRates', rateId);
-          if (!(await getDoc(rateRef)).exists()) {
-            await setDoc(rateRef, {
-              tenantId: TENANT_ID,
-              level: lvl,
-              monthlyAmount: INITIAL_TUITION_RATES[lvl],
-              effectiveFromDate: today,
-              updatedBy: email,
-              deviceId,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+          let rateSnap;
+          try {
+            rateSnap = await getDoc(rateRef);
+          } catch (err) {
+            handleFirestoreError(err, OperationType.GET, `tuitionRates/${rateId}`);
+          }
+          if (!rateSnap.exists()) {
+            try {
+              await setDoc(rateRef, {
+                tenantId: TENANT_ID,
+                level: lvl,
+                monthlyAmount: INITIAL_TUITION_RATES[lvl],
+                effectiveFromDate: today,
+                updatedBy: email,
+                deviceId,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (err) {
+              handleFirestoreError(err, OperationType.CREATE, `tuitionRates/${rateId}`);
+            }
           }
         }
 
         // 5. Seed G1, G2, G3 + initial groupScheduleHistory if missing
         for (const seed of INITIAL_GROUPS_SEED) {
           const grpRef = doc(db, 'groups', seed.id);
-          if (!(await getDoc(grpRef)).exists()) {
-            await setDoc(grpRef, {
-              tenantId: TENANT_ID,
-              code: seed.code,
-              name: seed.name,
-              levels: seed.levels,
-              capacity: seed.capacity,
-              activeStudentCount: 0,
-              room: seed.room,
-              activeDays: seed.activeDays,
-              startTime: seed.startTime,
-              endTime: seed.endTime,
-              effectiveFromDate: today,
-              isArchived: false,
-              deviceId,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            await setDoc(doc(db, 'groupScheduleHistory', `gsh_init_${seed.code}`), {
-              tenantId: TENANT_ID,
-              groupId: seed.id,
-              groupCode: seed.code,
-              days: seed.activeDays,
-              startTime: seed.startTime,
-              endTime: seed.endTime,
-              capacity: seed.capacity,
-              room: seed.room,
-              effectiveFromDate: today,
-              reason: 'Configuration initiale automatique CAP SAVOIR',
-              changedBy: email,
-              deviceId,
-              createdAt: serverTimestamp(),
-            });
+          let grpSnap;
+          try {
+            grpSnap = await getDoc(grpRef);
+          } catch (err) {
+            handleFirestoreError(err, OperationType.GET, `groups/${seed.id}`);
+          }
+          if (!grpSnap.exists()) {
+            try {
+              await setDoc(grpRef, {
+                tenantId: TENANT_ID,
+                code: seed.code,
+                name: seed.name,
+                levels: seed.levels,
+                capacity: seed.capacity,
+                activeStudentCount: 0,
+                room: seed.room,
+                activeDays: seed.activeDays,
+                startTime: seed.startTime,
+                endTime: seed.endTime,
+                effectiveFromDate: today,
+                isArchived: false,
+                deviceId,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (err) {
+              handleFirestoreError(err, OperationType.CREATE, `groups/${seed.id}`);
+            }
+            try {
+              await setDoc(doc(db, 'groupScheduleHistory', `gsh_init_${seed.code}`), {
+                tenantId: TENANT_ID,
+                groupId: seed.id,
+                groupCode: seed.code,
+                days: seed.activeDays,
+                startTime: seed.startTime,
+                endTime: seed.endTime,
+                capacity: seed.capacity,
+                room: seed.room,
+                effectiveFromDate: today,
+                reason: 'Configuration initiale automatique CAP SAVOIR',
+                changedBy: email,
+                deviceId,
+                createdAt: serverTimestamp(),
+              });
+            } catch (err) {
+              handleFirestoreError(
+                err,
+                OperationType.CREATE,
+                `groupScheduleHistory/gsh_init_${seed.code}`
+              );
+            }
           }
         }
 
@@ -1185,7 +1477,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
     },
-    [user, deviceId, enrollCurrentDevice, reconcileGroupCountersFromFirestore]
+    [user, userRole, deviceId, enrollCurrentDevice, reconcileGroupCountersFromFirestore]
   );
 
   useEffect(() => {
@@ -1324,6 +1616,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     subscribeCol<RateHistory>('rateHistory', setRateHistory);
     subscribeCol<Student>('students', setStudents);
     subscribeCol<Group>('groups', setGroups);
+    subscribeCol<GroupSeat>('groupSeats', setGroupSeats);
     subscribeCol<GroupScheduleHistory>('groupScheduleHistory', setGroupScheduleHistory);
     subscribeCol<GroupAssignment>('groupAssignments', setGroupAssignments);
     subscribeCol<CourseSession>('sessions', setSessions);
@@ -2028,8 +2321,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         padLength: 3,
       });
       const studentId = makeId('stu');
-
-      const studentObj: Student = {
+      const baseStudentObj: Student = {
         id: studentId,
         tenantId: TENANT_ID,
         matricule,
@@ -2041,6 +2333,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         level: input.level,
         status: input.status,
         groupId: input.groupId,
+        seatId: '',
+        seatNumber: 0,
         enrollmentDate: input.enrollmentDate,
         courseStartDate: input.courseStartDate,
         guardianName: input.guardianName.trim(),
@@ -2057,130 +2351,208 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const occupiesSeat = studentOccupiesGroupSeat(input.status);
       const actorEmail = user.email!.toLowerCase();
 
-      let usedLevelOverride = false;
-      let usedCapacityOverride = false;
-      let cleanedOverrideReason: string | undefined;
+      let finalStudentObj = baseStudentObj;
 
-      await runTransaction(db, async (tx) => {
-        const grpRef = doc(db, 'groups', input.groupId);
-        const grpSnap = await tx.get(grpRef);
-        if (!grpSnap.exists()) {
-          throw new Error('Le groupe sélectionné est introuvable.');
-        }
-        const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
-        const currentCount =
-          typeof liveGroup.activeStudentCount === 'number'
-            ? liveGroup.activeStudentCount
-            : fallbackGroupCount;
+      await reserveGroupSeatOptimistic({
+        runAttempt: async () => {
+          let latestSeats: GroupSeat[] = [];
+          if (occupiesSeat) {
+            try {
+              const seatsSnap = await getDocs(
+                query(
+                  collection(db, 'groupSeats'),
+                  where('tenantId', '==', TENANT_ID),
+                  where('groupId', '==', input.groupId)
+                )
+              );
+              latestSeats = seatsSnap.docs.map((d) => ({ ...(d.data() as GroupSeat), id: d.id }));
+            } catch {
+              latestSeats = groupSeats.filter((s) => s.groupId === input.groupId);
+            }
+          }
 
-        const placement = validateGroupPlacement({
-          level: input.level,
-          group: liveGroup,
-          activeMemberCount: currentCount,
-          occupiesSeat,
-          alreadyOccupiesSeatInGroup: false,
-          allowLevelOverride: input.levelOverride,
-          allowCapacityOverride: input.capacityOverride,
-          overrideReason: input.overrideReason,
-          userRole,
-        });
-        if (!placement.ok) {
-          throw new Error(placement.message);
-        }
+          await runTransaction(db, async (tx) => {
+            const grpRef = doc(db, 'groups', input.groupId);
+            const grpSnap = await tx.get(grpRef);
+            if (!grpSnap.exists()) {
+              throw new Error('Le groupe sélectionné est introuvable.');
+            }
+            const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
+            const currentCount =
+              typeof liveGroup.activeStudentCount === 'number'
+                ? liveGroup.activeStudentCount
+                : fallbackGroupCount;
+            const seatCount = latestSeats.filter((s) => s.occupied).length;
+            const effectiveMemberCount = Math.max(currentCount, seatCount);
 
-        usedLevelOverride = placement.usedLevelOverride;
-        usedCapacityOverride = placement.usedCapacityOverride;
-        cleanedOverrideReason = placement.cleanedOverrideReason;
+            const placement = validateGroupPlacement({
+              level: input.level,
+              group: liveGroup,
+              activeMemberCount: effectiveMemberCount,
+              occupiesSeat,
+              alreadyOccupiesSeatInGroup: false,
+              allowLevelOverride: input.levelOverride,
+              allowCapacityOverride: input.capacityOverride,
+              overrideReason: input.overrideReason,
+              userRole,
+            });
+            if (!placement.ok) {
+              throw new Error(placement.message);
+            }
 
-        const nextCount = occupiesSeat ? currentCount + 1 : currentCount;
-        if (occupiesSeat || typeof liveGroup.activeStudentCount !== 'number') {
-          tx.update(grpRef, {
-            activeStudentCount: nextCount,
-            deviceId,
-            updatedAt: serverTimestamp(),
+            let targetSeatId = '';
+            let targetSeatNumber = 0;
+            let isOverrideSeat = false;
+            let seatRef: ReturnType<typeof doc> | null = null;
+            let seatSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
+
+            if (occupiesSeat) {
+              const candidate = selectFreeSeatNumber({
+                groupId: input.groupId,
+                capacity: placement.effectiveCapacity,
+                existingSeats: latestSeats,
+                allowCapacityOverride: placement.usedCapacityOverride,
+                preferredStudentId: studentId,
+              });
+              if (!candidate) {
+                throw new Error(
+                  `Capacité maximale atteinte (${effectiveMemberCount}/${placement.effectiveCapacity}) dans le groupe ${liveGroup.code}.`
+                );
+              }
+              targetSeatId = candidate.seatId;
+              targetSeatNumber = candidate.seatNumber;
+              isOverrideSeat = candidate.isOverrideSeat;
+              seatRef = doc(db, 'groupSeats', targetSeatId);
+              seatSnap = await tx.get(seatRef);
+              if (seatSnap.exists() && (seatSnap.data() as GroupSeat).occupied) {
+                throw new Error(
+                  `ATOMIC_CONFLICT: La place n°${targetSeatNumber} vient d’être attribuée à un autre élève.`
+                );
+              }
+            }
+
+            const studentPayload: Student = {
+              ...baseStudentObj,
+              seatId: targetSeatId,
+              seatNumber: targetSeatNumber,
+            };
+            finalStudentObj = studentPayload;
+
+            if (occupiesSeat && seatRef) {
+              tx.set(
+                seatRef,
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  groupId: input.groupId,
+                  seatNumber: targetSeatNumber,
+                  occupied: true,
+                  studentId,
+                  isOverrideSeat,
+                  capacityOverrideReason: isOverrideSeat ? placement.cleanedOverrideReason : undefined,
+                  overrideAuthorizedBy: isOverrideSeat ? actorEmail : undefined,
+                  deviceId,
+                  createdAt: seatSnap?.exists()
+                    ? (seatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                    : serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+
+              tx.update(grpRef, {
+                activeStudentCount: currentCount + 1,
+                lastSeatMutationId: targetSeatId,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            tx.set(
+              doc(db, 'students', studentId),
+              stripUndefined({
+                ...studentPayload,
+                id: undefined,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+
+            const assignId = makeId('ga');
+            tx.set(
+              doc(db, 'groupAssignments', assignId),
+              stripUndefined({
+                tenantId: TENANT_ID,
+                studentId,
+                groupId: input.groupId,
+                groupCode: liveGroup.code || input.groupId,
+                startDate: input.courseStartDate,
+                reason:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? `Affectation initiale avec dérogation (${placement.cleanedOverrideReason})`
+                    : 'Affectation initiale à l’inscription',
+                levelOverride: placement.usedLevelOverride ? true : undefined,
+                capacityOverride: placement.usedCapacityOverride ? true : undefined,
+                studentLevelAtAssignment: placement.usedLevelOverride ? input.level : undefined,
+                overrideReason:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? placement.cleanedOverrideReason
+                    : undefined,
+                overrideAuthorizedBy:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? actorEmail
+                    : undefined,
+                changedBy: actorEmail,
+                deviceId,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+
+            if (placement.usedLevelOverride || placement.usedCapacityOverride) {
+              const overrideKinds = [
+                placement.usedLevelOverride ? `niveau (${input.level} -> ${liveGroup.code})` : null,
+                placement.usedCapacityOverride
+                  ? `capacité (${effectiveMemberCount + 1}/${placement.effectiveCapacity})`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' + ');
+
+              tx.set(
+                doc(db, 'auditLogs', makeId('log')),
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                  actorEmail,
+                  deviceId,
+                  targetCollection: 'groupAssignments',
+                  targetId: assignId,
+                  summary: `Dérogation ${overrideKinds} pour ${studentPayload.firstName} ${studentPayload.lastName} (${matricule})`,
+                  details: `Motif : ${placement.cleanedOverrideReason}`,
+                  createdAt: serverTimestamp(),
+                })
+              );
+            }
           });
-        }
-
-        tx.set(
-          doc(db, 'students', studentId),
-          stripUndefined({
-            ...studentObj,
-            id: undefined,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
-
-        const assignId = makeId('ga');
-        tx.set(
-          doc(db, 'groupAssignments', assignId),
-          stripUndefined({
-            tenantId: TENANT_ID,
-            studentId,
-            groupId: input.groupId,
-            groupCode: liveGroup.code || input.groupId,
-            startDate: input.courseStartDate,
-            reason:
-              usedLevelOverride || usedCapacityOverride
-                ? `Affectation initiale avec dérogation (${cleanedOverrideReason})`
-                : 'Affectation initiale à l’inscription',
-            levelOverride: usedLevelOverride ? true : undefined,
-            capacityOverride: usedCapacityOverride ? true : undefined,
-            studentLevelAtAssignment: usedLevelOverride ? input.level : undefined,
-            overrideReason:
-              usedLevelOverride || usedCapacityOverride ? cleanedOverrideReason : undefined,
-            overrideAuthorizedBy:
-              usedLevelOverride || usedCapacityOverride ? actorEmail : undefined,
-            changedBy: actorEmail,
-            deviceId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
-
-        if (usedLevelOverride || usedCapacityOverride) {
-          const overrideKinds = [
-            usedLevelOverride ? `niveau (${input.level} -> ${liveGroup.code})` : null,
-            usedCapacityOverride
-              ? `capacité (${currentCount + 1}/${placement.effectiveCapacity})`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(' + ');
-
-          tx.set(
-            doc(db, 'auditLogs', makeId('log')),
-            stripUndefined({
-              tenantId: TENANT_ID,
-              actionType: 'GROUP_PLACEMENT_OVERRIDE',
-              actorEmail,
-              deviceId,
-              targetCollection: 'groupAssignments',
-              targetId: assignId,
-              summary: `Dérogation ${overrideKinds} pour ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
-              details: `Motif : ${cleanedOverrideReason}`,
-              createdAt: serverTimestamp(),
-            })
-          );
-        }
+        },
       });
 
       await writeAuditLog({
         actionType: 'CREATE_STUDENT',
         targetCollection: 'students',
         targetId: studentId,
-        summary: `Inscription élève ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
+        summary: `Inscription élève ${finalStudentObj.firstName} ${finalStudentObj.lastName} (${matricule})`,
       });
 
       // Immediately generate any due cycle up to today Abidjan
-      await runBillingGenerationForStudentList([studentObj], invoices);
-      return studentObj;
+      await runBillingGenerationForStudentList([finalStudentObj], invoices);
+      return finalStudentObj;
     },
     [
       user,
       userRole,
       deviceId,
       students,
+      groupSeats,
       invoices,
       writeAuditLog,
       runBillingGenerationForStudentList,
@@ -2224,200 +2596,366 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const today = getCurrentAbidjanDate();
       const actorEmail = user.email!.toLowerCase();
-      const openAssignments = groupAssignments.filter(
-        (a) => a.studentId === studentId && !a.endDate
-      );
 
-      await runTransaction(db, async (tx) => {
-        // Lectures tx.get() obligatoires avant toute écriture
-        const stuRef = doc(db, 'students', studentId);
-        const stuSnap = await tx.get(stuRef);
-        if (!stuSnap.exists()) throw new Error('Élève introuvable.');
-        const livePrev = { ...(stuSnap.data() as Student), id: stuSnap.id };
-
-        const prevGroupId = livePrev.groupId;
-        const nextGroupId = merged.groupId;
-        const sameGroup = prevGroupId === nextGroupId;
-
-        const prevGrpRef = prevGroupId ? doc(db, 'groups', prevGroupId) : null;
-        const nextGrpRef = doc(db, 'groups', nextGroupId);
-
-        const prevGrpSnap = prevGrpRef ? await tx.get(prevGrpRef) : null;
-        const nextGrpSnap = sameGroup ? prevGrpSnap : await tx.get(nextGrpRef);
-        if (!nextGrpSnap || !nextGrpSnap.exists()) {
-          throw new Error('Le groupe sélectionné est introuvable.');
-        }
-
-        const openSnapshots = await Promise.all(
-          openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
+      // Fetch fresh open groupAssignments from Firestore (avoid stale React state)
+      let openAssignments: GroupAssignment[] = [];
+      try {
+        const gaSnap = await getDocs(
+          query(
+            collection(db, 'groupAssignments'),
+            where('tenantId', '==', TENANT_ID),
+            where('studentId', '==', studentId)
+          )
         );
-
-        const liveNextGroup = { ...(nextGrpSnap.data() as Group), id: nextGrpSnap.id };
-        const livePrevGroup =
-          prevGrpSnap && prevGrpSnap.exists()
-            ? { ...(prevGrpSnap.data() as Group), id: prevGrpSnap.id }
-            : null;
-
-        const wasOccupying = Boolean(prevGroupId && studentOccupiesGroupSeat(livePrev.status));
-        const willOccupy = Boolean(nextGroupId && studentOccupiesGroupSeat(merged.status));
-
-        const fallbackPrevCount = prevGroupId
-          ? countActiveStudentsInGroup(students, prevGroupId)
-          : 0;
-        const fallbackNextCount = countActiveStudentsInGroup(
-          students,
-          nextGroupId,
-          sameGroup ? undefined : studentId
+        openAssignments = gaSnap.docs
+          .map((d) => ({ ...(d.data() as GroupAssignment), id: d.id }))
+          .filter((a) => !a.endDate);
+      } catch {
+        openAssignments = groupAssignments.filter(
+          (a) => a.studentId === studentId && !a.endDate
         );
+      }
 
-        const prevGroupCount =
-          livePrevGroup && typeof livePrevGroup.activeStudentCount === 'number'
-            ? livePrevGroup.activeStudentCount
-            : fallbackPrevCount;
-        const nextGroupCount =
-          typeof liveNextGroup.activeStudentCount === 'number'
-            ? liveNextGroup.activeStudentCount
-            : fallbackNextCount;
-
-        const groupOrSeatOrLevelChanged =
-          !sameGroup ||
-          merged.level !== livePrev.level ||
-          (!wasOccupying && willOccupy);
-
-        let usedLevelOverride = false;
-        let usedCapacityOverride = false;
-        let cleanedOverrideReason: string | undefined;
-        let effectiveCapacity = liveNextGroup.capacity;
-
-        if (groupOrSeatOrLevelChanged) {
-          const placement = validateGroupPlacement({
-            level: merged.level,
-            group: liveNextGroup,
-            activeMemberCount: nextGroupCount,
-            occupiesSeat: willOccupy,
-            alreadyOccupiesSeatInGroup: sameGroup && wasOccupying,
-            allowLevelOverride: placementOverride?.levelOverride,
-            allowCapacityOverride: placementOverride?.capacityOverride,
-            overrideReason: placementOverride?.overrideReason,
-            userRole,
-          });
-          if (!placement.ok) {
-            throw new Error(placement.message);
-          }
-          usedLevelOverride = placement.usedLevelOverride;
-          usedCapacityOverride = placement.usedCapacityOverride;
-          cleanedOverrideReason = placement.cleanedOverrideReason;
-          effectiveCapacity = placement.effectiveCapacity;
-        }
-
-        // Écritures atomiques
-        if (sameGroup) {
-          const delta = (willOccupy ? 1 : 0) - (wasOccupying ? 1 : 0);
-          if (delta !== 0 || typeof liveNextGroup.activeStudentCount !== 'number') {
-            tx.update(nextGrpRef, {
-              activeStudentCount: Math.max(0, nextGroupCount + delta),
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } else {
-          if (prevGrpRef && prevGrpSnap?.exists()) {
-            const nextPrevCount = wasOccupying ? Math.max(0, prevGroupCount - 1) : prevGroupCount;
-            tx.update(prevGrpRef, {
-              activeStudentCount: nextPrevCount,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          }
-          const updatedNextCount = willOccupy ? nextGroupCount + 1 : nextGroupCount;
-          tx.update(nextGrpRef, {
-            activeStudentCount: updatedNextCount,
-            deviceId,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        tx.update(
-          stuRef,
-          stripUndefined({
-            ...merged,
-            id: undefined,
-            matricule: livePrev.matricule,
-            tenantId: TENANT_ID,
-            updatedAt: serverTimestamp(),
-          })
-        );
-
-        const shouldCreateNewAssignment =
-          !sameGroup || usedLevelOverride || usedCapacityOverride;
-        if (shouldCreateNewAssignment) {
-          for (const snapA of openSnapshots) {
-            if (!snapA.exists()) continue;
-            tx.update(snapA.ref, {
-              endDate: today,
-              reason:
-                groupTransferReason ||
-                cleanedOverrideReason ||
-                (sameGroup ? 'Changement de niveau avec dérogation' : 'Changement de groupe'),
-              changedBy: actorEmail,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
+      await reserveGroupSeatOptimistic({
+        runAttempt: async () => {
+          let latestNextSeats: GroupSeat[] = [];
+          try {
+            const seatsSnap = await getDocs(
+              query(
+                collection(db, 'groupSeats'),
+                where('tenantId', '==', TENANT_ID),
+                where('groupId', '==', merged.groupId)
+              )
+            );
+            latestNextSeats = seatsSnap.docs.map((d) => ({ ...(d.data() as GroupSeat), id: d.id }));
+          } catch {
+            latestNextSeats = groupSeats.filter((s) => s.groupId === merged.groupId);
           }
 
-          const newAssignId = makeId('ga');
-          tx.set(
-            doc(db, 'groupAssignments', newAssignId),
-            stripUndefined({
-              tenantId: TENANT_ID,
-              studentId,
-              groupId: nextGroupId,
-              groupCode: liveNextGroup.code || nextGroupId,
-              startDate: today,
-              reason:
-                usedLevelOverride || usedCapacityOverride
-                  ? `${groupTransferReason || 'Affectation'} (dérogation : ${cleanedOverrideReason})`
-                  : groupTransferReason || 'Changement de groupe',
-              levelOverride: usedLevelOverride ? true : undefined,
-              capacityOverride: usedCapacityOverride ? true : undefined,
-              studentLevelAtAssignment: usedLevelOverride ? merged.level : undefined,
-              overrideReason:
-                usedLevelOverride || usedCapacityOverride ? cleanedOverrideReason : undefined,
-              overrideAuthorizedBy:
-                usedLevelOverride || usedCapacityOverride ? actorEmail : undefined,
-              changedBy: actorEmail,
-              deviceId,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          );
+          await runTransaction(db, async (tx) => {
+            // Lectures tx.get() obligatoires avant toute écriture
+            const stuRef = doc(db, 'students', studentId);
+            const stuSnap = await tx.get(stuRef);
+            if (!stuSnap.exists()) throw new Error('Élève introuvable.');
+            const livePrev = { ...(stuSnap.data() as Student), id: stuSnap.id };
 
-          if (usedLevelOverride || usedCapacityOverride) {
-            const overrideKinds = [
-              usedLevelOverride ? `niveau (${merged.level} -> ${liveNextGroup.code})` : null,
-              usedCapacityOverride
-                ? `capacité (${nextGroupCount + (sameGroup && wasOccupying ? 0 : 1)}/${effectiveCapacity})`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' + ');
+            const prevGroupId = livePrev.groupId;
+            const nextGroupId = merged.groupId;
+            const sameGroup = prevGroupId === nextGroupId;
 
-            tx.set(
-              doc(db, 'auditLogs', makeId('log')),
-              stripUndefined({
+            const prevGrpRef = prevGroupId ? doc(db, 'groups', prevGroupId) : null;
+            const nextGrpRef = doc(db, 'groups', nextGroupId);
+
+            const prevGrpSnap = prevGrpRef ? await tx.get(prevGrpRef) : null;
+            const nextGrpSnap = sameGroup ? prevGrpSnap : await tx.get(nextGrpRef);
+            if (!nextGrpSnap || !nextGrpSnap.exists()) {
+              throw new Error('Le groupe sélectionné est introuvable.');
+            }
+
+            const openSnapshots = await Promise.all(
+              openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
+            );
+
+            const oldSeatRef = livePrev.seatId ? doc(db, 'groupSeats', livePrev.seatId) : null;
+            const oldSeatSnap = oldSeatRef ? await tx.get(oldSeatRef) : null;
+
+            const liveNextGroup = { ...(nextGrpSnap.data() as Group), id: nextGrpSnap.id };
+            const livePrevGroup =
+              prevGrpSnap && prevGrpSnap.exists()
+                ? { ...(prevGrpSnap.data() as Group), id: prevGrpSnap.id }
+                : null;
+
+            const wasOccupying = Boolean(prevGroupId && studentOccupiesGroupSeat(livePrev.status));
+            const willOccupy = Boolean(nextGroupId && studentOccupiesGroupSeat(merged.status));
+
+            const fallbackPrevCount = prevGroupId
+              ? countActiveStudentsInGroup(students, prevGroupId)
+              : 0;
+            const fallbackNextCount = countActiveStudentsInGroup(
+              students,
+              nextGroupId,
+              sameGroup ? undefined : studentId
+            );
+
+            const prevGroupCount =
+              livePrevGroup && typeof livePrevGroup.activeStudentCount === 'number'
+                ? livePrevGroup.activeStudentCount
+                : fallbackPrevCount;
+            const nextGroupCount =
+              typeof liveNextGroup.activeStudentCount === 'number'
+                ? liveNextGroup.activeStudentCount
+                : fallbackNextCount;
+            const seatCountNext = latestNextSeats.filter(
+              (s) => s.occupied && s.studentId !== studentId
+            ).length;
+            const effectiveNextCount = Math.max(
+              sameGroup && wasOccupying ? Math.max(0, nextGroupCount - 1) : nextGroupCount,
+              seatCountNext
+            );
+
+            const groupOrSeatOrLevelChanged =
+              !sameGroup ||
+              merged.level !== livePrev.level ||
+              (!wasOccupying && willOccupy);
+
+            let usedLevelOverride = false;
+            let usedCapacityOverride = false;
+            let cleanedOverrideReason: string | undefined;
+            let effectiveCapacity = getEffectiveGroupCapacity(liveNextGroup);
+
+            if (groupOrSeatOrLevelChanged) {
+              const placement = validateGroupPlacement({
+                level: merged.level,
+                group: liveNextGroup,
+                activeMemberCount:
+                  sameGroup && wasOccupying ? nextGroupCount : effectiveNextCount,
+                occupiesSeat: willOccupy,
+                alreadyOccupiesSeatInGroup: sameGroup && wasOccupying,
+                allowLevelOverride: placementOverride?.levelOverride,
+                allowCapacityOverride: placementOverride?.capacityOverride,
+                overrideReason: placementOverride?.overrideReason,
+                userRole,
+              });
+              if (!placement.ok) {
+                throw new Error(placement.message);
+              }
+              usedLevelOverride = placement.usedLevelOverride;
+              usedCapacityOverride = placement.usedCapacityOverride;
+              cleanedOverrideReason = placement.cleanedOverrideReason;
+              effectiveCapacity = placement.effectiveCapacity;
+            }
+
+            // Déterminer si l'élève garde sa place existante ou s'il en acquiert une nouvelle
+            const ownExistingSeatValid = Boolean(
+              willOccupy &&
+                sameGroup &&
+                wasOccupying &&
+                livePrev.seatId &&
+                oldSeatSnap?.exists() &&
+                (oldSeatSnap.data() as GroupSeat).occupied &&
+                (oldSeatSnap.data() as GroupSeat).studentId === studentId &&
+                (oldSeatSnap.data() as GroupSeat).groupId === nextGroupId
+            );
+
+            let targetSeatId = '';
+            let targetSeatNumber = 0;
+            let isOverrideSeat = false;
+            let newSeatRef: ReturnType<typeof doc> | null = null;
+            let newSeatSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
+
+            if (willOccupy) {
+              if (ownExistingSeatValid) {
+                targetSeatId = livePrev.seatId!;
+                targetSeatNumber =
+                  typeof livePrev.seatNumber === 'number' && livePrev.seatNumber >= 1
+                    ? livePrev.seatNumber
+                    : (oldSeatSnap!.data() as GroupSeat).seatNumber;
+              } else {
+                const candidate = selectFreeSeatNumber({
+                  groupId: nextGroupId,
+                  capacity: effectiveCapacity,
+                  existingSeats: latestNextSeats,
+                  allowCapacityOverride:
+                    Boolean(placementOverride?.capacityOverride && userRole === 'owner') ||
+                    (sameGroup && wasOccupying && userRole === 'owner'),
+                  preferredStudentId: studentId,
+                });
+                if (!candidate) {
+                  throw new Error(
+                    `Capacité maximale atteinte (${effectiveNextCount}/${effectiveCapacity}) dans le groupe ${liveNextGroup.code}.`
+                  );
+                }
+                targetSeatId = candidate.seatId;
+                targetSeatNumber = candidate.seatNumber;
+                isOverrideSeat = candidate.isOverrideSeat;
+
+                if (targetSeatId !== livePrev.seatId) {
+                  newSeatRef = doc(db, 'groupSeats', targetSeatId);
+                  newSeatSnap = await tx.get(newSeatRef);
+                  if (
+                    newSeatSnap.exists() &&
+                    (newSeatSnap.data() as GroupSeat).occupied &&
+                    (newSeatSnap.data() as GroupSeat).studentId !== studentId
+                  ) {
+                    throw new Error(
+                      `ATOMIC_CONFLICT: La place n°${targetSeatNumber} vient d’être attribuée à un autre élève.`
+                    );
+                  }
+                } else {
+                  newSeatRef = oldSeatRef;
+                  newSeatSnap = oldSeatSnap;
+                }
+              }
+            }
+
+            // Écritures atomiques (toutes les lectures tx.get() sont terminées)
+            const releasingOldSeat = Boolean(
+              oldSeatRef &&
+                oldSeatSnap?.exists() &&
+                (oldSeatSnap.data() as GroupSeat).occupied &&
+                (oldSeatSnap.data() as GroupSeat).studentId === studentId &&
+                (!willOccupy || targetSeatId !== livePrev.seatId)
+            );
+            if (releasingOldSeat && oldSeatRef && oldSeatSnap) {
+              const oldSeatData = oldSeatSnap.data() as GroupSeat & { createdAt?: unknown };
+              tx.set(oldSeatRef, {
                 tenantId: TENANT_ID,
-                actionType: 'GROUP_PLACEMENT_OVERRIDE',
-                actorEmail,
+                groupId: oldSeatData.groupId,
+                seatNumber: oldSeatData.seatNumber,
+                occupied: false,
+                studentId: '',
+                isOverrideSeat: false,
                 deviceId,
-                targetCollection: 'groupAssignments',
-                targetId: newAssignId,
-                summary: `Dérogation ${overrideKinds} pour ${merged.firstName} ${merged.lastName} (${merged.matricule})`,
-                details: `Motif : ${cleanedOverrideReason}`,
-                createdAt: serverTimestamp(),
+                createdAt: oldSeatData.createdAt || serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            if (willOccupy && !ownExistingSeatValid && newSeatRef) {
+              tx.set(
+                newSeatRef,
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  groupId: nextGroupId,
+                  seatNumber: targetSeatNumber,
+                  occupied: true,
+                  studentId,
+                  isOverrideSeat,
+                  capacityOverrideReason: isOverrideSeat
+                    ? cleanedOverrideReason || 'Dérogation ou migration place'
+                    : undefined,
+                  overrideAuthorizedBy: isOverrideSeat ? actorEmail : undefined,
+                  deviceId,
+                  createdAt: newSeatSnap?.exists()
+                    ? (newSeatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                    : serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+            }
+
+            if (sameGroup) {
+              const delta = (willOccupy ? 1 : 0) - (wasOccupying ? 1 : 0);
+              // Édition mineure (delta === 0) : ne jamais modifier groups/{groupId} pour éviter de bloquer les groupes en sureffectif
+              if (delta !== 0) {
+                const mutationSeatId = delta > 0 ? targetSeatId : livePrev.seatId;
+                tx.update(
+                  nextGrpRef,
+                  stripUndefined({
+                    activeStudentCount: Math.max(0, nextGroupCount + delta),
+                    lastSeatMutationId: mutationSeatId || undefined,
+                    deviceId,
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              }
+            } else {
+              if (prevGrpRef && prevGrpSnap?.exists() && wasOccupying) {
+                tx.update(
+                  prevGrpRef,
+                  stripUndefined({
+                    activeStudentCount: Math.max(0, prevGroupCount - 1),
+                    lastSeatMutationId: livePrev.seatId || undefined,
+                    deviceId,
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              }
+              if (willOccupy) {
+                tx.update(nextGrpRef, {
+                  activeStudentCount: nextGroupCount + 1,
+                  lastSeatMutationId: targetSeatId,
+                  deviceId,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+
+            tx.update(
+              stuRef,
+              stripUndefined({
+                ...merged,
+                id: undefined,
+                matricule: livePrev.matricule,
+                seatId: willOccupy ? targetSeatId : '',
+                seatNumber: willOccupy ? targetSeatNumber : 0,
+                tenantId: TENANT_ID,
+                updatedAt: serverTimestamp(),
               })
             );
-          }
-        }
+
+            const shouldCreateNewAssignment =
+              !sameGroup || usedLevelOverride || usedCapacityOverride;
+            if (shouldCreateNewAssignment) {
+              for (const snapA of openSnapshots) {
+                if (!snapA.exists()) continue;
+                tx.update(snapA.ref, {
+                  endDate: today,
+                  reason:
+                    groupTransferReason ||
+                    cleanedOverrideReason ||
+                    (sameGroup ? 'Changement de niveau avec dérogation' : 'Changement de groupe'),
+                  changedBy: actorEmail,
+                  deviceId,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
+              const newAssignId = makeId('ga');
+              tx.set(
+                doc(db, 'groupAssignments', newAssignId),
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  studentId,
+                  groupId: nextGroupId,
+                  groupCode: liveNextGroup.code || nextGroupId,
+                  startDate: today,
+                  reason:
+                    usedLevelOverride || usedCapacityOverride
+                      ? `${groupTransferReason || 'Affectation'} (dérogation : ${cleanedOverrideReason})`
+                      : groupTransferReason || 'Changement de groupe',
+                  levelOverride: usedLevelOverride ? true : undefined,
+                  capacityOverride: usedCapacityOverride ? true : undefined,
+                  studentLevelAtAssignment: usedLevelOverride ? merged.level : undefined,
+                  overrideReason:
+                    usedLevelOverride || usedCapacityOverride ? cleanedOverrideReason : undefined,
+                  overrideAuthorizedBy:
+                    usedLevelOverride || usedCapacityOverride ? actorEmail : undefined,
+                  changedBy: actorEmail,
+                  deviceId,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+
+              if (usedLevelOverride || usedCapacityOverride) {
+                const overrideKinds = [
+                  usedLevelOverride ? `niveau (${merged.level} -> ${liveNextGroup.code})` : null,
+                  usedCapacityOverride
+                    ? `capacité (${effectiveNextCount + 1}/${effectiveCapacity})`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' + ');
+
+                tx.set(
+                  doc(db, 'auditLogs', makeId('log')),
+                  stripUndefined({
+                    tenantId: TENANT_ID,
+                    actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                    actorEmail,
+                    deviceId,
+                    targetCollection: 'groupAssignments',
+                    targetId: newAssignId,
+                    summary: `Dérogation ${overrideKinds} pour ${merged.firstName} ${merged.lastName} (${merged.matricule})`,
+                    details: `Motif : ${cleanedOverrideReason}`,
+                    createdAt: serverTimestamp(),
+                  })
+                );
+              }
+            }
+          });
+        },
       });
 
       await writeAuditLog({
@@ -2440,6 +2978,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       userRole,
       deviceId,
       students,
+      groupSeats,
       groupAssignments,
       invoices,
       ensureDeviceRegisteredForWrite,
@@ -2459,9 +2998,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const current = students.find((s) => s.id === input.studentId);
       if (!current) throw new Error('Élève introuvable.');
 
-      const openAssignments = groupAssignments.filter(
-        (a) => a.studentId === input.studentId && !a.endDate
-      );
+      let openAssignments: GroupAssignment[] = [];
+      try {
+        const gaSnap = await getDocs(
+          query(
+            collection(db, 'groupAssignments'),
+            where('tenantId', '==', TENANT_ID),
+            where('studentId', '==', input.studentId)
+          )
+        );
+        openAssignments = gaSnap.docs
+          .map((d) => ({ ...(d.data() as GroupAssignment), id: d.id }))
+          .filter((a) => !a.endDate);
+      } catch {
+        openAssignments = groupAssignments.filter(
+          (a) => a.studentId === input.studentId && !a.endDate
+        );
+      }
       const actorEmail = user.email!.toLowerCase();
 
       await runTransaction(db, async (tx) => {
@@ -2472,9 +3025,30 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
         const grpRef = liveStu.groupId ? doc(db, 'groups', liveStu.groupId) : null;
         const grpSnap = grpRef ? await tx.get(grpRef) : null;
+        const oldSeatRef = liveStu.seatId ? doc(db, 'groupSeats', liveStu.seatId) : null;
+        const oldSeatSnap = oldSeatRef ? await tx.get(oldSeatRef) : null;
         const openSnaps = await Promise.all(
           openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
         );
+
+        let releasedSeatId: string | undefined;
+        if (oldSeatRef && oldSeatSnap?.exists()) {
+          const oldSeatData = oldSeatSnap.data() as GroupSeat & { createdAt?: unknown };
+          if (oldSeatData.occupied && oldSeatData.studentId === input.studentId) {
+            tx.set(oldSeatRef, {
+              tenantId: TENANT_ID,
+              groupId: oldSeatData.groupId,
+              seatNumber: oldSeatData.seatNumber,
+              occupied: false,
+              studentId: '',
+              isOverrideSeat: false,
+              deviceId,
+              createdAt: oldSeatData.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            releasedSeatId = oldSeatRef.id;
+          }
+        }
 
         if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
           const liveGrp = grpSnap.data() as Group;
@@ -2482,15 +3056,21 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             typeof liveGrp.activeStudentCount === 'number'
               ? liveGrp.activeStudentCount
               : countActiveStudentsInGroup(students, liveStu.groupId);
-          tx.update(grpRef, {
-            activeStudentCount: Math.max(0, baseCount - 1),
-            deviceId,
-            updatedAt: serverTimestamp(),
-          });
+          tx.update(
+            grpRef,
+            stripUndefined({
+              activeStudentCount: Math.max(0, baseCount - 1),
+              lastSeatMutationId: releasedSeatId || liveStu.seatId || undefined,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            })
+          );
         }
 
         tx.update(stuRef, {
           status: 'parti',
+          seatId: '',
+          seatNumber: 0,
           effectiveDepartureDate: input.effectiveDepartureDate,
           departureReason: input.departureReason.trim() || 'Départ déclaré',
           deviceId,
@@ -2537,182 +3117,306 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const today = getCurrentAbidjanDate();
       const actorEmail = user.email!.toLowerCase();
-      const openAssignments = groupAssignments.filter(
-        (a) => a.studentId === studentId && !a.endDate
-      );
 
-      await runTransaction(db, async (tx) => {
-        const stuRef = doc(db, 'students', studentId);
-        const stuSnap = await tx.get(stuRef);
-        if (!stuSnap.exists()) throw new Error('Élève introuvable.');
-        const liveStu = { ...(stuSnap.data() as Student), id: stuSnap.id };
-
-        const targetGroupId = archive
-          ? liveStu.groupId
-          : placementOptions?.targetGroupId || liveStu.groupId;
-
-        if (!archive && !targetGroupId) {
-          throw new Error('Veuillez sélectionner un groupe compatible pour réactiver cet élève.');
-        }
-
-        const grpRef = targetGroupId ? doc(db, 'groups', targetGroupId) : null;
-        const grpSnap = grpRef ? await tx.get(grpRef) : null;
-        const openSnapshots = await Promise.all(
-          openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
+      let openAssignments: GroupAssignment[] = [];
+      try {
+        const gaSnap = await getDocs(
+          query(
+            collection(db, 'groupAssignments'),
+            where('tenantId', '==', TENANT_ID),
+            where('studentId', '==', studentId)
+          )
         );
+        openAssignments = gaSnap.docs
+          .map((d) => ({ ...(d.data() as GroupAssignment), id: d.id }))
+          .filter((a) => !a.endDate);
+      } catch {
+        openAssignments = groupAssignments.filter(
+          (a) => a.studentId === studentId && !a.endDate
+        );
+      }
 
-        if (archive) {
-          if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
-            const liveGrp = grpSnap.data() as Group;
-            const baseCount =
-              typeof liveGrp.activeStudentCount === 'number'
-                ? liveGrp.activeStudentCount
-                : countActiveStudentsInGroup(students, liveStu.groupId);
-            tx.update(grpRef, {
-              activeStudentCount: Math.max(0, baseCount - 1),
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
+      await reserveGroupSeatOptimistic({
+        runAttempt: async () => {
+          const targetGroupHint = archive
+            ? current.groupId
+            : placementOptions?.targetGroupId || current.groupId;
+          let latestSeats: GroupSeat[] = [];
+          if (!archive && targetGroupHint) {
+            try {
+              const seatsSnap = await getDocs(
+                query(
+                  collection(db, 'groupSeats'),
+                  where('tenantId', '==', TENANT_ID),
+                  where('groupId', '==', targetGroupHint)
+                )
+              );
+              latestSeats = seatsSnap.docs.map((d) => ({ ...(d.data() as GroupSeat), id: d.id }));
+            } catch {
+              latestSeats = groupSeats.filter((s) => s.groupId === targetGroupHint);
+            }
           }
 
-          for (const snapA of openSnapshots) {
-            if (!snapA.exists()) continue;
-            tx.update(snapA.ref, {
-              endDate: today,
-              reason: 'Archivage dossier élève',
-              changedBy: actorEmail,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          }
+          await runTransaction(db, async (tx) => {
+            const stuRef = doc(db, 'students', studentId);
+            const stuSnap = await tx.get(stuRef);
+            if (!stuSnap.exists()) throw new Error('Élève introuvable.');
+            const liveStu = { ...(stuSnap.data() as Student), id: stuSnap.id };
 
-          tx.update(stuRef, {
-            preArchiveStatus: liveStu.status,
-            status: 'archive',
-            deviceId,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          if (!grpRef || !grpSnap || !grpSnap.exists()) {
-            throw new Error('Le groupe sélectionné est introuvable.');
-          }
-          const liveGrp = { ...(grpSnap.data() as Group), id: grpSnap.id };
-          const restoredStatus: StudentStatus =
-            liveStu.preArchiveStatus && liveStu.preArchiveStatus !== 'archive'
-              ? liveStu.preArchiveStatus
-              : 'actif';
-          const willOccupy = studentOccupiesGroupSeat(restoredStatus);
-          const wasOccupying = studentOccupiesGroupSeat(liveStu.status);
+            const targetGroupId = archive
+              ? liveStu.groupId
+              : placementOptions?.targetGroupId || liveStu.groupId;
 
-          const baseCount =
-            typeof liveGrp.activeStudentCount === 'number'
-              ? liveGrp.activeStudentCount
-              : countActiveStudentsInGroup(students, targetGroupId, studentId);
+            if (!archive && !targetGroupId) {
+              throw new Error('Veuillez sélectionner un groupe compatible pour réactiver cet élève.');
+            }
 
-          const placement = validateGroupPlacement({
-            level: liveStu.level,
-            group: liveGrp,
-            activeMemberCount: baseCount,
-            occupiesSeat: willOccupy,
-            alreadyOccupiesSeatInGroup: false,
-            allowLevelOverride: placementOptions?.levelOverride,
-            allowCapacityOverride: placementOptions?.capacityOverride,
-            overrideReason: placementOptions?.overrideReason,
-            userRole,
-          });
-          if (!placement.ok) {
-            throw new Error(placement.message);
-          }
-
-          if (willOccupy && !wasOccupying) {
-            tx.update(grpRef, {
-              activeStudentCount: baseCount + 1,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          } else if (typeof liveGrp.activeStudentCount !== 'number') {
-            tx.update(grpRef, {
-              activeStudentCount: baseCount,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          }
-
-          for (const snapA of openSnapshots) {
-            if (!snapA.exists()) continue;
-            tx.update(snapA.ref, {
-              endDate: today,
-              reason: 'Clôture avant réactivation',
-              changedBy: actorEmail,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-          }
-
-          const newAssignId = makeId('ga');
-          tx.set(
-            doc(db, 'groupAssignments', newAssignId),
-            stripUndefined({
-              tenantId: TENANT_ID,
-              studentId,
-              groupId: targetGroupId,
-              groupCode: liveGrp.code || targetGroupId,
-              startDate: today,
-              reason:
-                placement.usedLevelOverride || placement.usedCapacityOverride
-                  ? `Réactivation élève avec dérogation (${placement.cleanedOverrideReason})`
-                  : 'Réactivation dossier élève',
-              levelOverride: placement.usedLevelOverride ? true : undefined,
-              capacityOverride: placement.usedCapacityOverride ? true : undefined,
-              studentLevelAtAssignment: placement.usedLevelOverride ? liveStu.level : undefined,
-              overrideReason:
-                placement.usedLevelOverride || placement.usedCapacityOverride
-                  ? placement.cleanedOverrideReason
-                  : undefined,
-              overrideAuthorizedBy:
-                placement.usedLevelOverride || placement.usedCapacityOverride
-                  ? actorEmail
-                  : undefined,
-              changedBy: actorEmail,
-              deviceId,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          );
-
-          if (placement.usedLevelOverride || placement.usedCapacityOverride) {
-            const overrideKinds = [
-              placement.usedLevelOverride ? `niveau (${liveStu.level} -> ${liveGrp.code})` : null,
-              placement.usedCapacityOverride
-                ? `capacité (${baseCount + 1}/${placement.effectiveCapacity})`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' + ');
-
-            tx.set(
-              doc(db, 'auditLogs', makeId('log')),
-              stripUndefined({
-                tenantId: TENANT_ID,
-                actionType: 'GROUP_PLACEMENT_OVERRIDE',
-                actorEmail,
-                deviceId,
-                targetCollection: 'groupAssignments',
-                targetId: newAssignId,
-                summary: `Dérogation ${overrideKinds} à la réactivation de ${liveStu.firstName} ${liveStu.lastName} (${liveStu.matricule})`,
-                details: `Motif : ${placement.cleanedOverrideReason}`,
-                createdAt: serverTimestamp(),
-              })
+            const grpRef = targetGroupId ? doc(db, 'groups', targetGroupId) : null;
+            const grpSnap = grpRef ? await tx.get(grpRef) : null;
+            const oldSeatRef = liveStu.seatId ? doc(db, 'groupSeats', liveStu.seatId) : null;
+            const oldSeatSnap = oldSeatRef ? await tx.get(oldSeatRef) : null;
+            const openSnapshots = await Promise.all(
+              openAssignments.map((a) => tx.get(doc(db, 'groupAssignments', a.id)))
             );
-          }
 
-          tx.update(stuRef, {
-            status: restoredStatus,
-            groupId: targetGroupId,
-            deviceId,
-            updatedAt: serverTimestamp(),
+            if (archive) {
+              let releasedSeatId: string | undefined;
+              if (oldSeatRef && oldSeatSnap?.exists()) {
+                const oldSeatData = oldSeatSnap.data() as GroupSeat & { createdAt?: unknown };
+                if (oldSeatData.occupied && oldSeatData.studentId === studentId) {
+                  tx.set(oldSeatRef, {
+                    tenantId: TENANT_ID,
+                    groupId: oldSeatData.groupId,
+                    seatNumber: oldSeatData.seatNumber,
+                    occupied: false,
+                    studentId: '',
+                    isOverrideSeat: false,
+                    deviceId,
+                    createdAt: oldSeatData.createdAt || serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                  releasedSeatId = oldSeatRef.id;
+                }
+              }
+
+              if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
+                const liveGrp = grpSnap.data() as Group;
+                const baseCount =
+                  typeof liveGrp.activeStudentCount === 'number'
+                    ? liveGrp.activeStudentCount
+                    : countActiveStudentsInGroup(students, liveStu.groupId);
+                tx.update(
+                  grpRef,
+                  stripUndefined({
+                    activeStudentCount: Math.max(0, baseCount - 1),
+                    lastSeatMutationId: releasedSeatId || liveStu.seatId || undefined,
+                    deviceId,
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+              }
+
+              for (const snapA of openSnapshots) {
+                if (!snapA.exists()) continue;
+                tx.update(snapA.ref, {
+                  endDate: today,
+                  reason: 'Archivage dossier élève',
+                  changedBy: actorEmail,
+                  deviceId,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
+              tx.update(stuRef, {
+                preArchiveStatus: liveStu.status,
+                status: 'archive',
+                seatId: '',
+                seatNumber: 0,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              if (!grpRef || !grpSnap || !grpSnap.exists()) {
+                throw new Error('Le groupe sélectionné est introuvable.');
+              }
+              const liveGrp = { ...(grpSnap.data() as Group), id: grpSnap.id };
+              const restoredStatus: StudentStatus =
+                liveStu.preArchiveStatus && liveStu.preArchiveStatus !== 'archive'
+                  ? liveStu.preArchiveStatus
+                  : 'actif';
+              const willOccupy = studentOccupiesGroupSeat(restoredStatus);
+              const wasOccupying = studentOccupiesGroupSeat(liveStu.status);
+
+              const baseCount =
+                typeof liveGrp.activeStudentCount === 'number'
+                  ? liveGrp.activeStudentCount
+                  : countActiveStudentsInGroup(students, targetGroupId, studentId);
+              const seatCount = latestSeats.filter(
+                (s) => s.occupied && s.studentId !== studentId
+              ).length;
+              const effectiveMemberCount = Math.max(baseCount, seatCount);
+
+              const placement = validateGroupPlacement({
+                level: liveStu.level,
+                group: liveGrp,
+                activeMemberCount: effectiveMemberCount,
+                occupiesSeat: willOccupy,
+                alreadyOccupiesSeatInGroup: false,
+                allowLevelOverride: placementOptions?.levelOverride,
+                allowCapacityOverride: placementOptions?.capacityOverride,
+                overrideReason: placementOptions?.overrideReason,
+                userRole,
+              });
+              if (!placement.ok) {
+                throw new Error(placement.message);
+              }
+
+              let targetSeatId = '';
+              let targetSeatNumber = 0;
+              let isOverrideSeat = false;
+              let newSeatRef: ReturnType<typeof doc> | null = null;
+              let newSeatSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
+
+              if (willOccupy) {
+                const candidate = selectFreeSeatNumber({
+                  groupId: targetGroupId,
+                  capacity: placement.effectiveCapacity,
+                  existingSeats: latestSeats,
+                  allowCapacityOverride: placement.usedCapacityOverride,
+                  preferredStudentId: studentId,
+                });
+                if (!candidate) {
+                  throw new Error(
+                    `Capacité maximale atteinte (${effectiveMemberCount}/${placement.effectiveCapacity}) dans le groupe ${liveGrp.code}.`
+                  );
+                }
+                targetSeatId = candidate.seatId;
+                targetSeatNumber = candidate.seatNumber;
+                isOverrideSeat = candidate.isOverrideSeat;
+                newSeatRef = doc(db, 'groupSeats', targetSeatId);
+                newSeatSnap = await tx.get(newSeatRef);
+                if (
+                  newSeatSnap.exists() &&
+                  (newSeatSnap.data() as GroupSeat).occupied &&
+                  (newSeatSnap.data() as GroupSeat).studentId !== studentId
+                ) {
+                  throw new Error(
+                    `ATOMIC_CONFLICT: La place n°${targetSeatNumber} vient d’être attribuée à un autre élève.`
+                  );
+                }
+              }
+
+              if (willOccupy && newSeatRef) {
+                tx.set(
+                  newSeatRef,
+                  stripUndefined({
+                    tenantId: TENANT_ID,
+                    groupId: targetGroupId,
+                    seatNumber: targetSeatNumber,
+                    occupied: true,
+                    studentId,
+                    isOverrideSeat,
+                    capacityOverrideReason: isOverrideSeat
+                      ? placement.cleanedOverrideReason
+                      : undefined,
+                    overrideAuthorizedBy: isOverrideSeat ? actorEmail : undefined,
+                    deviceId,
+                    createdAt: newSeatSnap?.exists()
+                      ? (newSeatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                      : serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  })
+                );
+
+                if (!wasOccupying) {
+                  tx.update(grpRef, {
+                    activeStudentCount: baseCount + 1,
+                    lastSeatMutationId: targetSeatId,
+                    deviceId,
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              }
+
+              for (const snapA of openSnapshots) {
+                if (!snapA.exists()) continue;
+                tx.update(snapA.ref, {
+                  endDate: today,
+                  reason: 'Clôture avant réactivation',
+                  changedBy: actorEmail,
+                  deviceId,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
+              const newAssignId = makeId('ga');
+              tx.set(
+                doc(db, 'groupAssignments', newAssignId),
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  studentId,
+                  groupId: targetGroupId,
+                  groupCode: liveGrp.code || targetGroupId,
+                  startDate: today,
+                  reason:
+                    placement.usedLevelOverride || placement.usedCapacityOverride
+                      ? `Réactivation élève avec dérogation (${placement.cleanedOverrideReason})`
+                      : 'Réactivation dossier élève',
+                  levelOverride: placement.usedLevelOverride ? true : undefined,
+                  capacityOverride: placement.usedCapacityOverride ? true : undefined,
+                  studentLevelAtAssignment: placement.usedLevelOverride ? liveStu.level : undefined,
+                  overrideReason:
+                    placement.usedLevelOverride || placement.usedCapacityOverride
+                      ? placement.cleanedOverrideReason
+                      : undefined,
+                  overrideAuthorizedBy:
+                    placement.usedLevelOverride || placement.usedCapacityOverride
+                      ? actorEmail
+                      : undefined,
+                  changedBy: actorEmail,
+                  deviceId,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+
+              if (placement.usedLevelOverride || placement.usedCapacityOverride) {
+                const overrideKinds = [
+                  placement.usedLevelOverride ? `niveau (${liveStu.level} -> ${liveGrp.code})` : null,
+                  placement.usedCapacityOverride
+                    ? `capacité (${effectiveMemberCount + 1}/${placement.effectiveCapacity})`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' + ');
+
+                tx.set(
+                  doc(db, 'auditLogs', makeId('log')),
+                  stripUndefined({
+                    tenantId: TENANT_ID,
+                    actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                    actorEmail,
+                    deviceId,
+                    targetCollection: 'groupAssignments',
+                    targetId: newAssignId,
+                    summary: `Dérogation ${overrideKinds} à la réactivation de ${liveStu.firstName} ${liveStu.lastName} (${liveStu.matricule})`,
+                    details: `Motif : ${placement.cleanedOverrideReason}`,
+                    createdAt: serverTimestamp(),
+                  })
+                );
+              }
+
+              tx.update(stuRef, {
+                status: restoredStatus,
+                groupId: targetGroupId,
+                seatId: willOccupy ? targetSeatId : '',
+                seatNumber: willOccupy ? targetSeatNumber : 0,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            }
           });
-        }
+        },
       });
 
       await writeAuditLog({
@@ -2722,7 +3426,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `${archive ? 'Archivage' : 'Réactivation'} de ${current.firstName} ${current.lastName}`,
       });
     },
-    [user, userRole, deviceId, students, groupAssignments, ensureDeviceRegisteredForWrite, writeAuditLog]
+    [
+      user,
+      userRole,
+      deviceId,
+      students,
+      groupSeats,
+      groupAssignments,
+      ensureDeviceRegisteredForWrite,
+      writeAuditLog,
+    ]
   );
 
   // Groups & Schedule History
@@ -2820,11 +3533,18 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!user || !deviceId) throw new Error('Non authentifié.');
       await ensureDeviceRegisteredForWrite();
 
-      const [grpSnap, groupStudentsSnap] = await Promise.all([
+      const [grpSnap, groupStudentsSnap, groupSeatsSnap] = await Promise.all([
         getDoc(doc(db, 'groups', input.groupId)),
         getDocs(
           query(
             collection(db, 'students'),
+            where('tenantId', '==', TENANT_ID),
+            where('groupId', '==', input.groupId)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'groupSeats'),
             where('tenantId', '==', TENANT_ID),
             where('groupId', '==', input.groupId)
           )
@@ -2840,10 +3560,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         ...(d.data() as Student),
         id: d.id,
       }));
+      const liveSeatsInGroup = groupSeatsSnap.docs.map((d) => ({
+        ...(d.data() as GroupSeat),
+        id: d.id,
+      }));
       const occupiedFromStudents = countActiveStudentsInGroup(liveStudentsInGroup, input.groupId);
+      const occupiedFromSeats = liveSeatsInGroup.filter((s) => s.occupied).length;
       const occupiedFromCounter =
         typeof existing.activeStudentCount === 'number' ? existing.activeStudentCount : 0;
-      const effectiveOccupied = Math.max(occupiedFromStudents, occupiedFromCounter);
+      const effectiveOccupied = Math.max(occupiedFromStudents, occupiedFromSeats, occupiedFromCounter);
 
       if (input.capacity < existing.capacity && input.capacity < effectiveOccupied) {
         throw new Error(
@@ -2854,6 +3579,67 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         throw new Error(
           'La capacité par défaut est limitée à 20 élèves. Seul le propriétaire (owner) peut relever cette limite.'
         );
+      }
+
+      // Si la capacité est réduite et que des places occupées dépassent la nouvelle capacité, compacter atomiquement
+      if (input.capacity < existing.capacity && liveSeatsInGroup.length > 0) {
+        const compactionMoves = planCapacityReductionCompaction({
+          groupId: input.groupId,
+          newCapacity: input.capacity,
+          seats: liveSeatsInGroup,
+        });
+        for (const move of compactionMoves) {
+          await runTransaction(db, async (tx) => {
+            const fromRef = doc(db, 'groupSeats', move.fromSeat.id);
+            const toRef = doc(db, 'groupSeats', move.toSeatId);
+            const stuRef = doc(db, 'students', move.fromSeat.studentId);
+
+            const [fromSnap, toSnap, stuSnap] = await Promise.all([
+              tx.get(fromRef),
+              tx.get(toRef),
+              tx.get(stuRef),
+            ]);
+            if (!fromSnap.exists() || !stuSnap.exists()) return;
+            const liveFrom = fromSnap.data() as GroupSeat & { createdAt?: unknown };
+            if (!liveFrom.occupied || liveFrom.studentId !== move.fromSeat.studentId) return;
+            if (toSnap.exists() && (toSnap.data() as GroupSeat).occupied) {
+              throw new Error(
+                `Conflit lors du compactage des places vers le siège n°${move.toSeatNumber}.`
+              );
+            }
+
+            tx.set(fromRef, {
+              tenantId: TENANT_ID,
+              groupId: input.groupId,
+              seatNumber: liveFrom.seatNumber,
+              occupied: false,
+              studentId: '',
+              isOverrideSeat: false,
+              deviceId,
+              createdAt: liveFrom.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(toRef, {
+              tenantId: TENANT_ID,
+              groupId: input.groupId,
+              seatNumber: move.toSeatNumber,
+              occupied: true,
+              studentId: move.fromSeat.studentId,
+              isOverrideSeat: false,
+              deviceId,
+              createdAt: toSnap.exists()
+                ? (toSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                : serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.update(stuRef, {
+              seatId: move.toSeatId,
+              seatNumber: move.toSeatNumber,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          });
+        }
       }
 
       const batch = writeBatch(db);
@@ -2914,9 +3700,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (activeGroups.length === 0) return { count: 0, createdSessions: [] };
 
       const existingKeys = new Set(sessions.map((s) => `${s.groupId}_${s.date}`));
-      const createdList: CourseSession[] = [];
-      const batch = writeBatch(db);
+      const existingIds = new Set(sessions.map((s) => s.id));
+      try {
+        const liveSnap = await getDocs(
+          query(collection(db, 'sessions'), where('tenantId', '==', TENANT_ID))
+        );
+        liveSnap.forEach((docSnap) => {
+          const data = docSnap.data() as Partial<CourseSession>;
+          existingIds.add(docSnap.id);
+          if (data.groupId && data.date) {
+            existingKeys.add(`${data.groupId}_${data.date}`);
+          }
+        });
+      } catch {
+        // Fallback sur les séances déjà chargées en mémoire si la lecture réseau échoue
+      }
 
+      const createdList: CourseSession[] = [];
       const startMs = Date.parse(`${dateStart}T00:00:00Z`);
       const endMs = Date.parse(`${dateEnd}T00:00:00Z`);
       for (let ms = startMs; ms <= endMs; ms += 86_400_000) {
@@ -2928,9 +3728,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           const sched = resolveScheduleForDate(grp, groupScheduleHistory, isoDate);
           if (!sched.days.includes(dow)) continue;
           const key = `${grp.id}_${isoDate}`;
-          if (existingKeys.has(key)) continue;
-
           const sessionId = `sess_${grp.id}_${isoDate.replace(/-/g, '')}`;
+          if (existingKeys.has(key) || existingIds.has(sessionId)) continue;
+
           const newSession: CourseSession = {
             id: sessionId,
             tenantId: TENANT_ID,
@@ -2943,23 +3743,30 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             status: 'prevue',
             deviceId,
           };
-          batch.set(
-            doc(db, 'sessions', sessionId),
-            stripUndefined({
-              ...newSession,
-              id: undefined,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-          );
           existingKeys.add(key);
+          existingIds.add(sessionId);
           createdList.push(newSession);
         }
       }
 
       if (createdList.length > 0) {
         await ensureDeviceRegisteredForWrite();
-        await batch.commit();
+        for (let i = 0; i < createdList.length; i += 400) {
+          const chunk = createdList.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const newSession of chunk) {
+            batch.set(
+              doc(db, 'sessions', newSession.id),
+              stripUndefined({
+                ...newSession,
+                id: undefined,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+          await batch.commit();
+        }
       }
       return { count: createdList.length, createdSessions: createdList };
     },
@@ -3033,6 +3840,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       await ensureDeviceRegisteredForWrite();
       const sess = sessions.find((s) => s.id === input.sessionId);
       if (!sess) throw new Error('Séance introuvable.');
+      if (sess.status === 'annulee' && userRole !== 'owner') {
+        throw new Error('Seul le propriétaire (owner) peut modifier une séance déjà annulée.');
+      }
 
       if (input.status === 'reportee') {
         if (!input.rescheduledToDate) {
@@ -3107,7 +3917,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Séance ${sess.groupCode} (${sess.date}) -> ${input.status} (${input.reason})`,
       });
     },
-    [user, deviceId, sessions, ensureDeviceRegisteredForWrite, writeAuditLog]
+    [user, userRole, deviceId, sessions, ensureDeviceRegisteredForWrite, writeAuditLog]
   );
 
   const recordCenterClosure = useCallback(
@@ -3182,6 +3992,37 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!user || !deviceId) throw new Error('Non authentifié.');
       await verifyExpressGate();
 
+      // Fetch live student credits when credit is applied so concurrent or recent credits are never missed
+      const creditIdsToCheck = new Set<string>(
+        studentCredits
+          .filter(
+            (c) =>
+              c.studentId === payload.studentId &&
+              c.status === 'disponible' &&
+              c.remainingAmount > 0
+          )
+          .map((c) => c.id)
+      );
+      if (payload.creditToUse > 0) {
+        try {
+          const liveCredSnap = await getDocs(
+            query(
+              collection(db, 'studentCredits'),
+              where('tenantId', '==', TENANT_ID),
+              where('studentId', '==', payload.studentId)
+            )
+          );
+          liveCredSnap.forEach((docSnap) => {
+            const c = docSnap.data() as StudentCredit;
+            if (c.status === 'disponible' && c.remainingAmount > 0) {
+              creditIdsToCheck.add(docSnap.id);
+            }
+          });
+        } catch {
+          // Conserver les IDs connus si la requête préalable échoue
+        }
+      }
+
       const opRef = doc(db, 'operations', payload.operationId);
       const txResult = await runTransaction(db, async (tx) => {
         const existingOp = await tx.get(opRef);
@@ -3208,12 +4049,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           freshInvoices.push({ ...(invSnap.data() as Invoice), id: invSnap.id });
         }
 
-        const studentCreditsCandidates = studentCredits.filter(
-          (c) => c.studentId === payload.studentId && c.status === 'disponible' && c.remainingAmount > 0
-        );
         const freshCredits: StudentCredit[] = [];
-        for (const c of studentCreditsCandidates) {
-          const cSnap = await tx.get(doc(db, 'studentCredits', c.id));
+        for (const credId of creditIdsToCheck) {
+          const cSnap = await tx.get(doc(db, 'studentCredits', credId));
           if (cSnap.exists()) {
             freshCredits.push({ ...(cSnap.data() as StudentCredit), id: cSnap.id });
           }
@@ -3429,13 +4267,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           throw new Error('La séance sélectionnée est introuvable.');
         }
         const liveSess = sessSnap.data() as CourseSession;
+        if (liveSess.groupId !== payload.groupId) {
+          throw new Error('Incohérence séance/groupe : cette séance n’appartient pas au groupe sélectionné.');
+        }
         if (isFutureAttendanceDate(liveSess.date, getCurrentAbidjanDate())) {
           throw new Error(
             'Pointage impossible pour une séance à venir : la date de la séance est future (fuseau Abidjan).'
           );
         }
-        if (liveSess.status === 'annulee') {
-          throw new Error('Pointage impossible : cette séance a été annulée.');
+        if (liveSess.status === 'annulee' || liveSess.status === 'reportee') {
+          throw new Error('Pointage impossible : cette séance a été annulée ou reportée.');
         }
 
         if (!existingAttSnap.exists()) {
@@ -3990,15 +4831,22 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const incrementPaymentPrintCount = useCallback(
     async (paymentId: string) => {
       if (!user || !deviceId) return;
-      const p = payments.find((item) => item.id === paymentId);
-      if (!p) return;
-      await updateDoc(doc(db, 'payments', paymentId), {
-        printCount: p.printCount + 1,
-        deviceId,
-        updatedAt: serverTimestamp(),
+      await ensureDeviceRegisteredForWrite();
+      await runTransaction(db, async (tx) => {
+        const payRef = doc(db, 'payments', paymentId);
+        const paySnap = await tx.get(payRef);
+        if (!paySnap.exists()) return;
+        const fresh = paySnap.data() as Payment;
+        const currentCount =
+          typeof fresh.printCount === 'number' && fresh.printCount >= 1 ? fresh.printCount : 1;
+        tx.update(payRef, {
+          printCount: currentCount + 1,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        });
       });
     },
-    [user, deviceId, payments]
+    [user, deviceId, ensureDeviceRegisteredForWrite]
   );
 
   const recordRefund = useCallback(
@@ -4053,6 +4901,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         const paySnap = await tx.get(payRef);
         if (!paySnap.exists()) throw new Error('Paiement introuvable.');
         const freshPay = paySnap.data() as Payment;
+        if (freshPay.status !== 'valide') {
+          throw new Error('Impossible de rembourser un paiement déjà annulé.');
+        }
         if (freshPay.refundedAmount + input.amount > freshPay.amountCashReceived) {
           throw new Error('Dépassement du montant net encaissé.');
         }
@@ -4316,91 +5167,189 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         padLength: 4,
       });
 
-      let adjustmentType: FinancialAdjustment['adjustmentType'] = 'annulation_depense';
-      let amountDelta = 0;
-      let paymentCancelPlan: ReturnType<typeof computePaymentCancellationPlan> | null = null;
-      let cancelledPayment: Payment | null = null;
+      let linkedAllocsForTx: PaymentAllocation[] = [];
+      let candidateCreditIds = new Set<string>();
+      if (input.targetCollection === 'payments') {
+        const paySnap = await getDoc(doc(db, 'payments', input.targetId));
+        if (!paySnap.exists()) throw new Error('Paiement introuvable ou déjà annulé.');
+        const payData = paySnap.data() as Payment;
 
-      if (input.targetCollection === 'expenses') {
-        const exp = expenses.find((e) => e.id === input.targetId);
-        if (!exp || exp.status === 'annulee') throw new Error('Dépense introuvable ou déjà annulée.');
-        adjustmentType = 'annulation_depense';
-        amountDelta = exp.amount;
-      } else if (input.targetCollection === 'otherRevenues') {
-        const rev = otherRevenues.find((r) => r.id === input.targetId);
-        if (!rev || rev.status === 'annulee') throw new Error('Recette introuvable ou déjà annulée.');
-        adjustmentType = 'annulation_recette';
-        amountDelta = -rev.amount;
-      } else if (input.targetCollection === 'payments') {
-        const pay = payments.find((p) => p.id === input.targetId);
-        if (!pay) throw new Error('Paiement introuvable ou déjà annulé.');
-        paymentCancelPlan = computePaymentCancellationPlan({ payment: pay, studentCredits });
-        cancelledPayment = pay;
-        adjustmentType = 'annulation_paiement';
-        amountDelta = -pay.amountCashReceived;
+        const allocSnap = await getDocs(
+          query(
+            collection(db, 'paymentAllocations'),
+            where('tenantId', '==', TENANT_ID),
+            where('paymentId', '==', input.targetId)
+          )
+        );
+        linkedAllocsForTx = allocSnap.docs.map((d) => ({
+          ...(d.data() as PaymentAllocation),
+          id: d.id,
+        }));
+        if (linkedAllocsForTx.length === 0) {
+          linkedAllocsForTx = paymentAllocations.filter((a) => a.paymentId === input.targetId);
+        }
+
+        const credSnap = await getDocs(
+          query(
+            collection(db, 'studentCredits'),
+            where('tenantId', '==', TENANT_ID),
+            where('studentId', '==', payData.studentId)
+          )
+        );
+        credSnap.forEach((d) => candidateCreditIds.add(d.id));
+        for (const c of studentCredits) {
+          if (c.studentId === payData.studentId) candidateCreditIds.add(c.id);
+        }
       }
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'financialAdjustments', adjustmentId), {
-        tenantId: TENANT_ID,
-        reference,
-        targetCollection: input.targetCollection,
-        targetId: input.targetId,
-        adjustmentType,
-        amountDelta,
-        reason: input.reason.trim(),
-        authorEmail: user.email!.toLowerCase(),
-        deviceId,
-        createdAt: serverTimestamp(),
-      });
+      const txOutcome = await runTransaction(db, async (tx) => {
+        const targetRef = doc(db, input.targetCollection, input.targetId);
+        const targetSnap = await tx.get(targetRef);
+        if (!targetSnap.exists()) {
+          throw new Error('Écriture cible introuvable.');
+        }
 
-      const updatedInvoicesForStudent: Invoice[] = [];
-      if (input.targetCollection === 'payments' && cancelledPayment && paymentCancelPlan) {
-        batch.update(doc(db, 'payments', input.targetId), {
+        if (input.targetCollection === 'expenses') {
+          const exp = targetSnap.data() as Expense;
+          if (exp.status === 'annulee') {
+            throw new Error('Dépense introuvable ou déjà annulée.');
+          }
+          tx.set(doc(db, 'financialAdjustments', adjustmentId), {
+            tenantId: TENANT_ID,
+            reference,
+            targetCollection: input.targetCollection,
+            targetId: input.targetId,
+            adjustmentType: 'annulation_depense',
+            amountDelta: exp.amount,
+            reason: input.reason.trim(),
+            authorEmail: user.email!.toLowerCase(),
+            deviceId,
+            createdAt: serverTimestamp(),
+          });
+          tx.update(targetRef, {
+            status: 'annulee',
+            correctionRefId: adjustmentId,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          return { cancelledStudentId: null as string | null, updatedInvoicesForStudent: [] as Invoice[] };
+        }
+
+        if (input.targetCollection === 'otherRevenues') {
+          const rev = targetSnap.data() as OtherRevenue;
+          if (rev.status === 'annulee') {
+            throw new Error('Recette introuvable ou déjà annulée.');
+          }
+          tx.set(doc(db, 'financialAdjustments', adjustmentId), {
+            tenantId: TENANT_ID,
+            reference,
+            targetCollection: input.targetCollection,
+            targetId: input.targetId,
+            adjustmentType: 'annulation_recette',
+            amountDelta: -rev.amount,
+            reason: input.reason.trim(),
+            authorEmail: user.email!.toLowerCase(),
+            deviceId,
+            createdAt: serverTimestamp(),
+          });
+          tx.update(targetRef, {
+            status: 'annulee',
+            correctionRefId: adjustmentId,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          return { cancelledStudentId: null as string | null, updatedInvoicesForStudent: [] as Invoice[] };
+        }
+
+        // Paiement : lectures fraîches des échéances et crédits avant toute écriture
+        const freshPay: Payment = { ...(targetSnap.data() as Payment), id: targetSnap.id };
+        const freshInvoiceSnaps = new Map<string, Invoice>();
+        for (const alloc of linkedAllocsForTx) {
+          if (!freshInvoiceSnaps.has(alloc.invoiceId)) {
+            const invSnap = await tx.get(doc(db, 'invoices', alloc.invoiceId));
+            if (invSnap.exists()) {
+              freshInvoiceSnaps.set(alloc.invoiceId, { ...(invSnap.data() as Invoice), id: invSnap.id });
+            }
+          }
+        }
+        const freshCredits: StudentCredit[] = [];
+        for (const credId of candidateCreditIds) {
+          const cSnap = await tx.get(doc(db, 'studentCredits', credId));
+          if (cSnap.exists()) {
+            freshCredits.push({ ...(cSnap.data() as StudentCredit), id: cSnap.id });
+          }
+        }
+
+        const paymentCancelPlan = computePaymentCancellationPlan({
+          payment: freshPay,
+          studentCredits: freshCredits,
+        });
+
+        tx.set(doc(db, 'financialAdjustments', adjustmentId), {
+          tenantId: TENANT_ID,
+          reference,
+          targetCollection: input.targetCollection,
+          targetId: input.targetId,
+          adjustmentType: 'annulation_paiement',
+          amountDelta: -freshPay.amountCashReceived,
+          reason: input.reason.trim(),
+          authorEmail: user.email!.toLowerCase(),
+          deviceId,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.update(targetRef, {
           status: 'annule',
           correctionRefId: adjustmentId,
           deviceId,
           updatedAt: serverTimestamp(),
         });
-        // Reverse invoice allocations linked to this payment
-        const linkedAllocs = paymentAllocations.filter((a) => a.paymentId === input.targetId);
-        for (const alloc of linkedAllocs) {
-          const inv = invoices.find((i) => i.id === alloc.invoiceId);
-          if (inv) {
-            const newPaid = Math.max(0, inv.amountPaid - alloc.amountAllocated);
-            const newRem = inv.amountDue - newPaid;
-            const nextStatus = (newPaid === 0 ? 'non_payee' : 'partielle') as Invoice['status'];
-            batch.update(doc(db, 'invoices', inv.id), {
-              amountPaid: newPaid,
-              remainingAmount: newRem,
-              status: nextStatus,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
-            updatedInvoicesForStudent.push({
-              ...inv,
-              amountPaid: newPaid,
-              remainingAmount: newRem,
-              status: nextStatus,
-            });
-          }
+
+        const accumulatedReversedByInv = new Map<string, number>();
+        for (const alloc of linkedAllocsForTx) {
+          accumulatedReversedByInv.set(
+            alloc.invoiceId,
+            (accumulatedReversedByInv.get(alloc.invoiceId) || 0) + alloc.amountAllocated
+          );
         }
-        // Void unspent overpayment credits created by this payment
+
+        const updatedInvoicesForStudent: Invoice[] = [];
+        for (const [invId, reverseAmount] of accumulatedReversedByInv.entries()) {
+          const inv = freshInvoiceSnaps.get(invId);
+          if (!inv) continue;
+          const newPaid = Math.max(0, inv.amountPaid - reverseAmount);
+          const newRem = inv.amountDue - newPaid;
+          const nextStatus = (newPaid === 0 ? 'non_payee' : 'partielle') as Invoice['status'];
+          tx.update(doc(db, 'invoices', inv.id), {
+            amountPaid: newPaid,
+            remainingAmount: newRem,
+            status: nextStatus,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+          updatedInvoicesForStudent.push({
+            ...inv,
+            amountPaid: newPaid,
+            remainingAmount: newRem,
+            status: nextStatus,
+          });
+        }
+
         for (const credId of paymentCancelPlan.creditsToVoidIds) {
-          batch.update(doc(db, 'studentCredits', credId), {
+          tx.update(doc(db, 'studentCredits', credId), {
             remainingAmount: 0,
             status: 'epuise',
             deviceId,
             updatedAt: serverTimestamp(),
           });
         }
-        // Restore any prior student credit that was consumed by this payment
+
         if (paymentCancelPlan.creditAmountToRestore > 0) {
           const restoredCredId = makeId('cred');
-          batch.set(doc(db, 'studentCredits', restoredCredId), {
+          tx.set(doc(db, 'studentCredits', restoredCredId), {
             tenantId: TENANT_ID,
-            studentId: cancelledPayment.studentId,
-            sourcePaymentId: cancelledPayment.id,
+            studentId: freshPay.studentId,
+            sourcePaymentId: freshPay.id,
             initialAmount: paymentCancelPlan.creditAmountToRestore,
             remainingAmount: paymentCancelPlan.creditAmountToRestore,
             status: 'disponible',
@@ -4409,23 +5358,19 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             updatedAt: serverTimestamp(),
           });
         }
-      } else {
-        batch.update(doc(db, input.targetCollection, input.targetId), {
-          status: 'annulee',
-          correctionRefId: adjustmentId,
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
-      }
 
-      await batch.commit();
+        return {
+          cancelledStudentId: freshPay.studentId,
+          updatedInvoicesForStudent,
+        };
+      });
 
-      if (cancelledPayment) {
-        const stu = students.find((s) => s.id === cancelledPayment!.studentId);
+      if (txOutcome.cancelledStudentId) {
+        const stu = students.find((s) => s.id === txOutcome.cancelledStudentId);
         if (stu) {
           const mergedStudentInvoices = invoices
             .filter((i) => i.studentId === stu.id)
-            .map((i) => updatedInvoicesForStudent.find((u) => u.id === i.id) || i);
+            .map((i) => txOutcome.updatedInvoicesForStudent.find((u) => u.id === i.id) || i);
           await syncStudentStandingFromInvoices(stu, mergedStudentInvoices).catch(() => {});
         }
       }
@@ -4443,9 +5388,6 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       ensureDeviceRegisteredForWrite,
       verifyExpressGate,
       financialAdjustments,
-      expenses,
-      otherRevenues,
-      payments,
       studentCredits,
       paymentAllocations,
       invoices,
@@ -4839,253 +5781,329 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           : null;
 
       const actorEmail = user.email!.toLowerCase();
+      const occupiesSeat = studentOccupiesGroupSeat(input.status);
 
-      const txResult = await runTransaction(db, async (tx) => {
-        // Toutes les lectures tx.get() avant toute écriture
-        const prosSnap = await tx.get(prosRef);
-        const grpSnap = await tx.get(grpRef);
-        const detStuSnap = await tx.get(detStuRef);
-        const linkedStuSnap = linkedStuRef ? await tx.get(linkedStuRef) : null;
-
-        if (!prosSnap.exists()) {
-          throw new Error('Prospect introuvable.');
-        }
-        const livePros = { ...(prosSnap.data() as Prospect), id: prosSnap.id };
-        if (livePros.stage === 'converti' && livePros.convertedStudentId) {
-          throw new Error('Ce prospect a déjà été converti en élève.');
-        }
-
-        // Reprise idempotente si une conversion antérieure s'était arrêtée après création de l'élève
-        const alreadyCreatedSnap = detStuSnap.exists()
-          ? detStuSnap
-          : linkedStuSnap && linkedStuSnap.exists()
-            ? linkedStuSnap
-            : null;
-        if (alreadyCreatedSnap) {
-          const existingStu = {
-            ...(alreadyCreatedSnap.data() as Student),
-            id: alreadyCreatedSnap.id,
-          };
-          tx.update(prosRef, {
-            stage: 'converti',
-            convertedStudentId: existingStu.id,
-            deviceId,
-            updatedAt: serverTimestamp(),
-          });
-          tx.set(doc(db, 'auditLogs', makeId('log')), {
-            tenantId: TENANT_ID,
-            actionType: 'PROSPECT_CONVERSION_RESUMED',
-            actorEmail,
-            deviceId,
-            targetCollection: 'prospects',
-            targetId: livePros.id,
-            summary: `Reprise idempotente conversion prospect -> ${existingStu.firstName} ${existingStu.lastName} (${existingStu.matricule})`,
-            createdAt: serverTimestamp(),
-          });
-          return { student: existingStu, resumed: true };
-        }
-
-        if (!grpSnap.exists()) {
-          throw new Error('Le groupe sélectionné est introuvable.');
-        }
-        const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
-
-        const effectiveGuardianPhone = (input.guardianPhone || livePros.phone).trim();
-        const duplicate = findPotentialDuplicateStudent(knownStudents, {
-          firstName: livePros.firstName,
-          lastName: livePros.lastName,
-          guardianPhone: effectiveGuardianPhone,
-        });
-
-        const cleanedHomonymReason = (input.homonymReason || '').trim();
-        if (duplicate) {
-          if (!input.confirmHomonym) {
-            throw new Error(
-              `Doublon détecté : ${duplicate.firstName} ${duplicate.lastName} (${duplicate.matricule}) existe déjà avec ce numéro tuteur. Veuillez confirmer explicitement qu’il s’agit d’un homonyme avant de convertir.`
-            );
+      const txResult = await reserveGroupSeatOptimistic({
+        runAttempt: async () => {
+          let latestSeats: GroupSeat[] = [];
+          if (occupiesSeat) {
+            try {
+              const seatsSnap = await getDocs(
+                query(
+                  collection(db, 'groupSeats'),
+                  where('tenantId', '==', TENANT_ID),
+                  where('groupId', '==', input.groupId)
+                )
+              );
+              latestSeats = seatsSnap.docs.map((d) => ({ ...(d.data() as GroupSeat), id: d.id }));
+            } catch {
+              latestSeats = groupSeats.filter((s) => s.groupId === input.groupId);
+            }
           }
-          if (cleanedHomonymReason.length < 3) {
-            throw new Error(
-              'Veuillez saisir une justification (minimum 3 caractères) pour confirmer la création de cet homonyme.'
+
+          return runTransaction(db, async (tx) => {
+            // Toutes les lectures tx.get() avant toute écriture
+            const prosSnap = await tx.get(prosRef);
+            const grpSnap = await tx.get(grpRef);
+            const detStuSnap = await tx.get(detStuRef);
+            const linkedStuSnap = linkedStuRef ? await tx.get(linkedStuRef) : null;
+
+            if (!prosSnap.exists()) {
+              throw new Error('Prospect introuvable.');
+            }
+            const livePros = { ...(prosSnap.data() as Prospect), id: prosSnap.id };
+            if (livePros.stage === 'converti' && livePros.convertedStudentId) {
+              throw new Error('Ce prospect a déjà été converti en élève.');
+            }
+
+            // Reprise idempotente si une conversion antérieure s'était arrêtée après création de l'élève
+            const alreadyCreatedSnap = detStuSnap.exists()
+              ? detStuSnap
+              : linkedStuSnap && linkedStuSnap.exists()
+                ? linkedStuSnap
+                : null;
+            if (alreadyCreatedSnap) {
+              const existingStu = {
+                ...(alreadyCreatedSnap.data() as Student),
+                id: alreadyCreatedSnap.id,
+              };
+              tx.update(prosRef, {
+                stage: 'converti',
+                convertedStudentId: existingStu.id,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+              tx.set(doc(db, 'auditLogs', makeId('log')), {
+                tenantId: TENANT_ID,
+                actionType: 'PROSPECT_CONVERSION_RESUMED',
+                actorEmail,
+                deviceId,
+                targetCollection: 'prospects',
+                targetId: livePros.id,
+                summary: `Reprise idempotente conversion prospect -> ${existingStu.firstName} ${existingStu.lastName} (${existingStu.matricule})`,
+                createdAt: serverTimestamp(),
+              });
+              return { student: existingStu, resumed: true };
+            }
+
+            if (!grpSnap.exists()) {
+              throw new Error('Le groupe sélectionné est introuvable.');
+            }
+            const liveGroup = { ...(grpSnap.data() as Group), id: grpSnap.id };
+
+            const effectiveGuardianPhone = (input.guardianPhone || livePros.phone).trim();
+            const duplicate = findPotentialDuplicateStudent(knownStudents, {
+              firstName: livePros.firstName,
+              lastName: livePros.lastName,
+              guardianPhone: effectiveGuardianPhone,
+            });
+
+            const cleanedHomonymReason = (input.homonymReason || '').trim();
+            if (duplicate) {
+              if (!input.confirmHomonym) {
+                throw new Error(
+                  `Doublon détecté : ${duplicate.firstName} ${duplicate.lastName} (${duplicate.matricule}) existe déjà avec ce numéro tuteur. Veuillez confirmer explicitement qu’il s’agit d’un homonyme avant de convertir.`
+                );
+              }
+              if (cleanedHomonymReason.length < 3) {
+                throw new Error(
+                  'Veuillez saisir une justification (minimum 3 caractères) pour confirmer la création de cet homonyme.'
+                );
+              }
+            }
+
+            const fallbackGroupCount = countActiveStudentsInGroup(
+              knownStudents,
+              input.groupId,
+              deterministicStudentId
             );
-          }
-        }
+            const currentCount =
+              typeof liveGroup.activeStudentCount === 'number'
+                ? liveGroup.activeStudentCount
+                : fallbackGroupCount;
+            const seatCount = latestSeats.filter((s) => s.occupied).length;
+            const effectiveMemberCount = Math.max(currentCount, seatCount);
 
-        const fallbackGroupCount = countActiveStudentsInGroup(
-          knownStudents,
-          input.groupId,
-          deterministicStudentId
-        );
-        const currentCount =
-          typeof liveGroup.activeStudentCount === 'number'
-            ? liveGroup.activeStudentCount
-            : fallbackGroupCount;
-        const occupiesSeat = studentOccupiesGroupSeat(input.status);
+            const placement = validateGroupPlacement({
+              level: livePros.targetLevel,
+              group: liveGroup,
+              activeMemberCount: effectiveMemberCount,
+              occupiesSeat,
+              alreadyOccupiesSeatInGroup: false,
+              allowLevelOverride: input.levelOverride,
+              allowCapacityOverride: input.capacityOverride,
+              overrideReason: input.overrideReason,
+              userRole,
+            });
+            if (!placement.ok) {
+              throw new Error(placement.message);
+            }
 
-        const placement = validateGroupPlacement({
-          level: livePros.targetLevel,
-          group: liveGroup,
-          activeMemberCount: currentCount,
-          occupiesSeat,
-          alreadyOccupiesSeatInGroup: false,
-          allowLevelOverride: input.levelOverride,
-          allowCapacityOverride: input.capacityOverride,
-          overrideReason: input.overrideReason,
-          userRole,
-        });
-        if (!placement.ok) {
-          throw new Error(placement.message);
-        }
+            let targetSeatId = '';
+            let targetSeatNumber = 0;
+            let isOverrideSeat = false;
+            let seatRef: ReturnType<typeof doc> | null = null;
+            let seatSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
 
-        const year =
-          input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
-        const matricule = computeNextSequentialCode({
-          existingCodes: knownStudents.map((s) => s.matricule),
-          prefix: `CS-${year}-`,
-          padLength: 3,
-        });
+            if (occupiesSeat) {
+              const candidate = selectFreeSeatNumber({
+                groupId: input.groupId,
+                capacity: placement.effectiveCapacity,
+                existingSeats: latestSeats,
+                allowCapacityOverride: placement.usedCapacityOverride,
+                preferredStudentId: deterministicStudentId,
+              });
+              if (!candidate) {
+                throw new Error(
+                  `Capacité maximale atteinte (${effectiveMemberCount}/${placement.effectiveCapacity}) dans le groupe ${liveGroup.code}.`
+                );
+              }
+              targetSeatId = candidate.seatId;
+              targetSeatNumber = candidate.seatNumber;
+              isOverrideSeat = candidate.isOverrideSeat;
+              seatRef = doc(db, 'groupSeats', targetSeatId);
+              seatSnap = await tx.get(seatRef);
+              if (seatSnap.exists() && (seatSnap.data() as GroupSeat).occupied) {
+                throw new Error(
+                  `ATOMIC_CONFLICT: La place n°${targetSeatNumber} vient d’être attribuée à un autre élève.`
+                );
+              }
+            }
 
-        const studentObj: Student = {
-          id: deterministicStudentId,
-          tenantId: TENANT_ID,
-          matricule,
-          firstName: livePros.firstName.trim(),
-          lastName: livePros.lastName.trim(),
-          fullNameNormalized: normalizeName(livePros.firstName, livePros.lastName),
-          neighborhood: livePros.neighborhood?.trim() || undefined,
-          phone: livePros.phone?.trim() || undefined,
-          level: livePros.targetLevel,
-          status: input.status,
-          groupId: input.groupId,
-          enrollmentDate: input.enrollmentDate,
-          courseStartDate: input.courseStartDate,
-          guardianName: input.guardianName.trim(),
-          guardianPhone: effectiveGuardianPhone,
-          guardianRelation: input.guardianRelation?.trim() || undefined,
-          sourceProspectId: livePros.id,
-          notes: livePros.notes?.trim() || undefined,
-          deviceId,
-        };
+            const year =
+              input.enrollmentDate.slice(0, 4) || getCurrentAbidjanDate().slice(0, 4);
+            const matricule = computeNextSequentialCode({
+              existingCodes: knownStudents.map((s) => s.matricule),
+              prefix: `CS-${year}-`,
+              padLength: 3,
+            });
 
-        const nextCount = occupiesSeat ? currentCount + 1 : currentCount;
-        if (occupiesSeat || typeof liveGroup.activeStudentCount !== 'number') {
-          tx.update(grpRef, {
-            activeStudentCount: nextCount,
-            deviceId,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        tx.set(
-          detStuRef,
-          stripUndefined({
-            ...studentObj,
-            id: undefined,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
-
-        const assignId = makeId('ga');
-        tx.set(
-          doc(db, 'groupAssignments', assignId),
-          stripUndefined({
-            tenantId: TENANT_ID,
-            studentId: deterministicStudentId,
-            groupId: input.groupId,
-            groupCode: liveGroup.code || input.groupId,
-            startDate: input.courseStartDate,
-            reason:
-              placement.usedLevelOverride || placement.usedCapacityOverride
-                ? `Conversion prospect avec dérogation (${placement.cleanedOverrideReason})`
-                : 'Affectation initiale à la conversion du prospect',
-            levelOverride: placement.usedLevelOverride ? true : undefined,
-            capacityOverride: placement.usedCapacityOverride ? true : undefined,
-            studentLevelAtAssignment: placement.usedLevelOverride
-              ? livePros.targetLevel
-              : undefined,
-            overrideReason:
-              placement.usedLevelOverride || placement.usedCapacityOverride
-                ? placement.cleanedOverrideReason
-                : undefined,
-            overrideAuthorizedBy:
-              placement.usedLevelOverride || placement.usedCapacityOverride
-                ? actorEmail
-                : undefined,
-            changedBy: actorEmail,
-            deviceId,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
-
-        tx.update(prosRef, {
-          stage: 'converti',
-          convertedStudentId: deterministicStudentId,
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
-
-        tx.set(doc(db, 'auditLogs', makeId('log')), {
-          tenantId: TENANT_ID,
-          actionType: 'CONVERT_PROSPECT',
-          actorEmail,
-          deviceId,
-          targetCollection: 'students',
-          targetId: deterministicStudentId,
-          summary: `Conversion prospect -> élève ${studentObj.firstName} ${studentObj.lastName} (${matricule})`.slice(
-            0,
-            235
-          ),
-          createdAt: serverTimestamp(),
-        });
-
-        if (placement.usedLevelOverride || placement.usedCapacityOverride) {
-          const overrideKinds = [
-            placement.usedLevelOverride
-              ? `niveau (${livePros.targetLevel} -> ${liveGroup.code})`
-              : null,
-            placement.usedCapacityOverride
-              ? `capacité (${currentCount + 1}/${placement.effectiveCapacity})`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(' + ');
-
-          tx.set(
-            doc(db, 'auditLogs', makeId('log')),
-            stripUndefined({
+            const studentObj: Student = {
+              id: deterministicStudentId,
               tenantId: TENANT_ID,
-              actionType: 'GROUP_PLACEMENT_OVERRIDE',
-              actorEmail,
+              matricule,
+              firstName: livePros.firstName.trim(),
+              lastName: livePros.lastName.trim(),
+              fullNameNormalized: normalizeName(livePros.firstName, livePros.lastName),
+              neighborhood: livePros.neighborhood?.trim() || undefined,
+              phone: livePros.phone?.trim() || undefined,
+              level: livePros.targetLevel,
+              status: input.status,
+              groupId: input.groupId,
+              seatId: targetSeatId,
+              seatNumber: targetSeatNumber,
+              enrollmentDate: input.enrollmentDate,
+              courseStartDate: input.courseStartDate,
+              guardianName: input.guardianName.trim(),
+              guardianPhone: effectiveGuardianPhone,
+              guardianRelation: input.guardianRelation?.trim() || undefined,
+              sourceProspectId: livePros.id,
+              notes: livePros.notes?.trim() || undefined,
               deviceId,
-              targetCollection: 'groupAssignments',
-              targetId: assignId,
-              summary: `Dérogation ${overrideKinds} pour ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
-              details: `Motif : ${placement.cleanedOverrideReason}`,
-              createdAt: serverTimestamp(),
-            })
-          );
-        }
+            };
 
-        if (duplicate && input.confirmHomonym) {
-          tx.set(
-            doc(db, 'auditLogs', makeId('log')),
-            stripUndefined({
+            if (occupiesSeat && seatRef) {
+              tx.set(
+                seatRef,
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  groupId: input.groupId,
+                  seatNumber: targetSeatNumber,
+                  occupied: true,
+                  studentId: deterministicStudentId,
+                  isOverrideSeat,
+                  capacityOverrideReason: isOverrideSeat
+                    ? placement.cleanedOverrideReason
+                    : undefined,
+                  overrideAuthorizedBy: isOverrideSeat ? actorEmail : undefined,
+                  deviceId,
+                  createdAt: seatSnap?.exists()
+                    ? (seatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                    : serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              );
+
+              tx.update(grpRef, {
+                activeStudentCount: currentCount + 1,
+                lastSeatMutationId: targetSeatId,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            tx.set(
+              detStuRef,
+              stripUndefined({
+                ...studentObj,
+                id: undefined,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+
+            const assignId = makeId('ga');
+            tx.set(
+              doc(db, 'groupAssignments', assignId),
+              stripUndefined({
+                tenantId: TENANT_ID,
+                studentId: deterministicStudentId,
+                groupId: input.groupId,
+                groupCode: liveGroup.code || input.groupId,
+                startDate: input.courseStartDate,
+                reason:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? `Conversion prospect avec dérogation (${placement.cleanedOverrideReason})`
+                    : 'Affectation initiale à la conversion du prospect',
+                levelOverride: placement.usedLevelOverride ? true : undefined,
+                capacityOverride: placement.usedCapacityOverride ? true : undefined,
+                studentLevelAtAssignment: placement.usedLevelOverride
+                  ? livePros.targetLevel
+                  : undefined,
+                overrideReason:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? placement.cleanedOverrideReason
+                    : undefined,
+                overrideAuthorizedBy:
+                  placement.usedLevelOverride || placement.usedCapacityOverride
+                    ? actorEmail
+                    : undefined,
+                changedBy: actorEmail,
+                deviceId,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+
+            tx.update(prosRef, {
+              stage: 'converti',
+              convertedStudentId: deterministicStudentId,
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+
+            tx.set(doc(db, 'auditLogs', makeId('log')), {
               tenantId: TENANT_ID,
-              actionType: 'PROSPECT_CONVERT_HOMONYM_CONFIRMED',
+              actionType: 'CONVERT_PROSPECT',
               actorEmail,
               deviceId,
               targetCollection: 'students',
               targetId: deterministicStudentId,
-              summary: `Conversion prospect avec confirmation homonyme (${matricule} vs ${duplicate.matricule})`,
-              details: `Prospect ${livePros.id} -> Élève ${deterministicStudentId}. Motif : ${cleanedHomonymReason}`,
+              summary: `Conversion prospect -> élève ${studentObj.firstName} ${studentObj.lastName} (${matricule})`.slice(
+                0,
+                235
+              ),
               createdAt: serverTimestamp(),
-            })
-          );
-        }
+            });
 
-        return { student: studentObj, resumed: false };
+            if (placement.usedLevelOverride || placement.usedCapacityOverride) {
+              const overrideKinds = [
+                placement.usedLevelOverride
+                  ? `niveau (${livePros.targetLevel} -> ${liveGroup.code})`
+                  : null,
+                placement.usedCapacityOverride
+                  ? `capacité (${effectiveMemberCount + 1}/${placement.effectiveCapacity})`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' + ');
+
+              tx.set(
+                doc(db, 'auditLogs', makeId('log')),
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  actionType: 'GROUP_PLACEMENT_OVERRIDE',
+                  actorEmail,
+                  deviceId,
+                  targetCollection: 'groupAssignments',
+                  targetId: assignId,
+                  summary: `Dérogation ${overrideKinds} pour ${studentObj.firstName} ${studentObj.lastName} (${matricule})`,
+                  details: `Motif : ${placement.cleanedOverrideReason}`,
+                  createdAt: serverTimestamp(),
+                })
+              );
+            }
+
+            if (duplicate && input.confirmHomonym) {
+              tx.set(
+                doc(db, 'auditLogs', makeId('log')),
+                stripUndefined({
+                  tenantId: TENANT_ID,
+                  actionType: 'PROSPECT_CONVERT_HOMONYM_CONFIRMED',
+                  actorEmail,
+                  deviceId,
+                  targetCollection: 'students',
+                  targetId: deterministicStudentId,
+                  summary: `Conversion prospect avec confirmation homonyme (${matricule} vs ${duplicate.matricule})`,
+                  details: `Prospect ${livePros.id} -> Élève ${deterministicStudentId}. Motif : ${cleanedHomonymReason}`,
+                  createdAt: serverTimestamp(),
+                })
+              );
+            }
+
+            return { student: studentObj, resumed: false };
+          });
+        },
       });
 
       await runBillingGenerationForStudentList([txResult.student], invoices);
@@ -5096,6 +6114,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       userRole,
       deviceId,
       students,
+      groupSeats,
       invoices,
       ensureDeviceRegisteredForWrite,
       runBillingGenerationForStudentList,
@@ -5115,6 +6134,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       rateHistory: cleanList(rateHistory),
       students: cleanList(students),
       groups: cleanList(groups),
+      groupSeats: cleanList(groupSeats),
       groupScheduleHistory: cleanList(groupScheduleHistory),
       groupAssignments: cleanList(groupAssignments),
       sessions: cleanList(sessions),
@@ -5141,6 +6161,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     rateHistory,
     students,
     groups,
+    groupSeats,
     groupScheduleHistory,
     groupAssignments,
     sessions,
@@ -5340,10 +6361,25 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     return verifyBackupEnvelopeIntegrity(raw);
   }, []);
 
-  // Verified restore: safety backup first, immutable collections skip existing, mutable docs restored
+  // Verified restore: owner-only, pre-validated, safety backup first, immutable preserved, student<->seat paired
   const executeVerifiedRestore = useCallback(
     async (envelope: BackupEnvelope): Promise<RestoreComparisonSummary> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      const isOwnerAccount =
+        userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
+      if (!isOwnerAccount) {
+        throw new Error(
+          'La restauration d’une sauvegarde est strictement réservée au propriétaire (owner).'
+        );
+      }
+
+      const validation = validateAndNormalizeRestoreEnvelope(envelope);
+      if (!validation.ok) {
+        throw new Error(
+          `Sauvegarde invalide : ${validation.errors.slice(0, 3).join(' | ')}`
+        );
+      }
+
       await ensureDeviceRegisteredForWrite();
 
       // 1. Pre-restore safety snapshot (local download or Drive if active)
@@ -5369,6 +6405,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         );
       }
 
+      const normData = validation.normalizedData;
+      const actorEmail = user.email!.toLowerCase();
+
       const immutableCollections = new Set([
         'rateHistory',
         'groupScheduleHistory',
@@ -5383,7 +6422,6 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       const mutableCollectionsMap: Record<string, string> = {
         tuitionRates: 'tuitionRates',
-        students: 'students',
         groups: 'groups',
         groupAssignments: 'groupAssignments',
         sessions: 'sessions',
@@ -5400,8 +6438,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       let updatedCount = 0;
       let skippedImmutableCount = 0;
 
-      // Restore center settings if present
-      const csList = envelope.data.centerSettings || [];
+      // 2. Restore center settings if present
+      const csList = normData.centerSettings || [];
       if (csList.length > 0) {
         const cs = csList[0];
         const csRef = doc(db, 'settings', 'center');
@@ -5422,12 +6460,296 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         updatedCount += 1;
       }
 
-      const orderedRestoreKeys = [
-        'tuitionRates',
-        'rateHistory',
-        'groups',
+      // 3. Restore tuitionRates & rateHistory
+      for (const key of ['tuitionRates', 'rateHistory'] as const) {
+        const docs = normData[key] || [];
+        for (const rawDoc of docs) {
+          const docId = String(rawDoc.id || '');
+          if (!docId) continue;
+          const ref = doc(db, key, docId);
+          const snap = await getDoc(ref);
+          if (key === 'rateHistory' && snap.exists()) {
+            skippedImmutableCount += 1;
+            continue;
+          }
+          if (!snap.exists()) {
+            await setDoc(
+              ref,
+              stripUndefined({
+                ...rawDoc,
+                id: undefined,
+                tenantId: TENANT_ID,
+                deviceId,
+                createdAt: serverTimestamp(),
+                updatedAt: key === 'tuitionRates' ? serverTimestamp() : undefined,
+              })
+            );
+            insertedCount += 1;
+          } else {
+            await setDoc(
+              ref,
+              stripUndefined({
+                ...rawDoc,
+                id: undefined,
+                tenantId: TENANT_ID,
+                deviceId,
+                createdAt: snap.data().createdAt,
+                updatedAt: serverTimestamp(),
+              }),
+              { merge: true }
+            );
+            updatedCount += 1;
+          }
+        }
+      }
+
+      // 4. Plan student<->groupSeats pairing BEFORE writing groups/students
+      const restoredGroupsInput = (normData.groups || []).map((g) => ({
+        ...(g as unknown as Group),
+        id: String(g.id),
+      }));
+      const restoredStudentsInput = (normData.students || []).map((s) => ({
+        ...(s as unknown as Student),
+        id: String(s.id),
+      }));
+      const restoredSeatsInput = (normData.groupSeats || []).map((gs) => ({
+        ...(gs as unknown as GroupSeat),
+        id: String(gs.id),
+      }));
+
+      const migrationPlan = planGroupSeatsMigration({
+        groups: restoredGroupsInput,
+        students: restoredStudentsInput,
+        existingSeats: restoredSeatsInput,
+        overrideAuthorizedBy: actorEmail,
+      });
+      const plannedStuUpd = new Map(migrationPlan.studentUpdates.map((u) => [u.studentId, u]));
+      const plannedSeatByStu = new Map<string, (typeof migrationPlan.seatsToWrite)[number]>();
+      for (const sw of migrationPlan.seatsToWrite) {
+        if (sw.occupied && sw.studentId) plannedSeatByStu.set(sw.studentId, sw);
+      }
+      const existingSeatByStu = new Map<string, GroupSeat>();
+      for (const gs of restoredSeatsInput) {
+        if (gs.occupied && gs.studentId) existingSeatByStu.set(gs.studentId, gs);
+      }
+
+      // 5. Restore groups FIRST: if an existing group's live activeStudentCount > restored capacity,
+      // lower activeStudentCount first while keeping prev.capacity, then apply restored group capacity.
+      const finalCountByGroupId = new Map<string, number>();
+      for (const g of restoredGroupsInput) {
+        finalCountByGroupId.set(
+          g.id,
+          countActiveStudentsInGroup(restoredStudentsInput, g.id)
+        );
+      }
+
+      for (const rawGrp of normData.groups || []) {
+        const docId = String(rawGrp.id || '');
+        if (!docId) continue;
+        const grpRef = doc(db, 'groups', docId);
+        const grpSnap = await getDoc(grpRef);
+        const targetCount = finalCountByGroupId.get(docId) ?? 0;
+        const targetCapacity = Number(rawGrp.capacity || 20);
+
+        if (!grpSnap.exists()) {
+          await setDoc(
+            grpRef,
+            stripUndefined({
+              ...rawGrp,
+              id: undefined,
+              activeStudentCount: targetCount,
+              tenantId: TENANT_ID,
+              deviceId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          insertedCount += 1;
+        } else {
+          const existingData = grpSnap.data();
+          const prevActive =
+            typeof existingData.activeStudentCount === 'number'
+              ? existingData.activeStudentCount
+              : 0;
+          if (targetCapacity < prevActive) {
+            await updateDoc(grpRef, {
+              activeStudentCount: Math.min(targetCount, targetCapacity),
+              deviceId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await setDoc(
+            grpRef,
+            stripUndefined({
+              ...rawGrp,
+              id: undefined,
+              activeStudentCount: targetCount,
+              tenantId: TENANT_ID,
+              deviceId,
+              createdAt: existingData.createdAt,
+              updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+          updatedCount += 1;
+        }
+      }
+
+      // 6. Restore students paired atomically with their groupSeats (satisfies bidirectional existsAfter rules)
+      for (const rawStu of normData.students || []) {
+        const stuId = String(rawStu.id || '');
+        if (!stuId) continue;
+        const status = String(rawStu.status || '') as StudentStatus;
+        const occupies = studentOccupiesGroupSeat(status);
+        const stuUpd = plannedStuUpd.get(stuId);
+        const seatSpec = plannedSeatByStu.get(stuId) || existingSeatByStu.get(stuId);
+        const seatSpecId = seatSpec
+          ? 'seatId' in seatSpec
+            ? seatSpec.seatId
+            : seatSpec.id
+          : '';
+        const targetSeatId = occupies
+          ? stuUpd?.seatId || seatSpecId || String(rawStu.seatId || '')
+          : '';
+        const targetSeatNumber = occupies
+          ? stuUpd?.seatNumber ?? seatSpec?.seatNumber ?? Number(rawStu.seatNumber || 0)
+          : 0;
+
+        await runTransaction(db, async (tx) => {
+          const stuRef = doc(db, 'students', stuId);
+          const stuSnap = await tx.get(stuRef);
+          const livePrevStu = stuSnap.exists() ? (stuSnap.data() as Student) : null;
+
+          const oldSeatRef =
+            livePrevStu?.seatId && livePrevStu.seatId !== targetSeatId
+              ? doc(db, 'groupSeats', livePrevStu.seatId)
+              : null;
+          const oldSeatSnap = oldSeatRef ? await tx.get(oldSeatRef) : null;
+
+          const targetSeatRef = occupies && targetSeatId ? doc(db, 'groupSeats', targetSeatId) : null;
+          const targetSeatSnap = targetSeatRef ? await tx.get(targetSeatRef) : null;
+
+          if (oldSeatRef && oldSeatSnap?.exists()) {
+            const oldData = oldSeatSnap.data() as GroupSeat & { createdAt?: unknown };
+            if (oldData.occupied && oldData.studentId === stuId) {
+              tx.set(oldSeatRef, {
+                tenantId: TENANT_ID,
+                groupId: oldData.groupId,
+                seatNumber: oldData.seatNumber,
+                occupied: false,
+                studentId: '',
+                isOverrideSeat: false,
+                deviceId,
+                createdAt: oldData.createdAt || serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+
+          if (occupies && targetSeatRef && targetSeatNumber >= 1) {
+            const targetGroupId = String(rawStu.groupId || '');
+            const targetGrpObj = restoredGroupsInput.find((g) => g.id === targetGroupId);
+            const cap = getEffectiveGroupCapacity(targetGrpObj);
+            const isOver = targetSeatNumber > cap || Boolean((seatSpec as GroupSeat | undefined)?.isOverrideSeat);
+            tx.set(
+              targetSeatRef,
+              stripUndefined({
+                tenantId: TENANT_ID,
+                groupId: targetGroupId,
+                seatNumber: targetSeatNumber,
+                occupied: true,
+                studentId: stuId,
+                isOverrideSeat: isOver,
+                capacityOverrideReason: isOver
+                  ? (seatSpec as GroupSeat | undefined)?.capacityOverrideReason ||
+                    'Restauration sauvegarde historique'
+                  : undefined,
+                overrideAuthorizedBy: isOver ? actorEmail : undefined,
+                deviceId,
+                createdAt: targetSeatSnap?.exists()
+                  ? (targetSeatSnap.data() as { createdAt?: unknown }).createdAt || serverTimestamp()
+                  : serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+
+          const stuPayload = stripUndefined({
+            ...rawStu,
+            id: undefined,
+            seatId: targetSeatId,
+            seatNumber: targetSeatNumber,
+            tenantId: TENANT_ID,
+            deviceId,
+            createdAt: stuSnap.exists() ? stuSnap.data().createdAt : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (!stuSnap.exists()) {
+            tx.set(stuRef, stuPayload);
+            insertedCount += 1;
+          } else {
+            tx.set(stuRef, stuPayload, { merge: true });
+            updatedCount += 1;
+          }
+        });
+      }
+
+      // 6b. Release any orphan occupied groupSeats in Firestore whose seat/student pairing no longer matches
+      const expectedSeatHolder = new Map<string, string>();
+      for (const rawStu of normData.students || []) {
+        const stuId = String(rawStu.id || '');
+        const status = String(rawStu.status || '') as StudentStatus;
+        if (!stuId || !studentOccupiesGroupSeat(status)) continue;
+        const stuUpd = plannedStuUpd.get(stuId);
+        const seatSpec = plannedSeatByStu.get(stuId) || existingSeatByStu.get(stuId);
+        const seatSpecId = seatSpec
+          ? 'seatId' in seatSpec
+            ? seatSpec.seatId
+            : seatSpec.id
+          : '';
+        const targetSeatId = stuUpd?.seatId || seatSpecId || String(rawStu.seatId || '');
+        if (targetSeatId) expectedSeatHolder.set(targetSeatId, stuId);
+      }
+      const liveSeatsSnap = await getDocs(
+        query(collection(db, 'groupSeats'), where('tenantId', '==', TENANT_ID))
+      );
+      for (const seatDoc of liveSeatsSnap.docs) {
+        const seatData = seatDoc.data() as GroupSeat & { createdAt?: unknown };
+        if (!seatData.occupied) continue;
+        const expectedHolder = expectedSeatHolder.get(seatDoc.id);
+        if (expectedHolder && expectedHolder === seatData.studentId) continue;
+
+        await runTransaction(db, async (tx) => {
+          const sSnap = await tx.get(seatDoc.ref);
+          if (!sSnap.exists()) return;
+          const liveSeat = sSnap.data() as GroupSeat & { createdAt?: unknown };
+          if (!liveSeat.occupied) return;
+          const holderRef = liveSeat.studentId ? doc(db, 'students', liveSeat.studentId) : null;
+          const holderSnap = holderRef ? await tx.get(holderRef) : null;
+          const holderStillOccupies =
+            holderSnap?.exists() &&
+            studentOccupiesGroupSeat((holderSnap.data() as Student).status) &&
+            (holderSnap.data() as Student).seatId === seatDoc.id;
+          if (!holderStillOccupies) {
+            tx.set(seatDoc.ref, {
+              tenantId: TENANT_ID,
+              groupId: liveSeat.groupId,
+              seatNumber: liveSeat.seatNumber,
+              occupied: false,
+              studentId: '',
+              isOverrideSeat: false,
+              deviceId,
+              createdAt: liveSeat.createdAt || serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+      }
+
+      // 7. Restore remaining collections in deterministic dependency order
+      const remainingRestoreKeys = [
         'groupScheduleHistory',
-        'students',
         'groupAssignments',
         'sessions',
         'attendances',
@@ -5446,8 +6768,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'parentReminders',
       ] as const;
 
-      for (const key of orderedRestoreKeys) {
-        const docs = envelope.data[key];
+      const restoredSessionsStatus = new Map<string, string>(
+        (normData.sessions || []).map((s) => [String(s.id), String(s.status)])
+      );
+
+      for (const key of remainingRestoreKeys) {
+        const docs = normData[key];
         if (!Array.isArray(docs)) continue;
         const colName = mutableCollectionsMap[key] || (immutableCollections.has(key) ? key : null);
         if (!colName) continue;
@@ -5456,6 +6782,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         for (const rawDoc of docs) {
           const docId = String(rawDoc.id || '');
           if (!docId) continue;
+
+          if (colName === 'attendances') {
+            const sessStatus = restoredSessionsStatus.get(String(rawDoc.sessionId || ''));
+            if (sessStatus === 'annulee' || sessStatus === 'reportee') {
+              skippedImmutableCount += 1;
+              continue;
+            }
+          }
+
           const ref = doc(db, colName, docId);
           const snap = await getDoc(ref);
 
@@ -5472,7 +6807,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               skippedImmutableCount += 1;
               continue;
             }
-            if (existingData.status === 'validee' && rawDoc.status === 'annulee' && rawDoc.correctionRefId) {
+            if (
+              existingData.status === 'validee' &&
+              rawDoc.status === 'annulee' &&
+              rawDoc.correctionRefId
+            ) {
               await updateDoc(ref, {
                 status: 'annulee',
                 correctionRefId: rawDoc.correctionRefId,
@@ -5550,7 +6889,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 ? Number(existingData.version || 1) + 1
                 : rawDoc.version,
             createdAt: existingData.createdAt,
-          updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
+            updatedAt: hasUpdatedAt ? serverTimestamp() : undefined,
           });
           await setDoc(ref, cleaned, { merge: true });
           updatedCount += 1;
@@ -5566,8 +6905,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         summary: `Restauration vérifiée SHA-256 : +${insertedCount} créés, ${updatedCount} restaurés, ${skippedImmutableCount} immuables préservés`,
       });
 
-      const restoredStudents = envelope.data.students || [];
-      const restoredPayments = (envelope.data.payments || []) as Array<Record<string, unknown>>;
+      const restoredStudents = normData.students || [];
+      const restoredPayments = (normData.payments || []) as Array<Record<string, unknown>>;
       const totalPaymentsCashAfter = restoredPayments
         .filter((p) => p.status === 'valide')
         .reduce((acc, p) => acc + Number(p.amountCashReceived || 0), 0);
@@ -5584,6 +6923,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     },
     [
       user,
+      userRole,
       deviceId,
       ensureDeviceRegisteredForWrite,
       buildAllCollectionsPayload,
@@ -5884,8 +7224,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       'parentReminders',
       'groupAssignments',
       'groupScheduleHistory',
-      'groups',
       'students',
+      'groupSeats',
+      'groups',
       'rateHistory',
       'tuitionRates',
       'auditLogs',
@@ -6068,7 +7409,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
 
-      // 3. Transaction atomique unique : suppression de students/{studentId} + décrémentation de groups/{groupId}
+      // 3. Transaction atomique unique : libération groupSeats + suppression de students/{studentId} + décrémentation de groups/{groupId}
       let studentDeletedInTx = false;
       try {
         await runTransaction(db, async (tx) => {
@@ -6078,6 +7419,27 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
           const grpRef = liveStu.groupId ? doc(db, 'groups', liveStu.groupId) : null;
           const grpSnap = grpRef ? await tx.get(grpRef) : null;
+          const seatRef = liveStu.seatId ? doc(db, 'groupSeats', liveStu.seatId) : null;
+          const seatSnap = seatRef ? await tx.get(seatRef) : null;
+
+          let releasedSeatId: string | undefined;
+          if (seatRef && seatSnap?.exists()) {
+            const seatData = seatSnap.data() as GroupSeat & { createdAt?: unknown };
+            if (seatData.occupied && seatData.studentId === studentId) {
+              tx.set(seatRef, {
+                tenantId: TENANT_ID,
+                groupId: seatData.groupId,
+                seatNumber: seatData.seatNumber,
+                occupied: false,
+                studentId: '',
+                isOverrideSeat: false,
+                deviceId,
+                createdAt: seatData.createdAt || serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              releasedSeatId = seatRef.id;
+            }
+          }
 
           if (grpRef && grpSnap?.exists() && studentOccupiesGroupSeat(liveStu.status)) {
             const liveGrp = grpSnap.data() as Group;
@@ -6085,11 +7447,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               typeof liveGrp.activeStudentCount === 'number'
                 ? Math.max(0, liveGrp.activeStudentCount - 1)
                 : fallbackRemainingCount;
-            tx.update(grpRef, {
-              activeStudentCount: nextCount,
-              deviceId,
-              updatedAt: serverTimestamp(),
-            });
+            tx.update(
+              grpRef,
+              stripUndefined({
+                activeStudentCount: nextCount,
+                lastSeatMutationId: releasedSeatId || liveStu.seatId || undefined,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              })
+            );
           }
 
           tx.delete(stuRef);
@@ -6146,6 +7512,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     rateHistory,
     students,
     groups,
+    groupSeats,
     groupScheduleHistory,
     groupAssignments,
     sessions,
@@ -6214,6 +7581,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     executeVerifiedRestore,
     purgeAllOwnerWrittenData,
     deleteTestStudentCascade,
+    migrateGroupSeatsFromLegacy,
+    verifyGroupSeatsIntegrity,
   };
 
   return <CapSavoirContext.Provider value={value}>{children}</CapSavoirContext.Provider>;

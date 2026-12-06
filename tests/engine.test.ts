@@ -33,26 +33,38 @@ import {
   countActiveStudentsInGroup,
   DEFAULT_GROUP_CAPACITY,
   findPotentialDuplicateStudent,
+  getDisplayedGroupOccupancy,
   INITIAL_GROUPS_SEED,
   isAbandonedProspectStage,
   isFutureAttendanceDate,
   LEGACY_PROSPECT_STAGES,
+  makeGroupSeatId,
+  parseGroupSeatId,
+  planCapacityReductionCompaction,
+  planGroupSeatsMigration,
   PROSPECT_STAGE_LABELS,
   reconcileGroupCounts,
   reserveGroupSeatOptimistic,
   resolveScheduleForDate,
   resolveSessionForGroupDate,
+  selectFreeSeatNumber,
   studentOccupiesGroupSeat,
   validateGroupLevelCompatibility,
   validateGroupPlacement,
   validateProspectStageTransition,
+  verifyGroupSeatsConsistency,
 } from '../src/engine/groupEngine.ts';
+import {
+  createSignedBackupEnvelope,
+  validateAndNormalizeRestoreEnvelope,
+} from '../src/lib/backupEnvelope.ts';
 import type {
   AttendanceRecord,
   CourseSession,
   Expense,
   Group,
   GroupScheduleHistory,
+  GroupSeat,
   Invoice,
   OtherRevenue,
   Payment,
@@ -1760,5 +1772,584 @@ test('ÉTAPE 1.1 — Réconciliation des compteurs activeStudentCount (historiqu
     needsUpdate: false,
   });
 });
+
+test('ÉTAPE 1.2 — Identifiants groupSeats et sélection déterministe avec réutilisation des trous', () => {
+  assert.equal(makeGroupSeatId('group_G1', 1), 'group_G1__seat_1');
+  assert.deepEqual(parseGroupSeatId('group_G1__seat_1'), { groupId: 'group_G1', seatNumber: 1 });
+  assert.deepEqual(parseGroupSeatId('grp_a_b__seat_20'), { groupId: 'grp_a_b', seatNumber: 20 });
+  assert.equal(parseGroupSeatId('group_G1__seat_0'), null);
+  assert.equal(parseGroupSeatId('group_G1__seat_501'), null);
+  assert.equal(parseGroupSeatId('invalid_id'), null);
+
+  // Places 1..20 occupées sauf la place 4 (libérée) -> doit réutiliser la place 4
+  const seatsWithHole: Array<Pick<GroupSeat, 'groupId' | 'seatNumber' | 'occupied' | 'studentId'>> = [];
+  for (let n = 1; n <= 20; n += 1) {
+    if (n === 4) {
+      seatsWithHole.push({ groupId: 'group_G1', seatNumber: 4, occupied: false, studentId: '' });
+    } else {
+      seatsWithHole.push({ groupId: 'group_G1', seatNumber: n, occupied: true, studentId: `stu_${n}` });
+    }
+  }
+  const reuseHole = selectFreeSeatNumber({
+    groupId: 'group_G1',
+    capacity: 20,
+    existingSeats: seatsWithHole,
+  });
+  assert.deepEqual(reuseHole, {
+    seatNumber: 4,
+    seatId: 'group_G1__seat_4',
+    isOverrideSeat: false,
+  });
+
+  // Groupe plein 20/20 -> null sans dérogation, seat_21 avec dérogation owner
+  const fullSeats = Array.from({ length: 20 }, (_, i) => ({
+    groupId: 'group_G1',
+    seatNumber: i + 1,
+    occupied: true,
+    studentId: `stu_${i + 1}`,
+  }));
+  assert.equal(
+    selectFreeSeatNumber({
+      groupId: 'group_G1',
+      capacity: 20,
+      existingSeats: fullSeats,
+      allowCapacityOverride: false,
+    }),
+    null
+  );
+  assert.deepEqual(
+    selectFreeSeatNumber({
+      groupId: 'group_G1',
+      capacity: 20,
+      existingSeats: fullSeats,
+      allowCapacityOverride: true,
+    }),
+    {
+      seatNumber: 21,
+      seatId: 'group_G1__seat_21',
+      isOverrideSeat: true,
+    }
+  );
+});
+
+test('ÉTAPE 1.2 — Concurrence sur la 20e place via groupSeats et réessai optimiste', async () => {
+  // Simule deux requêtes concurrentes ciblant la dernière place libre (20/20)
+  const seat20Locked = { occupied: false, studentId: '' };
+  const occupiedSeats: Array<Pick<GroupSeat, 'groupId' | 'seatNumber' | 'occupied' | 'studentId'>> =
+    Array.from({ length: 19 }, (_, i) => ({
+      groupId: 'group_G1',
+      seatNumber: i + 1,
+      occupied: true,
+      studentId: `stu_${i + 1}`,
+    }));
+
+  const attemptReserve = (candidateId: string) =>
+    reserveGroupSeatOptimistic({
+      maxRetries: 3,
+      runAttempt: async () => {
+        const snapshotSeats = [
+          ...occupiedSeats,
+          { groupId: 'group_G1', seatNumber: 20, ...seat20Locked },
+        ];
+        const chosen = selectFreeSeatNumber({
+          groupId: 'group_G1',
+          capacity: 20,
+          existingSeats: snapshotSeats,
+          allowCapacityOverride: false,
+        });
+        if (!chosen) {
+          throw new Error('Capacité maximale atteinte (20/20).');
+        }
+        // Simulation d'un verrou atomique Firestore sur groupSeats/{seatId}
+        await Promise.resolve();
+        if (seat20Locked.occupied) {
+          throw new Error('ATOMIC_CONFLICT:place déjà prise');
+        }
+        seat20Locked.occupied = true;
+        seat20Locked.studentId = candidateId;
+        return chosen.seatId;
+      },
+    });
+
+  const [res1, res2] = await Promise.allSettled([
+    attemptReserve('stu_conc_A'),
+    attemptReserve('stu_conc_B'),
+  ]);
+
+  const fulfilled = [res1, res2].filter((r) => r.status === 'fulfilled');
+  const rejected = [res1, res2].filter((r) => r.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(seat20Locked.occupied, true);
+  assert.ok(['stu_conc_A', 'stu_conc_B'].includes(seat20Locked.studentId));
+});
+
+test('ÉTAPE 1.2 — Compactage des places lors d’une baisse de capacité et blocage sous l’effectif occupé', () => {
+  const makeSeat = (seatNumber: number, studentId: string, isOverrideSeat = false): GroupSeat => ({
+    id: makeGroupSeatId('group_G1', seatNumber),
+    tenantId: 'cap_savoir',
+    groupId: 'group_G1',
+    seatNumber,
+    occupied: true,
+    studentId,
+    isOverrideSeat,
+    deviceId: 'dev_1',
+  });
+
+  // 3 élèves occupant les places 2, 18 et 21 -> baisse de capacité à 10 doit compacter 18->1 et 21->3
+  const seats = [
+    makeSeat(2, 'stu_2'),
+    makeSeat(18, 'stu_18'),
+    makeSeat(21, 'stu_21', true),
+  ];
+
+  const moves = planCapacityReductionCompaction({
+    groupId: 'group_G1',
+    newCapacity: 10,
+    seats,
+  });
+  assert.equal(moves.length, 2);
+  assert.equal(moves[0].fromSeat.seatNumber, 18);
+  assert.equal(moves[0].toSeatNumber, 1);
+  assert.equal(moves[0].toSeatId, 'group_G1__seat_1');
+  assert.equal(moves[1].fromSeat.seatNumber, 21);
+  assert.equal(moves[1].toSeatNumber, 3);
+  assert.equal(moves[1].toSeatId, 'group_G1__seat_3');
+
+  // Tentative de baisse à 2 alors que 3 places sont occupées -> rejet net
+  assert.throws(
+    () =>
+      planCapacityReductionCompaction({
+        groupId: 'group_G1',
+        newCapacity: 2,
+        seats,
+      }),
+    /Impossible de réduire la capacité à 2/
+  );
+});
+
+test('ÉTAPE 1.2 — Migration idempotente vers groupSeats (historique, sureffectif, orphelins) & vérification cohérence', () => {
+  const groups: Group[] = [
+    {
+      id: 'grp_over',
+      tenantId: 'cap_savoir',
+      code: 'GOVER',
+      name: 'Groupe Sureffectif',
+      levels: ['CP1'],
+      capacity: 2,
+      activeStudentCount: undefined,
+      activeDays: [1, 3],
+      startTime: '16:00',
+      endTime: '18:00',
+      effectiveFromDate: '2026-09-01',
+      isArchived: false,
+      deviceId: 'dev_1',
+    },
+  ];
+  const students: Student[] = [
+    makeStudent({ id: 'stu_1', groupId: 'grp_over', status: 'actif', enrollmentDate: '2026-09-01' }),
+    makeStudent({ id: 'stu_2', groupId: 'grp_over', status: 'en_pause', enrollmentDate: '2026-09-02' }),
+    makeStudent({ id: 'stu_3', groupId: 'grp_over', status: 'suspendu', enrollmentDate: '2026-09-03' }),
+    makeStudent({
+      id: 'stu_arch',
+      groupId: 'grp_over',
+      status: 'archive',
+      seatId: 'grp_over__seat_9',
+      seatNumber: 9,
+    }),
+  ];
+  const existingSeats: GroupSeat[] = [
+    {
+      id: 'grp_over__seat_9',
+      tenantId: 'cap_savoir',
+      groupId: 'grp_over',
+      seatNumber: 9,
+      occupied: true,
+      studentId: 'stu_arch',
+      isOverrideSeat: false,
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const plan = planGroupSeatsMigration({
+    groups,
+    students,
+    existingSeats,
+    overrideAuthorizedBy: 'mb853724@gmail.com',
+  });
+
+  // 3 élèves occupent le groupe de capacité 2 -> sureffectif détecté + seat_3 marqué override
+  assert.equal(plan.overCapacityGroups.length, 1);
+  assert.equal(plan.overCapacityGroups[0].occupied, 3);
+  assert.deepEqual(plan.orphanedOccupiedSeats, ['grp_over__seat_9']);
+  assert.equal(plan.groupCountUpdates[0].activeStudentCount, 3);
+
+  const seat3Write = plan.seatsToWrite.find((w) => w.seatId === 'grp_over__seat_3');
+  assert.ok(seat3Write);
+  assert.equal(seat3Write?.occupied, true);
+  assert.equal(seat3Write?.isOverrideSeat, true);
+  assert.equal(seat3Write?.overrideAuthorizedBy, 'mb853724@gmail.com');
+
+  // Application simulée du plan puis vérification stricte + seconde exécution (idempotence)
+  const appliedSeats: GroupSeat[] = [
+    {
+      id: 'grp_over__seat_9',
+      tenantId: 'cap_savoir',
+      groupId: 'grp_over',
+      seatNumber: 9,
+      occupied: false,
+      studentId: '',
+      isOverrideSeat: false,
+      deviceId: 'dev_1',
+    },
+    ...plan.seatsToWrite
+      .filter((w) => w.occupied)
+      .map((w) => ({
+        id: w.seatId,
+        tenantId: 'cap_savoir' as const,
+        groupId: w.groupId,
+        seatNumber: w.seatNumber,
+        occupied: w.occupied,
+        studentId: w.studentId,
+        isOverrideSeat: w.isOverrideSeat,
+        capacityOverrideReason: w.capacityOverrideReason,
+        overrideAuthorizedBy: w.overrideAuthorizedBy,
+        deviceId: 'dev_1',
+      })),
+  ];
+  const appliedStudents = students.map((s) => {
+    const upd = plan.studentUpdates.find((u) => u.studentId === s.id);
+    return upd ? { ...s, seatId: upd.seatId, seatNumber: upd.seatNumber } : s;
+  });
+  const appliedGroups = groups.map((g) => ({ ...g, activeStudentCount: 3 }));
+
+  const check = verifyGroupSeatsConsistency({
+    groups: appliedGroups,
+    students: appliedStudents,
+    seats: appliedSeats,
+  });
+  assert.equal(check.ok, true, check.issues.join(' | '));
+
+  const secondPass = planGroupSeatsMigration({
+    groups: appliedGroups,
+    students: appliedStudents,
+    existingSeats: appliedSeats,
+    overrideAuthorizedBy: 'mb853724@gmail.com',
+  });
+  assert.equal(secondPass.seatsToWrite.length, 0);
+  assert.equal(secondPass.studentUpdates.length, 0);
+  assert.equal(secondPass.groupCountUpdates.length, 0);
+});
+
+test('ÉTAPE 1.2 — Parité affichage effectifs getDisplayedGroupOccupancy (Students / Groups / Prospects)', () => {
+  const grp: Pick<Group, 'id' | 'activeStudentCount'> = { id: 'group_G1', activeStudentCount: 2 };
+  const students: Student[] = [
+    makeStudent({ id: 's1', groupId: 'group_G1', status: 'actif' }),
+    makeStudent({ id: 's2', groupId: 'group_G1', status: 'en_pause' }),
+    makeStudent({ id: 's3', groupId: 'group_G1', status: 'archive' }),
+  ];
+  const seats: GroupSeat[] = [
+    {
+      id: 'group_G1__seat_1',
+      tenantId: 'cap_savoir',
+      groupId: 'group_G1',
+      seatNumber: 1,
+      occupied: true,
+      studentId: 's1',
+      isOverrideSeat: false,
+      deviceId: 'dev_1',
+    },
+    {
+      id: 'group_G1__seat_2',
+      tenantId: 'cap_savoir',
+      groupId: 'group_G1',
+      seatNumber: 2,
+      occupied: true,
+      studentId: 's2',
+      isOverrideSeat: false,
+      deviceId: 'dev_1',
+    },
+  ];
+  assert.equal(getDisplayedGroupOccupancy(grp, students, seats), 2);
+  // Lorsqu'on édite s1 déjà dans group_G1, s1 est exclu proprement du décompte
+  assert.equal(getDisplayedGroupOccupancy(grp, students, seats, 's1'), 1);
+  // Même si students local n'a qu'1 ligne en mémoire mais groupSeats/counter en voit 2
+  assert.equal(getDisplayedGroupOccupancy(grp, [students[0]], seats), 2);
+});
+
+test('ÉTAPE 1.2 — Validation et normalisation de restauration (intégrité référentielle et prospects historiques)', async () => {
+  const env = await createSignedBackupEnvelope({
+    groups: [
+      {
+        id: 'grp_1',
+        tenantId: 'cap_savoir',
+        code: 'G1',
+        name: 'Groupe 1',
+        levels: ['CP1'],
+        capacity: 20,
+      },
+    ],
+    students: [
+      {
+        id: 'stu_1',
+        tenantId: 'cap_savoir',
+        groupId: 'grp_1',
+        status: 'actif',
+      },
+    ],
+    prospects: [
+      {
+        id: 'pros_hist',
+        tenantId: 'cap_savoir',
+        stage: 'sans_suite',
+      },
+    ],
+  });
+
+  const valid = validateAndNormalizeRestoreEnvelope(env);
+  assert.equal(valid.ok, true);
+  assert.equal(valid.normalizedData.prospects[0].lossReason, 'Archive historique sans motif');
+  assert.equal(valid.warnings.length, 1);
+
+  // Référence vers un groupe inexistant -> rejeté avant écriture
+  const brokenEnv = await createSignedBackupEnvelope({
+    groups: [],
+    students: [
+      {
+        id: 'stu_orphan',
+        tenantId: 'cap_savoir',
+        groupId: 'grp_missing',
+        status: 'actif',
+      },
+    ],
+  });
+  const invalid = validateAndNormalizeRestoreEnvelope(brokenEnv);
+  assert.equal(invalid.ok, false);
+  assert.ok(invalid.errors.some((e) => e.includes('grp_missing')));
+});
+
+test('ÉTAPE 1.2 — Non-régression stricte des moteurs financiers avec champs groupSeats', () => {
+  const studentWithSeat = makeStudent({
+    id: 'stu_fin_1',
+    seatId: 'group_G1__seat_1',
+    seatNumber: 1,
+    enrollmentDate: '2026-10-01',
+    courseStartDate: '2026-10-01',
+  });
+  const studentWithoutSeat = makeStudent({
+    id: 'stu_fin_1',
+    enrollmentDate: '2026-10-01',
+    courseStartDate: '2026-10-01',
+  });
+
+  const rates: TuitionRate[] = [
+    {
+      id: 'rate_CM1',
+      tenantId: 'cap_savoir',
+      level: 'CM1',
+      monthlyAmount: 15000,
+      effectiveFromDate: '2026-09-01',
+      updatedBy: 'mb853724@gmail.com',
+      deviceId: 'dev_1',
+    },
+  ];
+  const rateHistory: RateHistory[] = [];
+  const invoices: Invoice[] = [
+    makeInvoice({
+      id: 'inv_fin_1',
+      studentId: 'stu_fin_1',
+      amountDue: 15000,
+      amountPaid: 5000,
+      remainingAmount: 10000,
+      status: 'partielle',
+      cycleStartDate: '2026-10-01',
+      cycleEndDate: '2026-11-01',
+      generatedDate: '2026-10-01',
+    }),
+  ];
+
+  const standingWithSeat = evaluateStudentDebtStanding(
+    invoices.filter((inv) => inv.studentId === studentWithSeat.id),
+    '2026-11-10',
+    5,
+    15
+  );
+  const standingWithoutSeat = evaluateStudentDebtStanding(
+    invoices.filter((inv) => inv.studentId === studentWithoutSeat.id),
+    '2026-11-10',
+    5,
+    15
+  );
+  assert.deepEqual(standingWithSeat, standingWithoutSeat);
+
+  const missingWithSeat = computeMissingCyclesForStudent(
+    studentWithSeat,
+    invoices,
+    rates,
+    rateHistory,
+    '2026-12-01',
+    5
+  );
+  const missingWithoutSeat = computeMissingCyclesForStudent(
+    studentWithoutSeat,
+    invoices,
+    rates,
+    rateHistory,
+    '2026-12-01',
+    5
+  );
+  assert.deepEqual(missingWithSeat, missingWithoutSeat);
+});
+
+test('FINALISATION — Restauration sauvegarde historique sans groupSeats ni activeStudentCount et détection sièges fantômes', async () => {
+  const legacyEnv = await createSignedBackupEnvelope({
+    groups: [
+      {
+        id: 'grp_hist_1',
+        tenantId: 'cap_savoir',
+        code: 'GH1',
+        name: 'Historique',
+        levels: ['CP1'],
+        capacity: 1,
+      },
+    ],
+    students: [
+      {
+        id: 'stu_h1',
+        tenantId: 'cap_savoir',
+        groupId: 'grp_hist_1',
+        status: 'actif',
+        enrollmentDate: '2026-09-01',
+      },
+      {
+        id: 'stu_h2',
+        tenantId: 'cap_savoir',
+        groupId: 'grp_hist_1',
+        status: 'en_pause',
+        enrollmentDate: '2026-09-02',
+      },
+    ],
+  });
+
+  const normalized = validateAndNormalizeRestoreEnvelope(legacyEnv);
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.normalizedData.groupSeats.length, 0);
+
+  const restoredGroups: Group[] = normalized.normalizedData.groups.map((g) => ({
+    ...(g as unknown as Group),
+    id: String(g.id),
+  }));
+  const restoredStudents: Student[] = normalized.normalizedData.students.map((s) => ({
+    ...(s as unknown as Student),
+    id: String(s.id),
+  }));
+
+  const plan = planGroupSeatsMigration({
+    groups: restoredGroups,
+    students: restoredStudents,
+    existingSeats: [],
+    overrideAuthorizedBy: 'mb853724@gmail.com',
+  });
+  assert.equal(plan.groupCountUpdates[0].activeStudentCount, 2);
+  assert.equal(plan.studentUpdates.length, 2);
+  assert.equal(plan.overCapacityGroups.length, 1);
+
+  // Vérification qu'un siège fantôme occupé sans élève actif correspondant est détecté
+  const consistency = verifyGroupSeatsConsistency({
+    groups: restoredGroups.map((g) => ({ ...g, activeStudentCount: 2 })),
+    students: restoredStudents.map((s) => {
+      const upd = plan.studentUpdates.find((u) => u.studentId === s.id);
+      return upd ? { ...s, seatId: upd.seatId, seatNumber: upd.seatNumber } : s;
+    }),
+    seats: [
+      ...plan.seatsToWrite
+        .filter((w) => w.occupied)
+        .map((w) => ({
+          id: w.seatId,
+          groupId: w.groupId,
+          seatNumber: w.seatNumber,
+          occupied: true,
+          studentId: w.studentId,
+        })),
+      {
+        id: 'grp_hist_1__seat_99',
+        groupId: 'grp_hist_1',
+        seatNumber: 99,
+        occupied: true,
+        studentId: 'stu_ghost',
+      },
+    ],
+  });
+  assert.equal(consistency.ok, false);
+  assert.ok(consistency.issues.some((msg) => msg.includes('stu_ghost') || msg.includes('grp_hist_1__seat_99')));
+});
+
+test('FINALISATION — Garde-fous annulation paiement déjà annulé et placement staff vs owner', () => {
+  const cancelledPay: Payment = {
+    id: 'pay_already_ann',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-2026-0099',
+    studentId: 'stu_1',
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_1',
+    amountCashReceived: 10000,
+    creditApplied: 0,
+    totalSettled: 10000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'especes',
+    paymentDate: '2026-12-01',
+    paymentDateTimeAbidjan: '2026-12-01 10:00:00 GMT',
+    printCount: 1,
+    status: 'annule',
+    operationId: 'op_ann_1',
+    deviceId: 'dev_1',
+    createdBy: 'mb853724@gmail.com',
+  };
+  assert.throws(
+    () => computePaymentCancellationPlan({ payment: cancelledPay, studentCredits: [] }),
+    /déjà annulé/i
+  );
+
+  const grp: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    tenantId: 'cap_savoir',
+    capacity: 1,
+    activeStudentCount: 1,
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+
+  // Staff bloqué sur capacité pleine et dérogation interdite
+  const staffRes = validateGroupPlacement({
+    group: grp,
+    level: 'CP1',
+    activeMemberCount: 1,
+    occupiesSeat: true,
+    userRole: 'staff',
+    allowCapacityOverride: true,
+    overrideReason: 'Tentative staff',
+  });
+  assert.equal(staffRes.ok, false);
+
+  // Owner autorisé avec motif valide
+  const ownerRes = validateGroupPlacement({
+    group: grp,
+    level: '6e',
+    activeMemberCount: 1,
+    occupiesSeat: true,
+    userRole: 'owner',
+    allowLevelOverride: true,
+    allowCapacityOverride: true,
+    overrideReason: 'Dérogation fratrie direction',
+  });
+  assert.equal(ownerRes.ok, true);
+  if (ownerRes.ok) {
+    assert.equal(ownerRes.usedCapacityOverride, true);
+    assert.equal(ownerRes.usedLevelOverride, true);
+  }
+});
+
 
 

@@ -4,8 +4,8 @@ import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
 import {
   PROSPECT_STAGE_LABELS,
-  countActiveStudentsInGroup,
   findPotentialDuplicateStudent,
+  getDisplayedGroupOccupancy,
   getEffectiveGroupCapacity,
   isAbandonedProspectStage,
   validateGroupPlacement,
@@ -23,6 +23,7 @@ export const ProspectsView: React.FC = () => {
     prospects,
     prospectFollowUps,
     groups,
+    groupSeats,
     createProspect,
     updateProspectStage,
     addProspectFollowUp,
@@ -78,10 +79,10 @@ export const ProspectsView: React.FC = () => {
   const activeCountByGroup = useMemo(() => {
     const map = new Map<string, number>();
     for (const g of groups) {
-      map.set(g.id, countActiveStudentsInGroup(students, g.id));
+      map.set(g.id, getDisplayedGroupOccupancy(g, students, groupSeats));
     }
     return map;
-  }, [groups, students]);
+  }, [groups, students, groupSeats]);
 
   const potentialDuplicate = useMemo(() => {
     if (!convertTarget) return undefined;
@@ -279,8 +280,10 @@ export const ProspectsView: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Prospects & Relances ({prospects.length})</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-[#172B46] tracking-tight">
+            Prospects & Relances ({prospects.length})
+          </h1>
+          <p className="text-xs text-[#29445F] mt-0.5">
             Détection anti-doublon, historique de relances et conversion directe en fiche élève.
           </p>
         </div>
@@ -290,7 +293,7 @@ export const ProspectsView: React.FC = () => {
             setError(null);
             setShowCreate(true);
           }}
-          className="cs-btn min-h-[42px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-xs text-white"
+          className="cs-btn-cta min-h-[44px] px-4 text-xs"
         >
           <Plus className="w-4 h-4" />
           Nouveau prospect
@@ -298,22 +301,26 @@ export const ProspectsView: React.FC = () => {
       </div>
 
       {actionMsg && (
-        <div className="cs-panel px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between gap-3">
-          <span>{actionMsg}</span>
-          <button type="button" onClick={() => setActionMsg(null)} className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer">
+        <div className="cs-info-box px-4 py-3 text-xs flex items-center justify-between gap-3">
+          <span className="font-medium">{actionMsg}</span>
+          <button
+            type="button"
+            onClick={() => setActionMsg(null)}
+            className="min-h-[36px] px-2 text-[#172B46] font-bold hover:underline cursor-pointer"
+          >
             Fermer
           </button>
         </div>
       )}
 
-      <div className="flex items-center gap-6 border-b border-slate-200 overflow-x-auto no-scrollbar">
+      <div className="flex items-center gap-6 border-b border-[#172B46]/15 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setStageFilter('ALL')}
-          className={`min-h-[40px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
             stageFilter === 'ALL'
-              ? 'border-[#0F5E59] text-[#0F5E59]'
-              : 'border-transparent text-slate-500 hover:text-slate-900'
+              ? 'border-[#F28A45] text-[#172B46]'
+              : 'border-transparent text-[#29445F] hover:text-[#172B46]'
           }`}
         >
           Tous ({prospects.length})
@@ -323,10 +330,10 @@ export const ProspectsView: React.FC = () => {
             key={st}
             type="button"
             onClick={() => setStageFilter(st)}
-            className={`min-h-[40px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
               stageFilter === st
-                ? 'border-[#0F5E59] text-[#0F5E59]'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
+                ? 'border-[#F28A45] text-[#172B46]'
+                : 'border-transparent text-[#29445F] hover:text-[#172B46]'
             }`}
           >
             {PROSPECT_STAGE_LABELS[st]} ({stageCounts[st]})
@@ -336,13 +343,13 @@ export const ProspectsView: React.FC = () => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.length === 0 ? (
-          <div className="md:col-span-2 cs-panel p-8 text-center text-sm text-slate-500 space-y-3">
+          <div className="md:col-span-2 cs-panel p-8 text-center text-sm text-[#29445F] space-y-3">
             <p>Aucun prospect dans cette étape.</p>
             {stageFilter !== 'ALL' && (
               <button
                 type="button"
                 onClick={() => setStageFilter('ALL')}
-                className="cs-btn min-h-[36px] border border-slate-300 bg-white px-3.5 text-xs text-[#0F5E59] hover:bg-slate-50"
+                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
               >
                 Afficher tous les prospects
               </button>
@@ -364,15 +371,15 @@ export const ProspectsView: React.FC = () => {
             return (
               <div key={p.id} className="cs-panel p-5 space-y-3 flex flex-col justify-between">
                 <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="text-base font-bold text-[#172B46]">
                         {p.firstName} {p.lastName}
                       </h3>
-                      <p className="text-xs text-slate-600 mt-0.5">
+                      <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
                         {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">Source : {p.acquisitionChannel}</p>
+                      <p className="text-[11px] text-[#29445F]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
                     </div>
                     <select
                       value={p.stage}
@@ -394,7 +401,7 @@ export const ProspectsView: React.FC = () => {
                           )
                         );
                       }}
-                      className="cs-input min-h-[36px] px-2.5 text-xs font-semibold"
+                      className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#172B46]"
                     >
                       {STAGE_KEYS.map((st) => (
                         <option key={st} value={st}>
@@ -405,8 +412,8 @@ export const ProspectsView: React.FC = () => {
                   </div>
 
                   {isAbandonedProspectStage(p.stage) && (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                      <span className="font-semibold">Motif d’abandon :</span>{' '}
+                    <div className="cs-inset px-3 py-2.5 text-xs text-[#29445F]">
+                      <span className="font-semibold text-[#172B46]">Motif d’abandon :</span>{' '}
                       {p.lossReason || 'Archive historique sans motif'}
                     </div>
                   )}
@@ -414,29 +421,33 @@ export const ProspectsView: React.FC = () => {
                   {p.nextFollowUpDate && p.stage !== 'converti' && !isAbandonedProspectStage(p.stage) && (
                     <p
                       className={`text-xs flex items-center gap-1.5 tabular-nums ${
-                        isOverdue ? 'text-amber-700 font-semibold' : 'text-slate-600'
+                        isOverdue ? 'text-[#172B46] font-bold' : 'text-[#29445F]'
                       }`}
                     >
-                      <Calendar className="w-3.5 h-3.5" />
+                      <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#F28A45]' : 'text-[#29445F]'}`} />
                       Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
-                      {isOverdue ? ' (À relancer)' : ''}
+                      {isOverdue && (
+                        <span className="text-[#c85e1b] font-bold">· À relancer</span>
+                      )}
                     </p>
                   )}
 
                   {followUps.length > 0 && (
-                    <div className="cs-inset p-3 text-xs space-y-1">
-                      <p className="font-semibold text-slate-700">Dernière relance ({formatDateFr(followUps[0].contactDate)}) :</p>
-                      <p className="text-slate-600">{followUps[0].summary}</p>
+                    <div className="cs-lavender-box p-3 text-xs space-y-1">
+                      <p className="font-semibold text-[#172B46]">
+                        Dernière relance ({formatDateFr(followUps[0].contactDate)}) :
+                      </p>
+                      <p className="text-[#29445F]">{followUps[0].summary}</p>
                     </div>
                   )}
                 </div>
 
                 {p.stage !== 'converti' && (
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                  <div className="pt-3 border-t border-[#172B46]/10 flex flex-wrap gap-2">
                     {telHref && (
                       <a
                         href={telHref}
-                        className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
+                        className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
                       >
                         <Phone className="w-3.5 h-3.5" />
                         Appeler
@@ -447,9 +458,9 @@ export const ProspectsView: React.FC = () => {
                         href={waHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="cs-btn min-h-[38px] border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-900 hover:bg-emerald-100"
+                        className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
                       >
-                        <MessageCircle className="w-3.5 h-3.5" />
+                        <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
                         WhatsApp
                       </a>
                     )}
@@ -461,7 +472,7 @@ export const ProspectsView: React.FC = () => {
                         setFuSummary('');
                         setFuNextDate(today);
                       }}
-                      className="cs-btn min-h-[38px] border border-slate-300 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
+                      className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-3 text-xs text-[#172B46] hover:bg-[#F5F4F0]"
                     >
                       <PhoneCall className="w-3.5 h-3.5" />
                       Ajouter relance
@@ -490,7 +501,7 @@ export const ProspectsView: React.FC = () => {
                         setConvGuardianPhone(p.phone);
                         setConvCourseStart(today);
                       }}
-                      className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-3 text-xs text-white"
+                      className="cs-btn-primary min-h-[44px] px-3.5 text-xs"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       Convertir en élève
@@ -505,57 +516,110 @@ export const ProspectsView: React.FC = () => {
 
       {/* Create Prospect Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg cs-panel p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Nouveau prospect</h3>
-              <button type="button" onClick={() => setShowCreate(false)} className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer">
+              <h3 className="text-base font-bold text-[#172B46]">Nouveau prospect</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                aria-label="Fermer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[#29445F] hover:text-[#172B46] hover:bg-[#F5F4F0] cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <form onSubmit={handleCreate} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Prénom *</label>
-                  <input required value={firstName} onChange={(e) => setFirstName(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                  <label className="block font-semibold text-[#172B46] mb-1">Prénom *</label>
+                  <input
+                    required
+                    value={firstName}
+                    onChange={(e) => setFirstName(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Nom *</label>
-                  <input required value={lastName} onChange={(e) => setLastName(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                  <label className="block font-semibold text-[#172B46] mb-1">Nom *</label>
+                  <input
+                    required
+                    value={lastName}
+                    onChange={(e) => setLastName(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Téléphone *</label>
-                  <input required type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                  <label className="block font-semibold text-[#172B46] mb-1">Téléphone *</label>
+                  <input
+                    required
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Niveau souhaité *</label>
-                  <select value={targetLevel} onChange={(e) => setTargetLevel(e.target.value as AcademicLevel)} className="cs-input w-full min-h-[40px] px-3 text-sm">
+                  <label className="block font-semibold text-[#172B46] mb-1">Niveau souhaité *</label>
+                  <select
+                    value={targetLevel}
+                    onChange={(e) => setTargetLevel(e.target.value as AcademicLevel)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  >
                     {ACADEMIC_LEVELS.map((l) => (
-                      <option key={l} value={l}>{l}</option>
+                      <option key={l} value={l}>
+                        {l}
+                      </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Canal</label>
-                  <input value={channel} onChange={(e) => setChannel(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                  <label className="block font-semibold text-[#172B46] mb-1">Canal</label>
+                  <input
+                    value={channel}
+                    onChange={(e) => setChannel(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Prochaine relance</label>
-                  <input type="date" value={nextFollowUp} onChange={(e) => setNextFollowUp(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums" />
+                  <label className="block font-semibold text-[#172B46] mb-1">Prochaine relance</label>
+                  <input
+                    type="date"
+                    value={nextFollowUp}
+                    onChange={(e) => setNextFollowUp(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                  />
                 </div>
-                <div className="col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Quartier</label>
-                  <input value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-[#172B46] mb-1">Quartier</label>
+                  <input
+                    value={neighborhood}
+                    onChange={(e) => setNeighborhood(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
                 </div>
-                <div className="col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Notes</label>
-                  <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} className="cs-input w-full p-3 text-sm" />
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-[#172B46] mb-1">Notes</label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="cs-input w-full p-3 text-sm"
+                  />
                 </div>
               </div>
-              {error && <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800">{error}</div>}
+              {error && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-red-800">{error}</div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreate(false)} className="cs-btn min-h-[40px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50">Annuler</button>
-                <button type="submit" disabled={savingCreate} className="cs-btn min-h-[40px] bg-[#0F5E59] hover:bg-[#0B4642] px-5 text-white disabled:opacity-60">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46] hover:bg-[#F5F4F0]"
+                >
+                  Annuler
+                </button>
+                <button type="submit" disabled={savingCreate} className="cs-btn-cta min-h-[44px] px-5">
                   {savingCreate ? 'Enregistrement...' : 'Enregistrer'}
                 </button>
               </div>
@@ -566,28 +630,68 @@ export const ProspectsView: React.FC = () => {
 
       {/* Follow-up Modal */}
       {followUpProspect && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-slate-900">
-              Relance — {followUpProspect.firstName} {followUpProspect.lastName}
-            </h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md cs-panel p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#172B46]">
+                Relance — {followUpProspect.firstName} {followUpProspect.lastName}
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowUpProspect(null);
+                  setFollowUpError(null);
+                }}
+                aria-label="Fermer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[#29445F] hover:text-[#172B46] hover:bg-[#F5F4F0] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <form onSubmit={handleAddFollowUp} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Moyen de contact</label>
-                <input required value={fuChannel} onChange={(e) => setFuChannel(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                <label className="block font-semibold text-[#172B46] mb-1">Moyen de contact</label>
+                <input
+                  required
+                  value={fuChannel}
+                  onChange={(e) => setFuChannel(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Résumé de l’échange *</label>
-                <textarea required rows={3} value={fuSummary} onChange={(e) => setFuSummary(e.target.value)} className="cs-input w-full p-3 text-sm" />
+                <label className="block font-semibold text-[#172B46] mb-1">Résumé de l’échange *</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={fuSummary}
+                  onChange={(e) => setFuSummary(e.target.value)}
+                  className="cs-input w-full p-3 text-sm"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Prochaine relance</label>
-                <input type="date" value={fuNextDate} onChange={(e) => setFuNextDate(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums" />
+                <label className="block font-semibold text-[#172B46] mb-1">Prochaine relance</label>
+                <input
+                  type="date"
+                  value={fuNextDate}
+                  onChange={(e) => setFuNextDate(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
               </div>
-              {followUpError && <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{followUpError}</div>}
+              {followUpError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{followUpError}</div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setFollowUpProspect(null); setFollowUpError(null); }} className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50">Annuler</button>
-                <button type="submit" disabled={savingFollowUp} className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowUpProspect(null);
+                    setFollowUpError(null);
+                  }}
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46] hover:bg-[#F5F4F0]"
+                >
+                  Annuler
+                </button>
+                <button type="submit" disabled={savingFollowUp} className="cs-btn-primary min-h-[44px] px-4">
                   {savingFollowUp ? 'Enregistrement...' : 'Enregistrer'}
                 </button>
               </div>
@@ -598,21 +702,21 @@ export const ProspectsView: React.FC = () => {
 
       {/* Abandon Reason Modal */}
       {abandonTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
-            <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md cs-panel p-5 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-[#172B46]">
               Clôturer le prospect — {abandonTarget.prospect.firstName} {abandonTarget.prospect.lastName}
             </h3>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-[#29445F]">
               Statut cible : <strong>{PROSPECT_STAGE_LABELS[abandonTarget.nextStage]}</strong>. Un motif d’abandon écrit est obligatoire.
             </p>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {['Tarif', 'Horaires incompatibles', 'Injoignable', 'Choix autre centre'].map((preset) => (
                 <button
                   key={preset}
                   type="button"
                   onClick={() => setAbandonReason(preset)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  className="min-h-[36px] rounded-lg border border-[#29445F]/20 bg-[#F5F4F0] px-3 py-1.5 text-xs font-semibold text-[#172B46] hover:bg-[#DCE8F0] cursor-pointer"
                 >
                   {preset}
                 </button>
@@ -620,7 +724,7 @@ export const ProspectsView: React.FC = () => {
             </div>
             <form onSubmit={handleConfirmAbandon} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Motif d’abandon *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Motif d’abandon *</label>
                 <textarea
                   required
                   minLength={3}
@@ -632,7 +736,9 @@ export const ProspectsView: React.FC = () => {
                   className="cs-input w-full p-3 text-sm"
                 />
               </div>
-              {abandonError && <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{abandonError}</div>}
+              {abandonError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{abandonError}</div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -640,15 +746,11 @@ export const ProspectsView: React.FC = () => {
                     setAbandonTarget(null);
                     setAbandonError(null);
                   }}
-                  className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50"
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46] hover:bg-[#F5F4F0]"
                 >
                   Annuler
                 </button>
-                <button
-                  type="submit"
-                  disabled={savingAbandon}
-                  className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60"
-                >
+                <button type="submit" disabled={savingAbandon} className="cs-btn-primary min-h-[44px] px-4">
                   {savingAbandon ? 'Enregistrement...' : 'Confirmer'}
                 </button>
               </div>
@@ -659,19 +761,32 @@ export const ProspectsView: React.FC = () => {
 
       {/* Convert Modal */}
       {convertTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Convertir en élève — {convertTarget.firstName} {convertTarget.lastName}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Niveau souhaité : <strong>{convertTarget.targetLevel}</strong> (capacité max. 20 par défaut & niveau vérifié)
-              </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md cs-panel p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-[#172B46]">
+                  Convertir en élève — {convertTarget.firstName} {convertTarget.lastName}
+                </h3>
+                <p className="text-xs text-[#29445F] mt-0.5">
+                  Niveau souhaité : <strong>{convertTarget.targetLevel}</strong> (capacité max. 20 par défaut & niveau vérifié)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setConvertTarget(null);
+                  setConvertError(null);
+                }}
+                aria-label="Fermer"
+                className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-[#29445F] hover:text-[#172B46] hover:bg-[#F5F4F0] cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={handleConvert} className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Groupe d’affectation *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Groupe d’affectation *</label>
                 <select
                   required
                   value={convGroupId}
@@ -681,33 +796,39 @@ export const ProspectsView: React.FC = () => {
                     setConvCapacityOverride(false);
                     setConvOverrideReason('');
                   }}
-                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 >
                   {!groups.some((g) => !g.isArchived && g.levels.includes(convertTarget.targetLevel)) && (
                     <option value="">Aucun groupe compatible pour {convertTarget.targetLevel}</option>
                   )}
-                  {groups.filter((g) => !g.isArchived).map((g) => {
-                    const ok = g.levels.includes(convertTarget.targetLevel);
-                    const occ = activeCountByGroup.get(g.id) || 0;
-                    const cap = getEffectiveGroupCapacity(g);
-                    const full = occ >= cap;
-                    const disabledForStaff = !isOwner && (!ok || full);
-                    return (
-                      <option key={g.id} value={g.id} disabled={disabledForStaff}>
-                        {g.code} — {g.name} ({occ}/{cap}) · {g.levels.join('/')}
-                        {!ok ? ' — Niveau incompatible' : ''}
-                        {full ? ' — Complet' : ''}
-                      </option>
-                    );
-                  })}
+                  {groups
+                    .filter((g) => !g.isArchived)
+                    .map((g) => {
+                      const ok = g.levels.includes(convertTarget.targetLevel);
+                      const occ = activeCountByGroup.get(g.id) || 0;
+                      const cap = getEffectiveGroupCapacity(g);
+                      const full = occ >= cap;
+                      const disabledForStaff = !isOwner && (!ok || full);
+                      return (
+                        <option key={g.id} value={g.id} disabled={disabledForStaff}>
+                          {g.code} — {g.name} ({occ}/{cap}) · {g.levels.join('/')}
+                          {!ok ? ' — Niveau incompatible' : ''}
+                          {full ? ' — Complet' : ''}
+                        </option>
+                      );
+                    })}
                 </select>
               </div>
               {(convLevelIncompatible || convCapacityReached) && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs">
-                  <p className="font-bold text-amber-950">
+                <div className="rounded-lg border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 space-y-2 text-xs">
+                  <p className="font-bold text-[#172B46]">
                     Contrôle de placement :
-                    {convLevelIncompatible ? ` niveau ${convertTarget.targetLevel} incompatible avec ${convGroup?.code}.` : ''}
-                    {convCapacityReached ? ` capacité atteinte (${convGroupCount}/${convGroupCapacity}).` : ''}
+                    {convLevelIncompatible
+                      ? ` niveau ${convertTarget.targetLevel} incompatible avec ${convGroup?.code}.`
+                      : ''}
+                    {convCapacityReached
+                      ? ` capacité atteinte (${convGroupCount}/${convGroupCapacity}).`
+                      : ''}
                   </p>
                   {!isOwner ? (
                     <p className="text-red-800 font-semibold">
@@ -716,23 +837,23 @@ export const ProspectsView: React.FC = () => {
                   ) : (
                     <div className="space-y-1.5">
                       {convLevelIncompatible && (
-                        <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                        <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
                           <input
                             type="checkbox"
                             checked={convLevelOverride}
                             onChange={(e) => setConvLevelOverride(e.target.checked)}
-                            className="w-4 h-4 accent-[#0F5E59]"
+                            className="w-4 h-4 accent-[#172B46]"
                           />
                           Dérogation niveau (propriétaire)
                         </label>
                       )}
                       {convCapacityReached && (
-                        <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                        <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
                           <input
                             type="checkbox"
                             checked={convCapacityOverride}
                             onChange={(e) => setConvCapacityOverride(e.target.checked)}
-                            className="w-4 h-4 accent-[#0F5E59]"
+                            className="w-4 h-4 accent-[#172B46]"
                           />
                           Dérogation capacité au-delà de {convGroupCapacity} (propriétaire)
                         </label>
@@ -745,7 +866,7 @@ export const ProspectsView: React.FC = () => {
                           value={convOverrideReason}
                           onChange={(e) => setConvOverrideReason(e.target.value)}
                           placeholder="Motif obligatoire de la dérogation *"
-                          className="cs-input w-full min-h-[36px] px-2.5 text-xs bg-white"
+                          className="cs-input w-full min-h-[44px] px-3 text-xs bg-white"
                         />
                       )}
                     </div>
@@ -753,15 +874,26 @@ export const ProspectsView: React.FC = () => {
                 </div>
               )}
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Date de début des cours *</label>
-                <input type="date" required value={convCourseStart} onChange={(e) => setConvCourseStart(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm tabular-nums" />
+                <label className="block font-semibold text-[#172B46] mb-1">Date de début des cours *</label>
+                <input
+                  type="date"
+                  required
+                  value={convCourseStart}
+                  onChange={(e) => setConvCourseStart(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Nom du tuteur / parent *</label>
-                <input required value={convGuardianName} onChange={(e) => setConvGuardianName(e.target.value)} className="cs-input w-full min-h-[40px] px-3 text-sm" />
+                <label className="block font-semibold text-[#172B46] mb-1">Nom du tuteur / parent *</label>
+                <input
+                  required
+                  value={convGuardianName}
+                  onChange={(e) => setConvGuardianName(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Téléphone tuteur *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Téléphone tuteur *</label>
                 <input
                   required
                   value={convGuardianPhone}
@@ -769,20 +901,20 @@ export const ProspectsView: React.FC = () => {
                     setConvGuardianPhone(e.target.value);
                     setConfirmHomonym(false);
                   }}
-                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
               {potentialDuplicate && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs">
-                  <p className="font-bold text-amber-950">
+                <div className="rounded-lg border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 space-y-2 text-xs">
+                  <p className="font-bold text-[#172B46]">
                     Doublon potentiel détecté : {potentialDuplicate.firstName} {potentialDuplicate.lastName} ({potentialDuplicate.matricule}) existe déjà avec ce numéro tuteur.
                   </p>
-                  <label className="flex items-center gap-2 font-semibold text-amber-950 cursor-pointer">
+                  <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={confirmHomonym}
                       onChange={(e) => setConfirmHomonym(e.target.checked)}
-                      className="w-4 h-4 accent-[#0F5E59]"
+                      className="w-4 h-4 accent-[#172B46]"
                     />
                     Confirmer qu’il s’agit d’un homonyme distinct
                   </label>
@@ -793,15 +925,30 @@ export const ProspectsView: React.FC = () => {
                       value={homonymReason}
                       onChange={(e) => setHomonymReason(e.target.value)}
                       placeholder="Justification obligatoire (ex. jumeau ou homonyme vérifié) *"
-                      className="cs-input w-full min-h-[36px] px-2.5 text-xs bg-white"
+                      className="cs-input w-full min-h-[44px] px-3 text-xs bg-white"
                     />
                   )}
                 </div>
               )}
-              {convertError && <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{convertError}</div>}
+              {convertError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-red-800">{convertError}</div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => { setConvertTarget(null); setConvertError(null); }} className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700 hover:bg-slate-50">Annuler</button>
-                <button type="submit" disabled={savingConvert || !convGroupId} className="cs-btn min-h-[38px] bg-[#0F5E59] hover:bg-[#0B4642] px-4 text-white disabled:opacity-60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConvertTarget(null);
+                    setConvertError(null);
+                  }}
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 px-4 text-[#172B46] hover:bg-[#F5F4F0]"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingConvert || !convGroupId}
+                  className="cs-btn-cta min-h-[44px] px-4"
+                >
                   {savingConvert ? 'Création...' : 'Créer la fiche élève'}
                 </button>
               </div>

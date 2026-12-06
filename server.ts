@@ -26,8 +26,16 @@ if (!getApps().length) {
 const adminAuth = getAuth();
 
 // Secret HMAC en mémoire / variable d'environnement serveur (jamais exposé au client)
+const ENV_DEVICE_SECRET = process.env.DEVICE_SESSION_SECRET;
+if (process.env.NODE_ENV === 'production' && (!ENV_DEVICE_SECRET || ENV_DEVICE_SECRET.length < 16)) {
+  console.warn(
+    '[CAP SAVOIR] DEVICE_SESSION_SECRET absent ou trop court en production : secret éphémère utilisé (les jetons d’appareil seront invalidés au redémarrage).'
+  );
+}
 const DEVICE_SESSION_SECRET =
-  process.env.DEVICE_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  ENV_DEVICE_SECRET && ENV_DEVICE_SECRET.length >= 16
+    ? ENV_DEVICE_SECRET
+    : crypto.randomBytes(32).toString('hex');
 
 const PROJECT_ID = firebaseConfig.projectId;
 const DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
@@ -35,6 +43,7 @@ const PORT = Number(process.env.PORT || 3000);
 
 // Registre serveur actif (synchronisé avec l'état Firestore)
 const deviceRegistry = new Map<string, ServerDeviceState>();
+const deviceFirestoreSyncMs = new Map<string, number>();
 const authorizedEmails = new Set<string>([OWNER_EMAIL]);
 const roleCache = new Map<string, { active: boolean; role: 'owner' | 'staff'; expiresAtMs: number }>();
 let serverMinAuthTimeSeconds = 0;
@@ -166,8 +175,71 @@ async function syncMinAuthTimeFromFirestore(idToken: string): Promise<void> {
   }
 }
 
+async function syncDeviceStateFromFirestore(
+  idToken: string,
+  deviceId: string,
+  forceRefresh = false
+): Promise<ServerDeviceState | null> {
+  if (!isValidDeviceId(deviceId)) return null;
+  const cached = deviceRegistry.get(deviceId) || null;
+  const lastSync = deviceFirestoreSyncMs.get(deviceId) || 0;
+  if (cached && !forceRefresh && Date.now() - lastSync < 30_000) {
+    return cached;
+  }
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}/documents/devices/${encodeURIComponent(deviceId)}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(3500),
+    });
+    deviceFirestoreSyncMs.set(deviceId, Date.now());
+    if (!res.ok) {
+      return cached;
+    }
+    const docJson = (await res.json()) as {
+      fields?: {
+        status?: { stringValue?: string };
+        sessionEpoch?: { integerValue?: string; doubleValue?: number };
+        ownerUid?: { stringValue?: string };
+        ownerEmail?: { stringValue?: string };
+        label?: { stringValue?: string };
+        lastSeenAt?: { stringValue?: string };
+        revokedAt?: { stringValue?: string };
+      };
+    };
+    const fields = docJson.fields;
+    if (!fields) return cached;
+    const rawStatus = fields.status?.stringValue;
+    const status: 'active' | 'revoked' = rawStatus === 'revoked' ? 'revoked' : 'active';
+    const rawEpoch = Number(
+      fields.sessionEpoch?.integerValue ?? fields.sessionEpoch?.doubleValue ?? 1
+    );
+    const firestoreEpoch = Number.isFinite(rawEpoch) && rawEpoch >= 1 ? Math.floor(rawEpoch) : 1;
+    const merged: ServerDeviceState = {
+      deviceId,
+      uid: fields.ownerUid?.stringValue || cached?.uid || '',
+      email: (fields.ownerEmail?.stringValue || cached?.email || '').toLowerCase(),
+      label: fields.label?.stringValue || cached?.label || 'Poste Cap Savoir',
+      sessionEpoch: Math.max(cached?.sessionEpoch || 1, firestoreEpoch),
+      status: cached?.status === 'revoked' || status === 'revoked' ? 'revoked' : 'active',
+      enrolledAt: cached?.enrolledAt || fields.lastSeenAt?.stringValue || new Date().toISOString(),
+      ...(fields.revokedAt?.stringValue
+        ? { revokedAt: fields.revokedAt.stringValue }
+        : cached?.revokedAt
+          ? { revokedAt: cached.revokedAt }
+          : {}),
+    };
+    deviceRegistry.set(deviceId, merged);
+    return merged;
+  } catch {
+    return cached;
+  }
+}
+
 interface AuthenticatedRequest extends Request {
   decodedToken?: DecodedIdToken;
+  idToken?: string;
   userRole?: 'owner' | 'staff';
   deviceSession?: DeviceTokenPayload;
 }
@@ -224,6 +296,7 @@ async function requireFirebaseAuth(
     }
 
     req.decodedToken = decoded;
+    req.idToken = idToken;
     req.userRole = resolvedRole;
     next();
   } catch {
@@ -231,11 +304,11 @@ async function requireFirebaseAuth(
   }
 }
 
-function requireActiveDeviceSession(
+async function requireActiveDeviceSession(
   req: AuthenticatedRequest,
   res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   const rawDeviceToken = req.headers['x-device-session'];
   if (typeof rawDeviceToken !== 'string' || !rawDeviceToken) {
     res.status(401).json({ error: 'Jeton de session d’appareil manquant.' });
@@ -256,7 +329,9 @@ function requireActiveDeviceSession(
     }
   }
 
-  const state = deviceRegistry.get(payload.deviceId);
+  const state = req.idToken
+    ? await syncDeviceStateFromFirestore(req.idToken, payload.deviceId)
+    : deviceRegistry.get(payload.deviceId) || null;
   if (state && (state.status === 'revoked' || state.sessionEpoch > payload.sessionEpoch)) {
     res.status(403).json({
       error: 'Cet appareil a été révoqué par le propriétaire.',
@@ -292,6 +367,8 @@ async function startServer() {
     const { abidjanDate, abidjanDateTime } = getAbidjanNow();
     res.json({
       status: 'ok',
+      runtime: 'express-node',
+      deviceSecretConfigured: Boolean(ENV_DEVICE_SECRET && ENV_DEVICE_SECRET.length >= 16),
       timezone: 'Africa/Abidjan',
       abidjanDate,
       abidjanDateTime,
@@ -299,7 +376,7 @@ async function startServer() {
   });
 
   // Enrôlement et émission du jeton de session d'appareil signé côté serveur
-  app.post('/api/auth/device/enroll', requireFirebaseAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/auth/device/enroll', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body || {}) as {
       deviceId?: unknown;
       label?: unknown;
@@ -311,7 +388,11 @@ async function startServer() {
     const uid = req.decodedToken!.uid;
     const isOwner = req.userRole === 'owner';
     const existing =
-      typeof body.deviceId === 'string' ? deviceRegistry.get(body.deviceId) || null : null;
+      typeof body.deviceId === 'string'
+        ? (req.idToken
+            ? await syncDeviceStateFromFirestore(req.idToken, body.deviceId, true)
+            : deviceRegistry.get(body.deviceId) || null)
+        : null;
 
     const validation = validateDeviceEnrollRequest({
       deviceId: body.deviceId,

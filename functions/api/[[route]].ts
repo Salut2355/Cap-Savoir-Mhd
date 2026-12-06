@@ -273,6 +273,8 @@ async function verifyDeviceSessionToken(
   }
 }
 
+const deviceFirestoreSyncMs = new Map<string, number>();
+
 async function getDeviceState(env: Env, deviceId: string): Promise<ServerDeviceState | null> {
   if (!isValidDeviceId(deviceId)) return null;
   if (env.CAP_SAVOIR_KV) {
@@ -292,6 +294,67 @@ async function saveDeviceState(env: Env, state: ServerDeviceState): Promise<void
   memoryDevices.set(state.deviceId, state);
   if (env.CAP_SAVOIR_KV) {
     await env.CAP_SAVOIR_KV.put(`device:${state.deviceId}`, JSON.stringify(state));
+  }
+}
+
+async function syncDeviceStateFromFirestore(
+  env: Env,
+  idToken: string,
+  deviceId: string,
+  forceRefresh = false
+): Promise<ServerDeviceState | null> {
+  if (!isValidDeviceId(deviceId)) return null;
+  const cached = await getDeviceState(env, deviceId);
+  const lastSync = deviceFirestoreSyncMs.get(deviceId) || 0;
+  if (cached && !forceRefresh && Date.now() - lastSync < 30_000) {
+    return cached;
+  }
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}/documents/devices/${encodeURIComponent(deviceId)}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(3500),
+    });
+    deviceFirestoreSyncMs.set(deviceId, Date.now());
+    if (!res.ok) return cached;
+    const docJson = (await res.json()) as {
+      fields?: {
+        status?: { stringValue?: string };
+        sessionEpoch?: { integerValue?: string; doubleValue?: number };
+        ownerUid?: { stringValue?: string };
+        ownerEmail?: { stringValue?: string };
+        label?: { stringValue?: string };
+        lastSeenAt?: { stringValue?: string };
+        revokedAt?: { stringValue?: string };
+      };
+    };
+    const fields = docJson.fields;
+    if (!fields) return cached;
+    const rawStatus = fields.status?.stringValue;
+    const status: 'active' | 'revoked' = rawStatus === 'revoked' ? 'revoked' : 'active';
+    const rawEpoch = Number(
+      fields.sessionEpoch?.integerValue ?? fields.sessionEpoch?.doubleValue ?? 1
+    );
+    const firestoreEpoch = Number.isFinite(rawEpoch) && rawEpoch >= 1 ? Math.floor(rawEpoch) : 1;
+    const merged: ServerDeviceState = {
+      deviceId,
+      uid: fields.ownerUid?.stringValue || cached?.uid || '',
+      email: (fields.ownerEmail?.stringValue || cached?.email || '').toLowerCase(),
+      label: fields.label?.stringValue || cached?.label || 'Poste Cap Savoir',
+      sessionEpoch: Math.max(cached?.sessionEpoch || 1, firestoreEpoch),
+      status: cached?.status === 'revoked' || status === 'revoked' ? 'revoked' : 'active',
+      enrolledAt: cached?.enrolledAt || fields.lastSeenAt?.stringValue || new Date().toISOString(),
+      ...(fields.revokedAt?.stringValue
+        ? { revokedAt: fields.revokedAt.stringValue }
+        : cached?.revokedAt
+          ? { revokedAt: cached.revokedAt }
+          : {}),
+    };
+    await saveDeviceState(env, merged);
+    return merged;
+  } catch {
+    return cached;
   }
 }
 
@@ -450,7 +513,7 @@ async function parseJsonBody(
 async function authenticateRequest(
   request: Request,
   env: Env
-): Promise<{ decoded?: DecodedFirebaseToken; userRole?: 'owner' | 'staff'; errorResponse?: Response }> {
+): Promise<{ decoded?: DecodedFirebaseToken; idToken?: string; userRole?: 'owner' | 'staff'; errorResponse?: Response }> {
   const authHeader = request.headers.get('authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return { errorResponse: jsonResponse({ error: 'Authentification Google requise.' }, 401) };
@@ -506,7 +569,7 @@ async function authenticateRequest(
         ),
       };
     }
-    return { decoded, userRole: resolvedRole };
+    return { decoded, idToken, userRole: resolvedRole };
   } catch {
     return {
       errorResponse: jsonResponse({ error: 'Jeton d’authentification invalide ou expiré.' }, 401),
@@ -518,6 +581,7 @@ async function verifyActiveDeviceRequest(
   request: Request,
   env: Env,
   decoded: DecodedFirebaseToken,
+  idToken: string,
   secret: string
 ): Promise<{ deviceSession?: DeviceTokenPayload; errorResponse?: Response }> {
   const rawDeviceToken = request.headers.get('x-device-session');
@@ -535,7 +599,7 @@ async function verifyActiveDeviceRequest(
     return { errorResponse: jsonResponse({ error: 'Incohérence identité/appareil.' }, 403) };
   }
 
-  const state = await getDeviceState(env, payload.deviceId);
+  const state = await syncDeviceStateFromFirestore(env, idToken, payload.deviceId);
   if (state && (state.status === 'revoked' || state.sessionEpoch > payload.sessionEpoch)) {
     return {
       errorResponse: jsonResponse(
@@ -591,10 +655,11 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   const authResult = await authenticateRequest(request, env);
-  if (authResult.errorResponse || !authResult.decoded || !authResult.userRole) {
+  if (authResult.errorResponse || !authResult.decoded || !authResult.userRole || !authResult.idToken) {
     return authResult.errorResponse!;
   }
   const decoded = authResult.decoded;
+  const idToken = authResult.idToken;
   const userRole = authResult.userRole;
 
   if (subPath === 'auth/device/enroll') {
@@ -606,7 +671,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const uid = decoded.uid;
     const isOwner = userRole === 'owner';
     const existing =
-      typeof body.deviceId === 'string' ? await getDeviceState(env, body.deviceId) : null;
+      typeof body.deviceId === 'string'
+        ? await syncDeviceStateFromFirestore(env, idToken, body.deviceId, true)
+        : null;
 
     const validation = validateDeviceEnrollRequest({
       deviceId: body.deviceId,
@@ -704,7 +771,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   // Routes protégées par jeton de session d'appareil actif
-  const devResult = await verifyActiveDeviceRequest(request, env, decoded, secret);
+  const devResult = await verifyActiveDeviceRequest(request, env, decoded, idToken, secret);
   if (devResult.errorResponse) {
     return devResult.errorResponse;
   }

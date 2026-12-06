@@ -18,13 +18,13 @@ import {
 import type { AttendanceStatus, SessionStatus } from '../types/domain';
 
 const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
-  { value: 'present', label: 'Présent', activeCls: 'bg-emerald-700 text-white border-emerald-700' },
-  { value: 'en_retard', label: 'Retard', activeCls: 'bg-amber-600 text-white border-amber-600' },
-  { value: 'absent_justifie', label: 'Abs. just.', activeCls: 'bg-blue-700 text-white border-blue-700' },
+  { value: 'present', label: 'Présent', activeCls: 'bg-[#27856F] text-white border-[#27856F]' },
+  { value: 'en_retard', label: 'Retard', activeCls: 'bg-[#F28A45] text-[#172B46] border-[#F28A45] font-bold' },
+  { value: 'absent_justifie', label: 'Abs. just.', activeCls: 'bg-[#29445F] text-white border-[#29445F]' },
   {
     value: 'absent_non_justifie',
     label: 'Abs. injust.',
-    activeCls: 'bg-red-700 text-white border-red-700',
+    activeCls: 'bg-rose-700 text-white border-rose-700',
   },
 ];
 
@@ -76,7 +76,6 @@ export const AttendanceView: React.FC = () => {
   const [markingAll, setMarkingAll] = useState(false);
   const [busyStudentId, setBusyStudentId] = useState<string | null>(null);
 
-  // Demande explicite de motif lors de la modification d'un pointage déjà enregistré
   const [pendingCorrection, setPendingCorrection] = useState<{
     studentId: string;
     studentName: string;
@@ -274,8 +273,8 @@ export const AttendanceView: React.FC = () => {
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Présences</h1>
-          <p className="text-xs text-slate-500">
+          <h1 className="text-xl font-bold text-[#172B46]">Présences</h1>
+          <p className="text-xs text-[#29445F] mt-0.5">
             Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
           </p>
         </div>
@@ -284,7 +283,7 @@ export const AttendanceView: React.FC = () => {
             type="button"
             disabled={markingAll}
             onClick={handleMarkAll}
-            className="cs-btn min-h-[42px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642] disabled:opacity-60"
+            className="cs-btn min-h-[44px] bg-[#27856F] hover:bg-[#1f6e5b] px-4 text-xs text-white"
           >
             <CheckCheck className="w-4 h-4" />
             {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
@@ -295,15 +294,15 @@ export const AttendanceView: React.FC = () => {
       {/* Selector Bar */}
       <div className="cs-panel p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Date (Abidjan)</label>
-          <div className="flex items-center gap-1.5">
+          <label className="block text-xs font-semibold text-[#172B46] mb-1.5">Date (Abidjan)</label>
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
                 setSelectedDate((d) => addDaysToIsoDate(d, -1));
                 setFeedback(null);
               }}
-              className="cs-btn min-h-[42px] min-w-[42px] border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              className="cs-btn min-h-[44px] min-w-[44px] border border-[#29445F]/25 bg-white text-[#172B46] hover:bg-[#DCE8F0]/40"
               aria-label="Jour précédent"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -315,7 +314,7 @@ export const AttendanceView: React.FC = () => {
                 setSelectedDate(e.target.value);
                 setFeedback(null);
               }}
-              className="cs-input flex-1 min-h-[42px] px-3 text-sm tabular-nums"
+              className="cs-input flex-1 min-w-[140px] min-h-[44px] px-3 text-sm tabular-nums"
             />
             <button
               type="button"
@@ -323,7 +322,7 @@ export const AttendanceView: React.FC = () => {
                 setSelectedDate((d) => addDaysToIsoDate(d, 1));
                 setFeedback(null);
               }}
-              className="cs-btn min-h-[42px] min-w-[42px] border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              className="cs-btn min-h-[44px] min-w-[44px] border border-[#29445F]/25 bg-white text-[#172B46] hover:bg-[#DCE8F0]/40"
               aria-label="Jour suivant"
             >
               <ChevronRight className="w-4 h-4" />
@@ -335,7 +334,7 @@ export const AttendanceView: React.FC = () => {
                   setSelectedDate(today);
                   setFeedback(null);
                 }}
-                className="cs-btn min-h-[42px] border border-slate-300 bg-slate-50 px-3 text-xs text-[#0F5E59] hover:bg-slate-100"
+                className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-[#DCE8F0]/55 px-3 text-xs text-[#172B46] hover:bg-[#DCE8F0]"
               >
                 Aujourd’hui
               </button>
@@ -343,14 +342,14 @@ export const AttendanceView: React.FC = () => {
           </div>
         </div>
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5">Groupe</label>
+          <label className="block text-xs font-semibold text-[#172B46] mb-1.5">Groupe</label>
           <select
             value={currentGroupId}
             onChange={(e) => {
               setSelectedGroupId(e.target.value);
               setFeedback(null);
             }}
-            className="cs-input w-full min-h-[42px] px-3 text-sm"
+            className="cs-input w-full min-h-[44px] px-3 text-sm"
           >
             {activeGroups.map((g) => (
               <option key={g.id} value={g.id}>
@@ -362,12 +361,12 @@ export const AttendanceView: React.FC = () => {
       </div>
 
       {feedback && (
-        <div className="cs-panel px-4 py-2.5 text-xs text-slate-800 flex items-center justify-between gap-3">
+        <div className="cs-info-box px-4 py-2.5 text-xs flex items-center justify-between gap-3">
           <span>{feedback}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer"
+            className="min-h-[36px] text-[#172B46] hover:underline font-bold cursor-pointer shrink-0"
           >
             Fermer
           </button>
@@ -375,21 +374,21 @@ export const AttendanceView: React.FC = () => {
       )}
 
       {isFutureSelectedDate && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+        <div className="rounded-xl border border-[#F28A45]/60 bg-[#F28A45]/12 px-4 py-3 text-xs text-[#172B46]">
           <strong>Séance future ({formatDateFr(selectedDate)}) :</strong> le pointage des présences est bloqué pour toute date postérieure à aujourd’hui ({formatDateFr(today)}). Vous pouvez planifier les séances à venir dans <strong>Groupes &amp; Séances</strong>.
         </div>
       )}
 
       {!activeSession ? (
         <div className="cs-panel p-8 text-center space-y-3">
-          <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-[#0F5E59]/10 text-[#0F5E59]">
+          <div className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-[#DCE8F0] text-[#172B46]">
             <CalendarClock className="w-5 h-5" />
           </div>
-          <p className="text-sm text-slate-900 font-semibold">
+          <p className="text-sm text-[#172B46] font-bold">
             Aucune séance initialisée pour {currentGroup?.code || 'ce groupe'} le {formatDateFr(selectedDate)}.
           </p>
           {regularScheduleInfo && (
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[#29445F]">
               {regularScheduleInfo.isRegularDay
                 ? `Séance régulière prévue selon l’horaire (${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}).`
                 : 'Jour hors horaire régulier : vous pouvez tout de même ouvrir une séance exceptionnelle ou de rattrapage.'}
@@ -399,7 +398,7 @@ export const AttendanceView: React.FC = () => {
             type="button"
             disabled={creatingSession || !currentGroupId || isFutureSelectedDate}
             onClick={handleOpenSessionForDate}
-            className="cs-btn min-h-[42px] bg-[#0F5E59] px-5 text-xs text-white hover:bg-[#0B4642] disabled:opacity-50"
+            className="cs-btn-cta min-h-[44px] px-5 text-xs"
           >
             {isFutureSelectedDate
               ? 'Pointage bloqué (date future)'
@@ -409,12 +408,12 @@ export const AttendanceView: React.FC = () => {
           </button>
         </div>
       ) : activeSession.status === 'annulee' ? (
-        <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 text-sm text-amber-950">
+        <div className="rounded-xl bg-[#F28A45]/12 border border-[#F28A45]/50 p-6 text-sm text-[#172B46]">
           Cette séance du {formatDateFr(selectedDate)} a été <strong>annulée</strong> (
           {activeSession.reason || 'Fermeture'}). Elle est automatiquement exclue des taux de présence.
         </div>
       ) : activeSession.status === 'reportee' ? (
-        <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 space-y-3 text-sm text-amber-950">
+        <div className="cs-info-box p-6 space-y-3 text-sm">
           <p>
             Cette séance du {formatDateFr(selectedDate)} a été <strong>reportée</strong> (
             {activeSession.reason || 'Report exceptionnel'}).
@@ -426,7 +425,7 @@ export const AttendanceView: React.FC = () => {
                 setSelectedDate(activeSession.rescheduledToDate!);
                 setFeedback(null);
               }}
-              className="cs-btn min-h-[40px] bg-[#0F5E59] px-4 text-xs text-white hover:bg-[#0B4642]"
+              className="cs-btn-primary min-h-[44px] px-4 text-xs"
             >
               Aller à la séance reportée ({formatDateFr(activeSession.rescheduledToDate)})
             </button>
@@ -434,38 +433,38 @@ export const AttendanceView: React.FC = () => {
         </div>
       ) : (
         <div className="cs-panel overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50/75 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-slate-900">
+          <div className="px-4 py-3 bg-[#DCE8F0]/45 border-b border-[#172B46]/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-[#172B46]">
               <span>
                 {activeSession.groupCode} · {formatDateFr(activeSession.date)} ({activeSession.startTime}–
                 {activeSession.endTime})
               </span>
-              {activeSession.room && <span className="text-slate-500 font-normal">· {activeSession.room}</span>}
-              <span className="font-mono text-[11px] text-[#0F5E59] font-semibold">
+              {activeSession.room && <span className="text-[#29445F] font-normal">· {activeSession.room}</span>}
+              <span className="font-mono text-[11px] text-[#27856F] font-bold">
                 · {SESSION_STATUS_LABELS[activeSession.status]}
               </span>
             </div>
             {groupStudents.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
-                <span className="font-semibold text-emerald-700">
+                <span className="font-bold text-[#27856F]">
                   {sessionRollSummary.present} présent(s)
                 </span>
-                <span className="font-semibold text-amber-700">
+                <span className="font-bold text-[#172B46]">
                   {sessionRollSummary.late} retard(s)
                 </span>
-                <span className="font-semibold text-blue-700">
+                <span className="font-semibold text-[#29445F]">
                   {sessionRollSummary.absentJust} abs. just.
                 </span>
-                <span className="font-semibold text-red-700">
+                <span className="font-semibold text-rose-700">
                   {sessionRollSummary.absentUnjust} abs. injust.
                 </span>
-                <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
+                <span className="text-[#29445F]/75">{sessionRollSummary.unmarked} non pointé(s)</span>
               </div>
             )}
           </div>
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#172B46]/10">
             {groupStudents.length === 0 ? (
-              <p className="p-6 text-center text-sm text-slate-500">
+              <p className="p-6 text-center text-sm text-[#29445F]">
                 Aucun élève actif inscrit dans ce groupe.
               </p>
             ) : (
@@ -480,26 +479,26 @@ export const AttendanceView: React.FC = () => {
                   >
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-sm text-slate-900">
+                        <span className="font-bold text-sm text-[#172B46]">
                           {stu.lastName.toUpperCase()} {stu.firstName}
                         </span>
                         {stu.status === 'suspendu' && (
-                          <span className="text-[11px] font-semibold text-red-700">
+                          <span className="text-[11px] font-bold text-rose-700">
                             · Suspendu (impayé)
                           </span>
                         )}
                         {record?.pendingServer && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-amber-800">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#172B46]">
                             <Clock className="w-3 h-3" /> En attente serveur
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                      <p className="text-xs text-[#29445F] mt-0.5 font-mono tabular-nums">
                         {stu.matricule} · {stu.level}
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:flex gap-1.5">
+                    <div className="grid grid-cols-2 sm:flex gap-2">
                       {ATTENDANCE_OPTIONS.map((opt) => {
                         const active = currentStatus === opt.value;
                         return (
@@ -508,10 +507,10 @@ export const AttendanceView: React.FC = () => {
                             type="button"
                             disabled={rowBusy || isFutureSelectedDate}
                             onClick={() => handleMarkClick(stu.id, opt.value)}
-                            className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                               active
                                 ? opt.activeCls
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                                : 'bg-white text-[#172B46] border-[#29445F]/20 hover:bg-[#F5F4F0]'
                             }`}
                           >
                             {opt.label}
@@ -531,22 +530,22 @@ export const AttendanceView: React.FC = () => {
       {attendanceCorrections.length > 0 && (
         <div className="cs-panel p-5">
           <div className="flex items-center gap-2 mb-3">
-            <History className="w-4 h-4 text-[#0F5E59]" />
-            <h2 className="text-sm font-bold text-slate-900">
+            <History className="w-4 h-4 text-[#172B46]" />
+            <h2 className="text-sm font-bold text-[#172B46]">
               Historique des corrections de pointage
             </h2>
           </div>
-          <div className="divide-y divide-slate-100 text-xs">
+          <div className="divide-y divide-[#172B46]/10 text-xs">
             {[...attendanceCorrections].slice(0, 10).map((c) => {
               const stu = studentById.get(c.studentId);
               return (
-                <div key={c.id} className="flex items-center justify-between py-2.5 gap-3">
-                  <span>
+                <div key={c.id} className="flex flex-col sm:flex-row sm:items-center justify-between py-2.5 gap-1 sm:gap-3">
+                  <span className="text-[#172B46]">
                     <strong>{stu ? `${stu.firstName} ${stu.lastName}` : c.studentId}</strong> :{' '}
                     {STATUS_LABELS_FR[c.previousStatus as AttendanceStatus] || c.previousStatus} →{' '}
                     {STATUS_LABELS_FR[c.newStatus as AttendanceStatus] || c.newStatus} ({c.reason})
                   </span>
-                  <span className="text-slate-400 shrink-0">{c.correctedBy}</span>
+                  <span className="text-[#29445F]/75 shrink-0">{c.correctedBy}</span>
                 </div>
               );
             })}
@@ -556,20 +555,21 @@ export const AttendanceView: React.FC = () => {
 
       {/* Modal motif de correction d'un pointage existant */}
       {pendingCorrection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white border border-[#172B46]/15 rounded-2xl p-5 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Motif de correction</h3>
+              <h3 className="text-base font-bold text-[#172B46]">Motif de correction</h3>
               <button
                 type="button"
                 onClick={() => setPendingCorrection(null)}
-                className="p-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:text-[#172B46] cursor-pointer"
+                aria-label="Fermer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-600">
-              Modification pour <strong>{pendingCorrection.studentName}</strong> :{' '}
+            <p className="text-xs text-[#29445F]">
+              Modification pour <strong className="text-[#172B46]">{pendingCorrection.studentName}</strong> :{' '}
               <strong>{STATUS_LABELS_FR[pendingCorrection.previousStatus]}</strong> →{' '}
               <strong>{STATUS_LABELS_FR[pendingCorrection.nextStatus]}</strong>
             </p>
@@ -580,10 +580,10 @@ export const AttendanceView: React.FC = () => {
                     key={r}
                     type="button"
                     onClick={() => setCorrectionReason(r)}
-                    className={`min-h-[32px] px-2.5 rounded-lg border cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-lg border cursor-pointer font-semibold ${
                       correctionReason === r
-                        ? 'bg-[#0F5E59] text-white border-[#0F5E59]'
-                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                        ? 'bg-[#172B46] text-white border-[#172B46]'
+                        : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/15'
                     }`}
                   >
                     {r}
@@ -591,26 +591,26 @@ export const AttendanceView: React.FC = () => {
                 ))}
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Motif écrit *</label>
+                <label className="block font-semibold text-[#172B46] mb-1">Motif écrit *</label>
                 <input
                   required
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
                   placeholder="Préciser la raison de la correction"
-                  className="cs-input w-full min-h-[40px] px-3 text-sm"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setPendingCorrection(null)}
-                  className="cs-btn min-h-[38px] border border-slate-300 px-4 text-slate-700"
+                  className="cs-btn min-h-[44px] border border-[#29445F]/25 bg-white px-4 text-[#172B46]"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
-                  className="cs-btn min-h-[38px] bg-[#0F5E59] px-4 text-white hover:bg-[#0B4642]"
+                  className="cs-btn-primary min-h-[44px] px-4 text-xs"
                 >
                   Confirmer la correction
                 </button>

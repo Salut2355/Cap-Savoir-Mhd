@@ -4,16 +4,20 @@ import {
   createSignedBackupEnvelope,
   toCsvString,
   triggerFileDownload,
+  validateAndNormalizeRestoreEnvelope,
   verifyBackupEnvelopeIntegrity,
   type BackupEnvelope,
+  type RestoreEnvelopeValidationResult,
 } from './backupEnvelope';
 
 export {
   createSignedBackupEnvelope,
   toCsvString,
   triggerFileDownload,
+  validateAndNormalizeRestoreEnvelope,
   verifyBackupEnvelopeIntegrity,
   type BackupEnvelope,
+  type RestoreEnvelopeValidationResult,
 };
 
 // Jeton OAuth Google Drive conservé EXCLUSIVEMENT en mémoire vive (jamais en localStorage/sessionStorage)
