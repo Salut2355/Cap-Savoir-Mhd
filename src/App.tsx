@@ -1,25 +1,18 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CapSavoirProvider, useCapSavoir } from './context/CapSavoirContext';
 import { AuthGate, PinLockScreen } from './components/AuthGate';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { AppShell, type WorkspaceTab } from './components/AppShell';
 import { SyncConflictModal } from './components/SyncConflictModal';
-
-const DashboardView = lazy(() => import('./views/DashboardView').then((m) => ({ default: m.DashboardView })));
-const StudentsView = lazy(() => import('./views/StudentsView').then((m) => ({ default: m.StudentsView })));
-const GroupsView = lazy(() => import('./views/GroupsView').then((m) => ({ default: m.GroupsView })));
-const AttendanceView = lazy(() => import('./views/AttendanceView').then((m) => ({ default: m.AttendanceView })));
-const FinancesView = lazy(() => import('./views/FinancesView').then((m) => ({ default: m.FinancesView })));
-const ProspectsView = lazy(() => import('./views/ProspectsView').then((m) => ({ default: m.ProspectsView })));
-const ReportsView = lazy(() => import('./views/ReportsView').then((m) => ({ default: m.ReportsView })));
-const SettingsView = lazy(() => import('./views/SettingsView').then((m) => ({ default: m.SettingsView })));
-
-const ViewFallback: React.FC = () => (
-  <div className="cs-panel p-8 text-center text-sm text-[#29445F]">
-    Chargement du module...
-  </div>
-);
+import { DashboardView } from './views/DashboardView';
+import { StudentsView } from './views/StudentsView';
+import { GroupsView } from './views/GroupsView';
+import { AttendanceView } from './views/AttendanceView';
+import { FinancesView } from './views/FinancesView';
+import { ProspectsView } from './views/ProspectsView';
+import { ReportsView } from './views/ReportsView';
+import { SettingsView } from './views/SettingsView';
 
 const CapSavoirWorkspace: React.FC = () => {
   const {
@@ -89,29 +82,27 @@ const CapSavoirWorkspace: React.FC = () => {
         onOpenSyncModal={() => setSyncModalOpen(true)}
         onOpenApproachingSignals={handleOpenApproachingSignals}
       >
-        <Suspense fallback={<ViewFallback />}>
-          {activeTab === 'accueil' && (
-            <DashboardView
-              onNavigate={setActiveTab}
-              onOpenPaymentForStudent={handleOpenPaymentForStudent}
-              onOpenApproachingSignals={handleOpenApproachingSignals}
-            />
-          )}
-          {activeTab === 'eleves' && (
-            <StudentsView onOpenPaymentForStudent={handleOpenPaymentForStudent} />
-          )}
-          {activeTab === 'groupes' && <GroupsView />}
-          {activeTab === 'presences' && <AttendanceView />}
-          {activeTab === 'finances' && (
-            <FinancesView
-              preset={financesPreset}
-              onConsumePreset={() => setFinancesPreset(null)}
-            />
-          )}
-          {activeTab === 'prospects' && <ProspectsView />}
-          {activeTab === 'rapports' && <ReportsView />}
-          {activeTab === 'parametres' && <SettingsView />}
-        </Suspense>
+        {activeTab === 'accueil' && (
+          <DashboardView
+            onNavigate={setActiveTab}
+            onOpenPaymentForStudent={handleOpenPaymentForStudent}
+            onOpenApproachingSignals={handleOpenApproachingSignals}
+          />
+        )}
+        {activeTab === 'eleves' && (
+          <StudentsView onOpenPaymentForStudent={handleOpenPaymentForStudent} />
+        )}
+        {activeTab === 'groupes' && <GroupsView />}
+        {activeTab === 'presences' && <AttendanceView />}
+        {activeTab === 'finances' && (
+          <FinancesView
+            preset={financesPreset}
+            onConsumePreset={() => setFinancesPreset(null)}
+          />
+        )}
+        {activeTab === 'prospects' && <ProspectsView />}
+        {activeTab === 'rapports' && <ReportsView />}
+        {activeTab === 'parametres' && <SettingsView />}
       </AppShell>
 
       <SyncConflictModal open={syncModalOpen} onClose={() => setSyncModalOpen(false)} />

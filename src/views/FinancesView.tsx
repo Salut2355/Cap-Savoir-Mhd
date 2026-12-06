@@ -15,6 +15,7 @@ import {
   Users,
   MessageSquare,
   MessageCircle,
+  Wallet,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -819,13 +820,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#172B46] tracking-tight">
-            Finances & Trésorerie
-          </h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Affectation choisie par échéance, versements complémentaires rattachés à l’échéance d’origine et clôture de caisse stricte.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#F28A45] text-[#172B46] flex items-center justify-center shrink-0 shadow-xs">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
+              Finances & Trésorerie
+            </h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Affectation choisie par échéance, versements complémentaires rattachés à l’échéance d’origine et clôture de caisse stricte.
+            </p>
+          </div>
         </div>
         <button
           type="button"
@@ -894,7 +900,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[#172B46]">Enregistrer un encaissement</h2>
               {multiStudentFamilies.length > 0 && (
-                <div className="inline-flex rounded-lg border border-[#172B46]/15 bg-[#F5F4F0] p-1 text-xs">
+                <div className="cs-segmented text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -902,9 +908,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       setPayError(null);
                       setPaySuccess(null);
                     }}
-                    className={`min-h-[38px] px-3 py-1 rounded-md font-semibold cursor-pointer transition ${
+                    className={`min-h-[38px] px-3 py-1 rounded-lg font-semibold cursor-pointer transition ${
                       payMode === 'individuel'
-                        ? 'bg-[#172B46] text-white'
+                        ? 'bg-[#172B46] text-white shadow-xs'
                         : 'text-[#29445F] hover:text-[#172B46]'
                     }`}
                   >
@@ -917,9 +923,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       setPayError(null);
                       setPaySuccess(null);
                     }}
-                    className={`min-h-[38px] px-3 py-1 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
+                    className={`min-h-[38px] px-3 py-1 rounded-lg font-semibold inline-flex items-center gap-1 cursor-pointer transition ${
                       payMode === 'fratrie'
-                        ? 'bg-[#172B46] text-white'
+                        ? 'bg-[#172B46] text-white shadow-xs'
                         : 'text-[#29445F] hover:text-[#172B46]'
                     }`}
                   >
@@ -1337,11 +1343,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             )}
 
             {filteredPayments.length === 0 ? (
-              <p className="text-sm text-[#29445F] py-8 text-center">
-                {payments.length === 0
-                  ? 'Aucun paiement enregistré pour l’instant.'
-                  : 'Aucun encaissement ne correspond à la recherche.'}
-              </p>
+              <div className="py-10 text-center space-y-2.5">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-[#172B46]">
+                  {payments.length === 0
+                    ? 'Aucun paiement enregistré pour l’instant.'
+                    : 'Aucun encaissement ne correspond à la recherche.'}
+                </p>
+              </div>
             ) : (
               <div className="divide-y divide-[#172B46]/10 max-h-[560px] overflow-y-auto">
                 {filteredPayments.map((p) => {
@@ -1525,39 +1536,44 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-5 border-b border-[#172B46]/15 overflow-x-auto no-scrollbar">
-            {(
-              [
-                ['tous', `Tous (${allUnpaidStudents.length})`],
-                ['a_signaler', `À signaler J-${leadDays} (${approachingStudents.length})`],
+          <div className="overflow-x-auto no-scrollbar pb-1">
+            <div className="cs-segmented text-xs">
+              {(
                 [
-                  'en_retard',
-                  `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
-                ],
-                [
-                  'suspendus',
-                  `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
-                ],
-              ] as const
-            ).map(([fId, fLabel]) => (
-              <button
-                key={fId}
-                type="button"
-                onClick={() => setUnpaidFilter(fId)}
-                className={`min-h-[44px] pb-2 pt-1 border-b-2 text-xs font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
-                  unpaidFilter === fId
-                    ? 'border-[#F28A45] text-[#172B46]'
-                    : 'border-transparent text-[#29445F] hover:text-[#172B46]'
-                }`}
-              >
-                {fLabel}
-              </button>
-            ))}
+                  ['tous', `Tous (${allUnpaidStudents.length})`],
+                  ['a_signaler', `À signaler J-${leadDays} (${approachingStudents.length})`],
+                  [
+                    'en_retard',
+                    `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
+                  ],
+                  [
+                    'suspendus',
+                    `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
+                  ],
+                ] as const
+              ).map(([fId, fLabel]) => (
+                <button
+                  key={fId}
+                  type="button"
+                  onClick={() => setUnpaidFilter(fId)}
+                  className={`min-h-[38px] px-3.5 rounded-lg font-semibold transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    unpaidFilter === fId
+                      ? 'bg-[#172B46] text-white shadow-xs'
+                      : 'text-[#29445F] hover:text-[#172B46]'
+                  }`}
+                >
+                  {fLabel}
+                </button>
+              ))}
+            </div>
           </div>
 
           {filteredUnpaidStudents.length === 0 ? (
-            <div className="py-8 text-center text-sm text-[#29445F] space-y-3">
-              <p>
+            <div className="py-10 text-center text-sm text-[#29445F] space-y-3">
+              <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#27856F]/15 text-[#27856F]">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <p className="font-semibold text-[#172B46]">
                 {allUnpaidStudents.length === 0
                   ? 'Tous les élèves sont actuellement à jour de leurs échéances.'
                   : 'Aucun élève ne correspond à ce filtre.'}
@@ -1581,20 +1597,25 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   student.guardianPhone,
                   buildStudentReminderMessage(student, standing)
                 );
+                const initials = `${(student.firstName || '').charAt(0).toUpperCase()}${(student.lastName || '').charAt(0).toUpperCase()}` || 'CS';
                 return (
                   <div key={student.id} className="py-4 space-y-3">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-[#172B46]">
-                            {student.firstName} {student.lastName}
-                          </span>
-                          <span className="text-xs font-mono text-[#29445F]">{student.matricule}</span>
-                          {standing.shouldBeSuspended && (
-                            <span className="text-[11px] font-semibold text-red-700">
-                              · Suspension déclenchée ({standing.suspensionTriggerInvoices.length} échéance(s))
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#DCE8F0]/85 text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
+                          {initials}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-[#172B46]">
+                              {student.firstName} {student.lastName}
                             </span>
-                          )}
+                            <span className="text-xs font-mono text-[#29445F]">{student.matricule}</span>
+                            {standing.shouldBeSuspended && (
+                              <span className="text-[11px] font-semibold text-red-700">
+                                · Suspension déclenchée ({standing.suspensionTriggerInvoices.length} échéance(s))
+                              </span>
+                            )}
                           {!standing.shouldBeSuspended && standing.isLate && (
                             <span className="text-[11px] font-semibold text-[#c85e1b]">
                               · En retard
@@ -1644,6 +1665,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               </div>
                             );
                           })}
+                        </div>
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1765,13 +1787,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           <form onSubmit={handleSubmitEntry} className="lg:col-span-5 cs-panel p-5 space-y-4 text-xs">
             <h2 className="text-base font-bold text-[#172B46]">Saisir une dépense ou autre recette</h2>
 
-            <div className="grid w-full grid-cols-2 rounded-lg bg-[#F5F4F0] border border-[#172B46]/10 p-1">
+            <div className="cs-segmented grid w-full grid-cols-2">
               <button
                 type="button"
                 onClick={() => setEntryKind('depense')}
-                className={`min-h-[44px] rounded-md font-semibold cursor-pointer transition ${
+                className={`min-h-[40px] rounded-lg font-semibold cursor-pointer transition ${
                   entryKind === 'depense'
-                    ? 'bg-[#172B46] text-white'
+                    ? 'bg-[#172B46] text-white shadow-xs'
                     : 'text-[#29445F] hover:text-[#172B46]'
                 }`}
               >
@@ -1780,9 +1802,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               <button
                 type="button"
                 onClick={() => setEntryKind('recette')}
-                className={`min-h-[44px] rounded-md font-semibold cursor-pointer transition ${
+                className={`min-h-[40px] rounded-lg font-semibold cursor-pointer transition ${
                   entryKind === 'recette'
-                    ? 'bg-[#172B46] text-white'
+                    ? 'bg-[#172B46] text-white shadow-xs'
                     : 'text-[#29445F] hover:text-[#172B46]'
                 }`}
               >
@@ -1890,6 +1912,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <h2 className="text-base font-bold text-[#172B46]">
               Historique dépenses ({expenses.length}) & autres recettes ({otherRevenues.length})
             </h2>
+            {expenses.length === 0 && otherRevenues.length === 0 ? (
+              <div className="py-10 text-center space-y-2.5">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-[#172B46]">
+                  Aucune dépense ni autre recette enregistrée.
+                </p>
+              </div>
+            ) : (
             <div className="divide-y divide-[#172B46]/10 max-h-[480px] overflow-y-auto text-xs">
               {[
                 ...expenses.map((e) => ({ ...e, kind: 'depense' as const, date: e.expenseDate })),
@@ -1940,6 +1972,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   </div>
                 ))}
             </div>
+            )}
           </div>
         </div>
       )}
@@ -2099,7 +2132,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               <h2 className="text-base font-bold text-[#172B46]">Clôtures de caisse archivées</h2>
             </div>
             {cashClosings.length === 0 ? (
-              <p className="text-sm text-[#29445F] py-8 text-center">Aucune clôture enregistrée.</p>
+              <div className="py-10 text-center space-y-2.5">
+                <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-semibold text-[#172B46]">Aucune clôture enregistrée.</p>
+              </div>
             ) : (
               <div className="divide-y divide-[#172B46]/10 max-h-[540px] overflow-y-auto text-xs">
                 {[...cashClosings]
@@ -2232,20 +2270,64 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           </section>
 
-          <div className="cs-panel p-5">
-            <h3 className="text-sm font-bold text-[#172B46] mb-3">
-              Encaissements bruts par mode de paiement ({formatDateFr(summaryStartDate)} →{' '}
-              {formatDateFr(summaryEndDate)})
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-              {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
-                <div key={m} className="cs-inset p-3">
-                  <p className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</p>
-                  <p className="font-bold text-[#172B46] mt-1 tabular-nums">
-                    {formatFCFA(financeSummaryReport.cashInByMethod[m])}
-                  </p>
-                </div>
-              ))}
+          <div className="cs-panel overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#172B46] text-white flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white">
+                Encaissements bruts par mode de paiement
+              </h3>
+              <span className="text-xs text-[#DCE8F0] tabular-nums">
+                {formatDateFr(summaryStartDate)} → {formatDateFr(summaryEndDate)}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#DCE8F0]/55 text-[#172B46] border-b border-[#172B46]/12">
+                  <tr>
+                    <th className="py-2.5 px-5 font-bold">Mode de paiement</th>
+                    <th className="py-2.5 px-5 font-bold text-right">Total encaissé</th>
+                    <th className="py-2.5 px-5 font-bold text-right">Part</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#172B46]/10">
+                  {(() => {
+                    const methodKeys = Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[];
+                    const grandTotal = methodKeys.reduce(
+                      (acc, key) => acc + financeSummaryReport.cashInByMethod[key],
+                      0
+                    );
+                    return (
+                      <>
+                        {methodKeys.map((m) => {
+                          const val = financeSummaryReport.cashInByMethod[m];
+                          const pct = grandTotal > 0 ? Math.round((val / grandTotal) * 100) : 0;
+                          return (
+                            <tr key={m} className="hover:bg-[#F5F4F0]/60">
+                              <td className="py-2.5 px-5 font-semibold text-[#172B46]">
+                                {PAYMENT_METHOD_LABELS[m]}
+                              </td>
+                              <td className="py-2.5 px-5 text-right font-bold text-[#172B46] tabular-nums">
+                                {formatFCFA(val)}
+                              </td>
+                              <td className="py-2.5 px-5 text-right text-[#29445F] tabular-nums">
+                                {pct}%
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        <tr className="bg-[#F5F4F0] font-extrabold text-[#172B46]">
+                          <td className="py-3 px-5">Total encaissements bruts</td>
+                          <td className="py-3 px-5 text-right tabular-nums text-[#27856F]">
+                            {formatFCFA(grandTotal)}
+                          </td>
+                          <td className="py-3 px-5 text-right tabular-nums">
+                            {grandTotal > 0 ? '100%' : '0%'}
+                          </td>
+                        </tr>
+                      </>
+                    );
+                  })()}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

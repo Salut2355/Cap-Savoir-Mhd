@@ -279,13 +279,18 @@ export const ProspectsView: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#172B46] tracking-tight">
-            Prospects & Relances ({prospects.length})
-          </h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Détection anti-doublon, historique de relances et conversion directe en fiche élève.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#29445F] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <PhoneCall className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
+              Prospects & Relances ({prospects.length})
+            </h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Détection anti-doublon, historique de relances et conversion directe en fiche élève.
+            </p>
+          </div>
         </div>
         <button
           type="button"
@@ -343,8 +348,11 @@ export const ProspectsView: React.FC = () => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.length === 0 ? (
-          <div className="md:col-span-2 cs-panel p-8 text-center text-sm text-[#29445F] space-y-3">
-            <p>Aucun prospect dans cette étape.</p>
+          <div className="md:col-span-2 cs-panel p-10 text-center text-sm text-[#29445F] space-y-3">
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+              <PhoneCall className="w-5 h-5" />
+            </div>
+            <p className="font-semibold text-[#172B46]">Aucun prospect dans cette étape.</p>
             {stageFilter !== 'ALL' && (
               <button
                 type="button"
@@ -368,18 +376,24 @@ export const ProspectsView: React.FC = () => {
               p.phone,
               `Bonjour, suite à votre demande de renseignements auprès de CAP SAVOIR pour ${p.firstName} ${p.lastName} (${p.targetLevel})...`
             );
+            const initials = `${(p.firstName || '').charAt(0).toUpperCase()}${(p.lastName || '').charAt(0).toUpperCase()}` || 'PR';
             return (
               <div key={p.id} className="cs-panel p-5 space-y-3 flex flex-col justify-between">
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h3 className="text-base font-bold text-[#172B46]">
-                        {p.firstName} {p.lastName}
-                      </h3>
-                      <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
-                        {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
-                      </p>
-                      <p className="text-[11px] text-[#29445F]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#DCE8F0]/85 text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0">
+                        {initials}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-base font-extrabold text-[#172B46] truncate">
+                          {p.firstName} {p.lastName}
+                        </h3>
+                        <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
+                          {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
+                        </p>
+                        <p className="text-[11px] text-[#29445F]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
+                      </div>
                     </div>
                     <select
                       value={p.stage}
@@ -419,17 +433,21 @@ export const ProspectsView: React.FC = () => {
                   )}
 
                   {p.nextFollowUpDate && p.stage !== 'converti' && !isAbandonedProspectStage(p.stage) && (
-                    <p
-                      className={`text-xs flex items-center gap-1.5 tabular-nums ${
-                        isOverdue ? 'text-[#172B46] font-bold' : 'text-[#29445F]'
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2 tabular-nums ${
+                        isOverdue
+                          ? 'bg-[#F28A45]/14 border border-[#F28A45]/45 text-[#172B46] font-bold'
+                          : 'cs-inset text-[#29445F]'
                       }`}
                     >
-                      <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#F28A45]' : 'text-[#29445F]'}`} />
-                      Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
+                      <span className="flex items-center gap-1.5">
+                        <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#c85e1b]' : 'text-[#29445F]'}`} />
+                        Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
+                      </span>
                       {isOverdue && (
-                        <span className="text-[#c85e1b] font-bold">· À relancer</span>
+                        <span className="text-[#c85e1b] font-extrabold">À relancer</span>
                       )}
-                    </p>
+                    </div>
                   )}
 
                   {followUps.length > 0 && (

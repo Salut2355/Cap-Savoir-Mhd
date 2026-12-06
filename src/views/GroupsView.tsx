@@ -369,11 +369,16 @@ export const GroupsView: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#172B46] tracking-tight">Groupes & Séances</h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Horaires évolutifs avec date de prise d’effet et conservation complète de l’historique.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <Layers className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">Groupes & Séances</h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Horaires évolutifs avec date de prise d’effet et conservation complète de l’historique.
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -409,7 +414,7 @@ export const GroupsView: React.FC = () => {
       </div>
 
       {/* Sous-navigation 4 espaces */}
-      <div className="flex items-center gap-6 border-b border-[#172B46]/12 overflow-x-auto no-scrollbar">
+      <div className="flex items-center gap-6 border-b border-[#172B46]/15 overflow-x-auto no-scrollbar">
         {[
           { id: 'groupes' as const, label: 'Groupes', icon: Layers },
           { id: 'horaires' as const, label: 'Horaires', icon: History },
@@ -431,10 +436,10 @@ export const GroupsView: React.FC = () => {
               key={t.id}
               type="button"
               onClick={() => setSubTab(t.id)}
-              className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+              className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
                 active
-                  ? 'border-[#172B46] text-[#172B46]'
-                  : 'border-transparent text-[#29445F]/70 hover:text-[#172B46]'
+                  ? 'border-[#F28A45] text-[#172B46]'
+                  : 'border-transparent text-[#29445F] hover:text-[#172B46]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -472,31 +477,38 @@ export const GroupsView: React.FC = () => {
                 <div key={g.id} className="cs-panel p-5 flex flex-col justify-between space-y-4">
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="text-xs font-mono font-bold text-[#29445F]">{g.code}</span>
-                        <h2 className="text-base font-bold text-[#172B46]">{g.name}</h2>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-11 h-11 rounded-2xl bg-[#172B46] text-white font-mono font-extrabold text-sm flex items-center justify-center shrink-0">
+                          {g.code}
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-extrabold text-[#172B46] truncate">{g.name}</h2>
+                          <p className="text-[11px] text-[#29445F] tabular-nums">
+                            Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
+                          </p>
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => openEdit(g)}
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-[#29445F]/20 text-[#29445F] hover:text-[#172B46] hover:bg-[#DCE8F0]/40 cursor-pointer"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-[#29445F]/20 text-[#29445F] hover:text-[#172B46] hover:bg-[#DCE8F0]/40 cursor-pointer shrink-0"
                         aria-label={`Modifier ${g.code}`}
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <p className="mt-2.5 text-xs font-semibold text-[#172B46] flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-[#27856F]" />
-                      {formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}
-                    </p>
-                    <p className="mt-1 text-xs text-[#29445F]">
-                      Niveaux : {g.levels.join(', ')} {g.room ? `· ${g.room}` : ''}
-                      {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
-                    </p>
-                    <p className="mt-1 text-[11px] text-[#29445F]/75 tabular-nums">
-                      Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
-                    </p>
+                    <div className="mt-3.5 cs-inset px-3 py-2.5 space-y-1">
+                      <p className="text-xs font-semibold text-[#172B46] flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#27856F]" />
+                        {formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}
+                      </p>
+                      <p className="text-xs text-[#29445F]">
+                        Niveaux : <strong className="text-[#172B46]">{g.levels.join(', ')}</strong>
+                        {g.room ? ` · ${g.room}` : ''}
+                        {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="pt-3 border-t border-[#172B46]/10 space-y-1.5 text-xs">
@@ -506,9 +518,9 @@ export const GroupsView: React.FC = () => {
                         {count} / {g.capacity} places ({pct}%)
                       </strong>
                     </div>
-                    <div className="h-2 rounded-full bg-[#DCE8F0] overflow-hidden">
+                    <div className="h-2.5 rounded-full bg-[#DCE8F0] overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#172B46]'}`}
+                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -609,9 +621,14 @@ export const GroupsView: React.FC = () => {
           </div>
 
           {filteredPlanningSessions.length === 0 ? (
-            <p className="text-xs text-[#29445F] py-6 text-center">
-              Aucune séance sur cette fenêtre. Cliquez sur « Générer planning (14j) » ou ouvrez une séance dans Présences.
-            </p>
+            <div className="py-10 text-center space-y-2.5">
+              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <p className="text-xs text-[#29445F]">
+                Aucune séance sur cette fenêtre. Cliquez sur « Générer planning (14j) » ou ouvrez une séance dans Présences.
+              </p>
+            </div>
           ) : (
             <div className="divide-y divide-[#172B46]/10 max-h-[480px] overflow-y-auto">
               {filteredPlanningSessions.map((s) => (
@@ -676,9 +693,14 @@ export const GroupsView: React.FC = () => {
             </button>
           </div>
           {exceptionAndClosureSessions.length === 0 ? (
-            <p className="text-xs text-[#29445F] py-6 text-center">
-              Aucune fermeture ou exception enregistrée pour l’instant.
-            </p>
+            <div className="py-10 text-center space-y-2.5">
+              <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                <CalendarX2 className="w-5 h-5" />
+              </div>
+              <p className="text-xs text-[#29445F]">
+                Aucune fermeture ou exception enregistrée pour l’instant.
+              </p>
+            </div>
           ) : (
             <div className="divide-y divide-[#172B46]/10 text-xs">
               {exceptionAndClosureSessions.map((s) => (

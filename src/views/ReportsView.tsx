@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileSpreadsheet } from 'lucide-react';
+import { BarChart3, Download, FileSpreadsheet } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { addDaysToIsoDate, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
 import {
@@ -217,11 +217,16 @@ export const ReportsView: React.FC = () => {
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#172B46] tracking-tight">Rapports & Exports</h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Distinction stricte entre facturé, encaissé initial, complémentaire, remboursements, dépenses et résultat d’exploitation.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">Rapports & Exports</h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Distinction stricte entre facturé, encaissé initial, complémentaire, remboursements, dépenses et résultat d’exploitation.
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
@@ -311,93 +316,103 @@ export const ReportsView: React.FC = () => {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Channels + Other Revenues/Expenses */}
-        <div className="cs-panel p-5 space-y-3 text-xs">
-          <h2 className="text-base font-bold text-[#172B46]">Détail financier & canaux de paiement</h2>
-          <div className="divide-y divide-[#172B46]/10">
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Autres recettes validées</span>
-              <strong className="tabular-nums text-[#27856F]">{formatFCFA(fin.totalOtherRevenues)}</strong>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Dépenses validées</span>
-              <strong className="tabular-nums text-rose-700">-{formatFCFA(fin.totalExpenses)}</strong>
-            </div>
-            <div className="py-2 flex justify-between gap-3">
-              <div>
-                <span className="text-[#29445F]">Taux de recouvrement écolage (période)</span>
-                <p className="text-[11px] text-[#29445F]/75">Net encaissé écolage ÷ Facturé sur la période</p>
-              </div>
-              <strong className="tabular-nums text-[#172B46] shrink-0">
-                {collectionRate !== null ? `${collectionRate}%` : '—'}
-              </strong>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Créances impayées totales (toutes périodes)</span>
-              <strong className="tabular-nums text-[#172B46]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
-            </div>
+        <div className="cs-panel overflow-hidden text-xs">
+          <div className="px-5 py-3.5 bg-[#172B46] text-white flex items-center justify-between">
+            <h2 className="text-sm font-bold text-white">Détail financier & canaux de paiement</h2>
           </div>
-          <p className="font-bold text-[#172B46] pt-1">Encaissements écolage par canal (période)</p>
-          <div className="divide-y divide-[#172B46]/10">
-            {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
-              <div key={m} className="py-1.5 flex justify-between">
-                <span className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</span>
-                <span className="font-bold tabular-nums text-[#172B46]">{formatFCFA(fin.cashInByMethod[m])}</span>
+          <div className="p-5 space-y-3">
+            <div className="divide-y divide-[#172B46]/10">
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Autres recettes validées</span>
+                <strong className="tabular-nums text-[#27856F]">{formatFCFA(fin.totalOtherRevenues)}</strong>
               </div>
-            ))}
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Dépenses validées</span>
+                <strong className="tabular-nums text-rose-700">-{formatFCFA(fin.totalExpenses)}</strong>
+              </div>
+              <div className="py-2 flex justify-between gap-3">
+                <div>
+                  <span className="text-[#29445F]">Taux de recouvrement écolage (période)</span>
+                  <p className="text-[11px] text-[#29445F]/75">Net encaissé écolage ÷ Facturé sur la période</p>
+                </div>
+                <strong className="tabular-nums text-[#172B46] shrink-0">
+                  {collectionRate !== null ? `${collectionRate}%` : '—'}
+                </strong>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Créances impayées totales (toutes périodes)</span>
+                <strong className="tabular-nums text-[#172B46]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
+              </div>
+            </div>
+            <p className="font-bold text-[#172B46] pt-1">Encaissements écolage par canal (période)</p>
+            <div className="rounded-xl border border-[#172B46]/10 overflow-hidden divide-y divide-[#172B46]/10">
+              {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                <div key={m} className="px-3.5 py-2 flex justify-between bg-[#F5F4F0]/55">
+                  <span className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</span>
+                  <span className="font-bold tabular-nums text-[#172B46]">{formatFCFA(fin.cashInByMethod[m])}</span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Attendance & Conversion */}
-        <div className="cs-panel p-5 space-y-3 text-xs">
-          <h2 className="text-base font-bold text-[#172B46]">Assiduité & Conversion prospects</h2>
-          <div className="divide-y divide-[#172B46]/10">
-            <div className="py-2 flex justify-between gap-3">
-              <div>
-                <span className="text-[#29445F]">Taux d’assiduité global (séances annulées exclues)</span>
-                <p className="text-[11px] text-[#29445F]/75">(Présents + Retards) ÷ Pointages valides</p>
-              </div>
-              <strong className="tabular-nums text-[#172B46] shrink-0">{attStats.attendanceRatePercent}%</strong>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Séances réalisées / prévues / annulées</span>
-              <strong className="tabular-nums text-[#172B46]">
-                {attStats.realizedSessions} / {attStats.plannedSessions} / {attStats.cancelledSessions}
-              </strong>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Présents + retards vs absences</span>
-              <strong className="tabular-nums text-[#172B46]">
-                {attStats.presentCount + attStats.lateCount} vs {attStats.absentJustifiedCount + attStats.absentUnjustifiedCount}
-              </strong>
-            </div>
-            <div className="py-2 flex justify-between gap-3">
-              <div>
-                <span className="text-[#29445F]">Taux de conversion prospects → élèves</span>
-                <p className="text-[11px] text-[#29445F]/75">Prospects convertis ÷ Total prospects</p>
-              </div>
-              <strong className="tabular-nums text-[#27856F] shrink-0">{conversionRate}%</strong>
-            </div>
-            <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Relances parents journalisées (période)</span>
-              <strong className="tabular-nums text-[#172B46]">{reminderCountInPeriod}</strong>
-            </div>
+        <div className="cs-panel overflow-hidden text-xs">
+          <div className="px-5 py-3.5 bg-[#29445F] text-white flex items-center justify-between">
+            <h2 className="text-sm font-bold text-white">Assiduité & Conversion prospects</h2>
           </div>
-          {groupHoursSummary.length > 0 && (
-            <div className="pt-2 border-t border-[#172B46]/10 space-y-1.5">
-              <p className="font-bold text-[#172B46]">Volume horaire réalisé par groupe</p>
-              {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
-                <div key={group.id} className="flex justify-between text-[#29445F]">
-                  <span>
-                    <span className="font-mono font-bold text-[#172B46]">{group.code}</span> — {group.name}
-                    {group.teacherName ? ` (${group.teacherName})` : ''}
-                  </span>
-                  <span className="tabular-nums font-semibold text-[#172B46]">
-                    {sessionsCount} séance(s) · {hoursLabel}
-                  </span>
+          <div className="p-5 space-y-3">
+            <div className="divide-y divide-[#172B46]/10">
+              <div className="py-2 flex justify-between gap-3">
+                <div>
+                  <span className="text-[#29445F]">Taux d’assiduité global (séances annulées exclues)</span>
+                  <p className="text-[11px] text-[#29445F]/75">(Présents + Retards) ÷ Pointages valides</p>
                 </div>
-              ))}
+                <strong className="tabular-nums text-[#172B46] shrink-0">{attStats.attendanceRatePercent}%</strong>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Séances réalisées / prévues / annulées</span>
+                <strong className="tabular-nums text-[#172B46]">
+                  {attStats.realizedSessions} / {attStats.plannedSessions} / {attStats.cancelledSessions}
+                </strong>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Présents + retards vs absences</span>
+                <strong className="tabular-nums text-[#172B46]">
+                  {attStats.presentCount + attStats.lateCount} vs {attStats.absentJustifiedCount + attStats.absentUnjustifiedCount}
+                </strong>
+              </div>
+              <div className="py-2 flex justify-between gap-3">
+                <div>
+                  <span className="text-[#29445F]">Taux de conversion prospects → élèves</span>
+                  <p className="text-[11px] text-[#29445F]/75">Prospects convertis ÷ Total prospects</p>
+                </div>
+                <strong className="tabular-nums text-[#27856F] shrink-0">{conversionRate}%</strong>
+              </div>
+              <div className="py-2 flex justify-between">
+                <span className="text-[#29445F]">Relances parents journalisées (période)</span>
+                <strong className="tabular-nums text-[#172B46]">{reminderCountInPeriod}</strong>
+              </div>
             </div>
-          )}
+            {groupHoursSummary.length > 0 && (
+              <div className="pt-2 border-t border-[#172B46]/10 space-y-1.5">
+                <p className="font-bold text-[#172B46]">Volume horaire réalisé par groupe</p>
+                <div className="rounded-xl border border-[#172B46]/10 overflow-hidden divide-y divide-[#172B46]/10">
+                  {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
+                    <div key={group.id} className="px-3.5 py-2 flex justify-between bg-[#F5F4F0]/55 text-[#29445F]">
+                      <span>
+                        <span className="font-mono font-bold text-[#172B46]">{group.code}</span> — {group.name}
+                        {group.teacherName ? ` (${group.teacherName})` : ''}
+                      </span>
+                      <span className="tabular-nums font-semibold text-[#172B46]">
+                        {sessionsCount} séance(s) · {hoursLabel}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

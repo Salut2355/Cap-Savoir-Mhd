@@ -9,13 +9,17 @@ import {
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 
@@ -1867,6 +1871,36 @@ test('Firestore Rules — Paiements : incrément atomique printCount (+1) et ref
       deviceId: STAFF_DEVICE,
       updatedAt: serverTimestamp(),
     })
+  );
+});
+
+test('Firestore Rules — List queries tenantId sur groupSeats, parentReminders, groups, students et devices', async () => {
+  const ownerDb = ownerCtx().firestore();
+  const staffDb = staffCtx().firestore();
+
+  await assertSucceeds(
+    getDocs(query(collection(ownerDb, 'groupSeats'), where('tenantId', '==', TENANT_ID)))
+  );
+  await assertSucceeds(
+    getDocs(query(collection(staffDb, 'groupSeats'), where('tenantId', '==', TENANT_ID)))
+  );
+  await assertFails(getDocs(collection(ownerDb, 'groupSeats')));
+
+  await assertSucceeds(
+    getDocs(query(collection(ownerDb, 'parentReminders'), where('tenantId', '==', TENANT_ID)))
+  );
+  await assertSucceeds(
+    getDocs(query(collection(staffDb, 'groups'), where('tenantId', '==', TENANT_ID)))
+  );
+  await assertSucceeds(
+    getDocs(query(collection(staffDb, 'students'), where('tenantId', '==', TENANT_ID)))
+  );
+
+  await assertSucceeds(
+    getDocs(query(collection(ownerDb, 'devices'), where('tenantId', '==', TENANT_ID)))
+  );
+  await assertFails(
+    getDocs(query(collection(staffDb, 'devices'), where('tenantId', '==', TENANT_ID)))
   );
 });
 

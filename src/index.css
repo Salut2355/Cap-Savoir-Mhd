@@ -38,11 +38,15 @@
 
 @layer components {
   .cs-panel {
-    @apply bg-white border border-[#172B46]/12 rounded-xl;
+    @apply bg-white border border-[#172B46]/12 rounded-2xl shadow-[0_2px_10px_-4px_rgba(23,43,70,0.07)];
+  }
+
+  .cs-hero {
+    @apply rounded-2xl bg-gradient-to-br from-[#172B46] via-[#1D3554] to-[#29445F] text-white shadow-[0_8px_24px_-8px_rgba(23,43,70,0.35)];
   }
 
   .cs-inset {
-    @apply bg-[#F5F4F0]/80 border border-[#172B46]/10 rounded-lg;
+    @apply bg-[#F5F4F0]/85 border border-[#172B46]/10 rounded-xl;
   }
 
   .cs-info-box {
@@ -53,21 +57,37 @@
     @apply bg-[#E9E5F2]/80 border border-[#29445F]/15 rounded-xl text-[#172B46];
   }
 
+  .cs-segmented {
+    @apply inline-flex items-center gap-1 p-1 bg-[#F5F4F0] border border-[#172B46]/10 rounded-xl;
+  }
+
   .cs-input {
-    @apply rounded-lg border border-[#29445F]/25 bg-white text-[#172B46] placeholder:text-[#29445F]/45 transition-colors duration-150 focus:outline-none focus:border-[#172B46] focus:ring-2 focus:ring-[#172B46]/15;
+    @apply rounded-xl border border-[#29445F]/25 bg-white text-[#172B46] placeholder:text-[#29445F]/45 transition-colors duration-150 focus:outline-none focus:border-[#172B46] focus:ring-2 focus:ring-[#172B46]/15;
   }
 
   .cs-btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
   }
 
   .cs-btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#172B46] text-white hover:bg-[#29445F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-semibold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#172B46] text-white hover:bg-[#29445F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#172B46]/40;
   }
 
   .cs-btn-cta {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg font-bold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#F28A45] text-[#172B46] hover:bg-[#e57c37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F28A45]/50;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl font-bold whitespace-nowrap shrink-0 transition duration-150 active:scale-[0.99] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed bg-[#F28A45] text-[#172B46] hover:bg-[#e57c37] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F28A45]/50;
   }
+
+  .cs-table-head {
+    @apply bg-[#172B46] text-white text-xs font-semibold;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 .tabular-nums {

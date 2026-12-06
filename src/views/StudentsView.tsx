@@ -18,6 +18,8 @@ import {
   BellRing,
   MessageCircle,
   ArrowLeft,
+  Users,
+  CheckCircle2,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -63,6 +65,20 @@ const STATUS_TEXT_TONE: Record<StudentStatus, string> = {
   parti: 'text-[#29445F]/75',
   archive: 'text-[#29445F]/60',
 };
+
+const ATTENDANCE_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
+  present: { label: 'Présent', cls: 'text-[#27856F]' },
+  en_retard: { label: 'Retard', cls: 'text-[#c85e1b]' },
+  absent_justifie: { label: 'Abs. justifiée', cls: 'text-[#29445F]' },
+  absent_non_justifie: { label: 'Abs. non justifiée', cls: 'text-rose-700' },
+  non_pointe: { label: 'Non pointé', cls: 'text-[#29445F]/70' },
+};
+
+function getInitials(firstName: string, lastName: string): string {
+  const a = (firstName || '').trim().charAt(0).toUpperCase();
+  const b = (lastName || '').trim().charAt(0).toUpperCase();
+  return `${a}${b}` || 'CS';
+}
 
 interface StudentsViewProps {
   onOpenPaymentForStudent?: (studentId: string) => void;
@@ -642,13 +658,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#172B46] tracking-tight">
-            Élèves ({filteredStudents.length})
-          </h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Matricules uniques CS-AAAA-NNN, suivi de cycles individuels et historique conservé sans perte.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
+              Élèves ({filteredStudents.length})
+            </h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Matricules uniques CS-AAAA-NNN, suivi de cycles individuels et historique conservé sans perte.
+            </p>
+          </div>
         </div>
         <button
           type="button"
@@ -674,7 +695,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2">
             <select
               value={filterLevel}
               onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
@@ -738,7 +759,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
         >
           {filteredStudents.length === 0 ? (
             <div className="p-8 text-center text-sm text-[#29445F] space-y-3">
-              <p>
+              <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                <Users className="w-5 h-5" />
+              </div>
+              <p className="font-semibold text-[#172B46]">
                 {students.length === 0
                   ? 'Aucun élève inscrit pour le moment.'
                   : 'Aucun élève ne correspond aux filtres sélectionnés.'}
@@ -787,29 +811,40 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                         : 'hover:bg-[#F5F4F0]/80'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-semibold text-sm text-[#172B46] truncate">
-                          {s.lastName.toUpperCase()} {s.firstName}
-                        </span>
-                        <span className={`text-[11px] font-semibold ${STATUS_TEXT_TONE[s.status]}`}>
-                          · {STATUS_LABELS[s.status]}
-                        </span>
-                        {hasApproaching && (
-                          <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
-                            · <BellRing className="w-3 h-3 text-[#F28A45]" /> À signaler J-{leadDays}
-                          </span>
-                        )}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 transition ${
+                          isSelected
+                            ? 'bg-[#172B46] text-white'
+                            : 'bg-[#DCE8F0]/85 text-[#172B46]'
+                        }`}
+                      >
+                        {getInitials(s.firstName, s.lastName)}
                       </div>
-                      <p className="text-xs text-[#29445F] mt-1 flex items-center gap-1.5 flex-wrap tabular-nums">
-                        <span className="font-mono text-[#172B46]">{s.matricule}</span>
-                        <span>·</span>
-                        <span>{s.level}</span>
-                        <span>·</span>
-                        <span>{grp ? grp.code : 'Sans groupe'}</span>
-                        <span>·</span>
-                        <span>{s.guardianPhone}</span>
-                      </p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-sm text-[#172B46] truncate">
+                            {s.lastName.toUpperCase()} {s.firstName}
+                          </span>
+                          <span className={`text-[11px] font-semibold ${STATUS_TEXT_TONE[s.status]}`}>
+                            · {STATUS_LABELS[s.status]}
+                          </span>
+                          {hasApproaching && (
+                            <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
+                              · <BellRing className="w-3 h-3 text-[#F28A45]" /> À signaler J-{leadDays}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#29445F] mt-0.5 flex items-center gap-1.5 flex-wrap tabular-nums">
+                          <span className="font-mono text-[#172B46] font-semibold">{s.matricule}</span>
+                          <span>·</span>
+                          <span>{s.level}</span>
+                          <span>·</span>
+                          <span>{grp ? grp.code : 'Sans groupe'}</span>
+                          <span>·</span>
+                          <span>{s.guardianPhone}</span>
+                        </p>
+                      </div>
                     </div>
                     <div className="text-right shrink-0">
                       <p
@@ -839,8 +874,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
           }`}
         >
           {!selectedStudent ? (
-            <div className="cs-panel p-8 text-center text-sm text-[#29445F]">
-              Sélectionnez un élève pour afficher sa fiche complète, ses échéances, paiements et présences.
+            <div className="cs-panel p-8 text-center text-sm text-[#29445F] space-y-3">
+              <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#DCE8F0] text-[#172B46]">
+                <UserCheck className="w-5 h-5" />
+              </div>
+              <p className="font-semibold text-[#172B46]">Fiche élève</p>
+              <p className="text-xs text-[#29445F]">
+                Sélectionnez un élève pour afficher sa fiche complète, ses échéances, paiements et présences.
+              </p>
             </div>
           ) : (
             <div className="cs-panel p-5 space-y-4">
@@ -853,18 +894,25 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 Retour à la liste ({filteredStudents.length})
               </button>
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs font-mono text-[#29445F]">{selectedStudent.matricule}</p>
-                  <h2 className="text-lg font-bold text-[#172B46]">
-                    {selectedStudent.firstName} {selectedStudent.lastName}
-                  </h2>
-                  <p className="text-xs text-[#29445F] mt-0.5">
-                    Niveau {selectedStudent.level} · Groupe{' '}
-                    {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
-                    <span className={`font-semibold ${STATUS_TEXT_TONE[selectedStudent.status]}`}>
-                      {STATUS_LABELS[selectedStudent.status]}
-                    </span>
-                  </p>
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-[#172B46] text-white flex items-center justify-center text-sm font-extrabold shrink-0 shadow-xs">
+                    {getInitials(selectedStudent.firstName, selectedStudent.lastName)}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono font-semibold text-[#29445F]">
+                      {selectedStudent.matricule}
+                    </p>
+                    <h2 className="text-lg font-extrabold text-[#172B46] truncate">
+                      {selectedStudent.firstName} {selectedStudent.lastName}
+                    </h2>
+                    <p className="text-xs text-[#29445F] mt-0.5">
+                      Niveau {selectedStudent.level} · Groupe{' '}
+                      {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
+                      <span className={`font-semibold ${STATUS_TEXT_TONE[selectedStudent.status]}`}>
+                        {STATUS_LABELS[selectedStudent.status]}
+                      </span>
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -904,33 +952,33 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                 <div className="space-y-3 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 cs-inset p-3.5">
                     <div>
-                      <span className="text-[#29445F] block">Date d’inscription</span>
+                      <span className="text-[11px] font-medium text-[#29445F] block">Date d’inscription</span>
                       <strong className="tabular-nums text-[#172B46]">
                         {formatDateFr(selectedStudent.enrollmentDate)}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[#29445F] block">Début réel (ancrage)</span>
+                      <span className="text-[11px] font-medium text-[#29445F] block">Début réel (ancrage)</span>
                       <strong className="tabular-nums text-[#172B46]">
                         {formatDateFr(selectedStudent.courseStartDate)}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[#29445F] block">Tuteur / Parent</span>
+                      <span className="text-[11px] font-medium text-[#29445F] block">Tuteur / Parent</span>
                       <strong className="text-[#172B46]">
                         {selectedStudent.guardianName} ({selectedStudent.guardianRelation || 'Parent'})
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[#29445F] block">Téléphone tuteur</span>
-                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                      <span className="text-[11px] font-medium text-[#29445F] block">Téléphone tuteur</span>
+                      <div className="flex flex-wrap items-center gap-2 mt-1">
                         <strong className="text-[#172B46] flex items-center gap-1 tabular-nums">
                           <Phone className="w-3 h-3" /> {selectedStudent.guardianPhone}
                         </strong>
                         {buildTelUrl(selectedStudent.guardianPhone) && (
                           <a
                             href={buildTelUrl(selectedStudent.guardianPhone)!}
-                            className="text-[11px] font-semibold text-[#172B46] underline hover:no-underline"
+                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-white border border-[#172B46]/15 text-[11px] font-semibold text-[#172B46] hover:bg-[#DCE8F0]/40"
                           >
                             Appeler
                           </a>
@@ -948,7 +996,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                             }
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-[11px] font-semibold text-[#27856F] underline hover:no-underline"
+                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#27856F]/12 border border-[#27856F]/30 text-[11px] font-semibold text-[#27856F] hover:bg-[#27856F]/20"
                           >
                             WhatsApp
                           </a>
@@ -957,7 +1005,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     </div>
                     {selectedStudent.neighborhood && (
                       <div className="sm:col-span-2">
-                        <span className="text-[#29445F] block">Quartier</span>
+                        <span className="text-[11px] font-medium text-[#29445F] block">Quartier</span>
                         <strong className="text-[#172B46] flex items-center gap-1">
                           <MapPin className="w-3 h-3" /> {selectedStudent.neighborhood}
                         </strong>
@@ -965,7 +1013,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     )}
                     {selectedStudent.familyCode && (
                       <div className="sm:col-span-2">
-                        <span className="text-[#29445F] block">Code famille / fratrie</span>
+                        <span className="text-[11px] font-medium text-[#29445F] block">Code famille / fratrie</span>
                         <strong className="font-mono text-[#172B46]">{selectedStudent.familyCode}</strong>
                       </div>
                     )}
@@ -1187,14 +1235,31 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                     : null;
                 return (
                   <div className="space-y-3 text-xs">
-                    <div className="cs-inset p-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[#172B46] flex items-center gap-1.5">
-                          <Wallet className="w-4 h-4 text-[#172B46]" />
-                          Solde restant dû
-                        </span>
+                    <div
+                      className={`rounded-xl border p-3.5 space-y-2.5 ${
+                        (stStanding?.totalBalanceDue || 0) > 0
+                          ? 'bg-[#F28A45]/10 border-[#F28A45]/40'
+                          : 'bg-[#27856F]/10 border-[#27856F]/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {(stStanding?.totalBalanceDue || 0) > 0 ? (
+                            <Wallet className="w-4 h-4 text-[#c85e1b]" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4 text-[#27856F]" />
+                          )}
+                          <div>
+                            <span className="text-[11px] font-medium text-[#29445F] block">
+                              Statut financier
+                            </span>
+                            <span className="font-bold text-[#172B46]">
+                              {(stStanding?.totalBalanceDue || 0) > 0 ? 'Solde restant dû' : 'Paiement à jour'}
+                            </span>
+                          </div>
+                        </div>
                         <span
-                          className={`text-sm font-bold tabular-nums ${
+                          className={`text-base font-extrabold tabular-nums ${
                             (stStanding?.totalBalanceDue || 0) > 0 ? 'text-[#c85e1b]' : 'text-[#27856F]'
                           }`}
                         >
@@ -1412,18 +1477,24 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   {attendances
                     .filter((a) => a.studentId === selectedStudent.id)
                     .sort((a, b) => b.date.localeCompare(a.date))
-                    .map((a) => (
-                      <div
-                        key={a.id}
-                        className="flex items-center justify-between cs-inset px-3 py-2.5"
-                      >
-                        <span className="flex items-center gap-1.5 tabular-nums text-[#172B46]">
-                          <Calendar className="w-3.5 h-3.5 text-[#29445F]" />
-                          {formatDateFr(a.date)}
-                        </span>
-                        <span className="font-semibold text-[#172B46]">{a.status}</span>
-                      </div>
-                    ))}
+                    .map((a) => {
+                      const stMeta = ATTENDANCE_STATUS_LABELS[a.status] || {
+                        label: a.status,
+                        cls: 'text-[#172B46]',
+                      };
+                      return (
+                        <div
+                          key={a.id}
+                          className="flex items-center justify-between cs-inset px-3 py-2.5"
+                        >
+                          <span className="flex items-center gap-1.5 tabular-nums text-[#172B46]">
+                            <Calendar className="w-3.5 h-3.5 text-[#29445F]" />
+                            {formatDateFr(a.date)}
+                          </span>
+                          <span className={`font-bold ${stMeta.cls}`}>{stMeta.label}</span>
+                        </div>
+                      );
+                    })}
                   {attendances.filter((a) => a.studentId === selectedStudent.id).length === 0 && (
                     <p className="text-[#29445F] py-4 text-center">Aucun pointage enregistré.</p>
                   )}

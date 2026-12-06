@@ -13,6 +13,7 @@ import {
   Ban,
   Trash2,
   Bell,
+  Settings,
 } from 'lucide-react';
 import { useCapSavoir, type RestoreComparisonSummary } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -279,13 +280,18 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-[#172B46] tracking-tight">
-          Paramètres, Sécurité & Sauvegardes
-        </h1>
-        <p className="text-xs text-[#29445F] mt-0.5">
-          Tarifs par niveau, appareils autorisés, chiffrement local, export JSON vérifié (SHA-256 · 0 FCFA) et restauration sécurisée.
-        </p>
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-2xl bg-[#172B46] text-white flex items-center justify-center shrink-0 shadow-xs">
+          <Settings className="w-5 h-5" />
+        </div>
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
+            Paramètres, Sécurité & Sauvegardes
+          </h1>
+          <p className="text-xs text-[#29445F] mt-0.5">
+            Tarifs par niveau, appareils autorisés, chiffrement local, export JSON vérifié (SHA-256 · 0 FCFA) et restauration sécurisée.
+          </p>
+        </div>
       </div>
 
       {/* SECTION 1: Local SHA-256 Backup & Restore (0 FCFA) + Optional Google Drive */}
@@ -1062,7 +1068,7 @@ export const SettingsView: React.FC = () => {
 
       {/* SECTION 4: Owner Full Data Cleanup */}
       {isPrimaryOwner && (
-        <div className="bg-white border border-red-200 rounded-xl p-5 space-y-3 text-xs">
+        <div className="bg-white border border-red-200 rounded-2xl p-5 space-y-3 text-xs shadow-[0_2px_10px_-4px_rgba(23,43,70,0.07)]">
           <div className="flex items-center gap-2 text-red-800">
             <Trash2 className="w-5 h-5" />
             <h2 className="text-base font-bold text-red-900">Nettoyage complet des données écrites (Propriétaire)</h2>

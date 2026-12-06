@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarCheck,
   CalendarClock,
   CheckCheck,
   ChevronLeft,
@@ -272,11 +273,16 @@ export const AttendanceView: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#172B46]">Présences</h1>
-          <p className="text-xs text-[#29445F] mt-0.5">
-            Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
-          </p>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[#27856F] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <CalendarCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">Présences</h1>
+            <p className="text-xs text-[#29445F] mt-0.5">
+              Pointage rapide mobile/desktop. Une absence ne modifie jamais automatiquement l’écolage dû.
+            </p>
+          </div>
         </div>
         {canMarkSession && groupStudents.length > 0 && (
           <button
@@ -433,32 +439,32 @@ export const AttendanceView: React.FC = () => {
         </div>
       ) : (
         <div className="cs-panel overflow-hidden">
-          <div className="px-4 py-3 bg-[#DCE8F0]/45 border-b border-[#172B46]/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-bold text-[#172B46]">
+          <div className="px-4 py-3.5 bg-[#172B46] text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-bold">
               <span>
                 {activeSession.groupCode} · {formatDateFr(activeSession.date)} ({activeSession.startTime}–
                 {activeSession.endTime})
               </span>
-              {activeSession.room && <span className="text-[#29445F] font-normal">· {activeSession.room}</span>}
-              <span className="font-mono text-[11px] text-[#27856F] font-bold">
+              {activeSession.room && <span className="text-[#DCE8F0] font-normal">· {activeSession.room}</span>}
+              <span className="font-mono text-[11px] text-[#F28A45] font-bold">
                 · {SESSION_STATUS_LABELS[activeSession.status]}
               </span>
             </div>
             {groupStudents.length > 0 && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
-                <span className="font-bold text-[#27856F]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-[#DCE8F0]">
+                <span className="font-bold text-white">
                   {sessionRollSummary.present} présent(s)
                 </span>
-                <span className="font-bold text-[#172B46]">
+                <span className="font-bold text-[#F28A45]">
                   {sessionRollSummary.late} retard(s)
                 </span>
-                <span className="font-semibold text-[#29445F]">
+                <span>
                   {sessionRollSummary.absentJust} abs. just.
                 </span>
-                <span className="font-semibold text-rose-700">
+                <span className="font-semibold text-rose-300">
                   {sessionRollSummary.absentUnjust} abs. injust.
                 </span>
-                <span className="text-[#29445F]/75">{sessionRollSummary.unmarked} non pointé(s)</span>
+                <span className="text-[#DCE8F0]/75">{sessionRollSummary.unmarked} non pointé(s)</span>
               </div>
             )}
           </div>
@@ -472,30 +478,36 @@ export const AttendanceView: React.FC = () => {
                 const record = attendanceByStudentId.get(stu.id);
                 const currentStatus = record?.status || 'non_pointe';
                 const rowBusy = busyStudentId === stu.id;
+                const initials = `${(stu.firstName || '').charAt(0).toUpperCase()}${(stu.lastName || '').charAt(0).toUpperCase()}` || 'CS';
                 return (
                   <div
                     key={stu.id}
                     className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
                   >
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-[#172B46]">
-                          {stu.lastName.toUpperCase()} {stu.firstName}
-                        </span>
-                        {stu.status === 'suspendu' && (
-                          <span className="text-[11px] font-bold text-rose-700">
-                            · Suspendu (impayé)
-                          </span>
-                        )}
-                        {record?.pendingServer && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#172B46]">
-                            <Clock className="w-3 h-3" /> En attente serveur
-                          </span>
-                        )}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#DCE8F0]/85 text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0">
+                        {initials}
                       </div>
-                      <p className="text-xs text-[#29445F] mt-0.5 font-mono tabular-nums">
-                        {stu.matricule} · {stu.level}
-                      </p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-[#172B46] truncate">
+                            {stu.lastName.toUpperCase()} {stu.firstName}
+                          </span>
+                          {stu.status === 'suspendu' && (
+                            <span className="text-[11px] font-bold text-rose-700">
+                              · Suspendu (impayé)
+                            </span>
+                          )}
+                          {record?.pendingServer && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#172B46]">
+                              <Clock className="w-3 h-3" /> En attente serveur
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#29445F] mt-0.5 font-mono tabular-nums">
+                          {stu.matricule} · {stu.level}
+                        </p>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 sm:flex gap-2">

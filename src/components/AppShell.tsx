@@ -367,12 +367,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom 4-Tab Bar + Plus Sheet (50px + 44px top = 94px <= 96px) */}
+      {/* Mobile Bottom 4-Tab Bar + Plus Sheet (52px + 44px top = 96px <= 15% of 667px) */}
       <nav
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white border-t border-[#172B46]/15 z-30 pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-[#172B46]/12 shadow-[0_-4px_16px_-6px_rgba(23,43,70,0.12)] z-30 pb-safe"
         aria-label="Navigation mobile"
       >
-        <div className="grid grid-cols-5 h-[50px]">
+        <div className="grid grid-cols-5 h-[52px]">
           {MOBILE_PRIMARY_TABS.map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
             const Icon = item.icon;
@@ -389,18 +389,21 @@ export const AppShell: React.FC<AppShellProps> = ({
                   active ? 'text-[#172B46]' : 'text-[#29445F]/70'
                 }`}
               >
-                {active && (
-                  <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#F28A45]" />
-                )}
-                <div className="relative">
-                  <Icon className="w-[18px] h-[18px]" />
+                <div
+                  className={`relative px-2.5 py-0.5 rounded-lg transition-colors ${
+                    active ? 'bg-[#F28A45]/22 text-[#172B46]' : ''
+                  }`}
+                >
+                  <Icon className={`w-[18px] h-[18px] ${active ? 'text-[#172B46]' : ''}`} />
                   {tabId === 'finances' && approachingCount > 0 && (
-                    <span className="absolute -top-1 -right-2.5 rounded bg-[#F28A45] text-[#172B46] text-[9px] font-extrabold px-1 leading-tight tabular-nums">
+                    <span className="absolute -top-1 -right-1.5 rounded bg-[#F28A45] text-[#172B46] text-[9px] font-extrabold px-1 leading-tight tabular-nums">
                       {approachingCount}
                     </span>
                   )}
                 </div>
-                <span className="truncate max-w-full px-0.5">{item.label}</span>
+                <span className={`truncate max-w-full px-0.5 ${active ? 'font-bold text-[#172B46]' : ''}`}>
+                  {item.label}
+                </span>
               </button>
             );
           })}
@@ -413,11 +416,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                 : 'text-[#29445F]/70'
             }`}
           >
-            {!MOBILE_PRIMARY_TABS.includes(activeTab) && (
-              <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#F28A45]" />
-            )}
-            <MoreHorizontal className="w-[18px] h-[18px]" />
-            <span>Plus</span>
+            <div
+              className={`px-2.5 py-0.5 rounded-lg transition-colors ${
+                moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)
+                  ? 'bg-[#F28A45]/22 text-[#172B46]'
+                  : ''
+              }`}
+            >
+              <MoreHorizontal className="w-[18px] h-[18px]" />
+            </div>
+            <span className={!MOBILE_PRIMARY_TABS.includes(activeTab) ? 'font-bold text-[#172B46]' : ''}>
+              Plus
+            </span>
           </button>
         </div>
       </nav>
@@ -444,7 +454,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-3">
               {NAV_ITEMS.filter((i) => !MOBILE_PRIMARY_TABS.includes(i.id)).map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -456,13 +466,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                       onSelectTab(item.id);
                       setMoreOpen(false);
                     }}
-                    className={`min-h-[48px] flex items-center gap-2.5 px-3.5 rounded-xl border text-sm font-semibold transition cursor-pointer ${
+                    className={`min-h-[72px] flex flex-col items-center justify-center gap-2 p-3 rounded-2xl border text-xs font-bold transition cursor-pointer ${
                       active
                         ? 'bg-[#172B46] text-white border-[#172B46]'
-                        : 'bg-[#F5F4F0] text-[#172B46] border-[#172B46]/12'
+                        : 'bg-[#F5F4F0]/80 text-[#172B46] border-[#172B46]/12 hover:bg-[#DCE8F0]/45'
                     }`}
                   >
-                    <Icon className={`w-4 h-4 ${active ? 'text-[#F28A45]' : 'text-[#29445F]'}`} />
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                        active ? 'bg-[#F28A45] text-[#172B46]' : 'bg-white border border-[#172B46]/10 text-[#172B46]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </div>
                     <span>{item.label}</span>
                   </button>
                 );
