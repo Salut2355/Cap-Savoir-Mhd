@@ -613,6 +613,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const initialBootstrapDoneRef = useRef<boolean>(false);
   const enrollInFlightRef = useRef<Promise<void> | null>(null);
   const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
+  const authSequenceRef = useRef<number>(0);
   const billingInFlightRef = useRef<boolean>(false);
   const devicesRef = useRef<DeviceRecord[]>([]);
   const securityPolicyRef = useRef<SecurityPolicy | null>(null);
@@ -749,12 +750,19 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const enrollCurrentDevice = useCallback(
     async (customLabel?: string) => {
       if (!user || !deviceId) return;
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
       if (enrollInFlightRef.current && !customLabel) {
         return enrollInFlightRef.current;
       }
 
+      const expectedUid = user.uid;
+      const isSameSignedInUser = () =>
+        Boolean(auth.currentUser && auth.currentUser.uid === expectedUid);
+
       const task = (async () => {
         const idToken = await user.getIdToken();
+        if (!isSameSignedInUser()) return;
+
         const isOwnerAccount =
           userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
         const payload: Record<string, unknown> = {
@@ -776,6 +784,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           },
           body: JSON.stringify(payload),
         });
+
+        if (!isSameSignedInUser()) return;
 
         if (res.status === 403) {
           const body = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
@@ -809,8 +819,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           sessionEpoch: number;
           deviceSessionToken: string;
         };
-        setDeviceSessionToken(data.deviceSessionToken);
-        setDeviceEnrollmentError(null);
+
+        if (!isSameSignedInUser()) return;
 
         // Register / update in Firestore devices/{deviceId} BEFORE any tenant data writes
         const deviceRef = doc(db, 'devices', deviceId);
@@ -819,8 +829,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         try {
           existingSnap = await getDoc(deviceRef);
         } catch (err) {
+          if (!isSameSignedInUser()) return;
           handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
         }
+
+        if (!isSameSignedInUser()) return;
 
         if (!existingSnap.exists()) {
           try {
@@ -841,6 +854,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               })
             );
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.CREATE, `devices/${deviceId}`);
           }
         } else {
@@ -862,15 +876,21 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               })
             );
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.UPDATE, `devices/${deviceId}`);
           }
         }
+
+        if (!isSameSignedInUser()) return;
+        setDeviceSessionToken(data.deviceSessionToken);
+        setDeviceEnrollmentError(null);
       })();
 
       const wrappedTask = (async () => {
         try {
           await task;
         } catch (err) {
+          if (!isSameSignedInUser()) return;
           const msg = err instanceof Error ? err.message : String(err);
           setDeviceEnrollmentError(msg);
           throw err;
@@ -936,6 +956,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      const seq = ++authSequenceRef.current;
       setAuthError(null);
       if (!firebaseUser) {
         setUser(null);
@@ -946,11 +967,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         return;
       }
 
+      const isCurrentAuthUser = () =>
+        authSequenceRef.current === seq &&
+        Boolean(auth.currentUser && auth.currentUser.uid === firebaseUser.uid);
+
       const email = (firebaseUser.email || '').toLowerCase();
       if (!firebaseUser.emailVerified) {
         setAccessDeniedReason('Votre adresse Google doit être vérifiée pour accéder à CAP SAVOIR MANAGER.');
         await signOut(auth);
-        setAuthLoading(false);
+        if (authSequenceRef.current === seq) {
+          setAuthLoading(false);
+        }
         return;
       }
 
@@ -960,19 +987,25 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (email !== OWNER_EMAIL) {
         try {
           const authUserSnap = await getDoc(doc(db, 'authorizedUsers', email));
+          if (!isCurrentAuthUser()) return;
           if (!authUserSnap.exists() || (authUserSnap.data() as AuthorizedUser).status !== 'active') {
             setAccessDeniedReason(
               `Accès refusé : le compte ${email} n'est pas autorisé par le propriétaire (${OWNER_EMAIL}).`
             );
             await signOut(auth);
-            setAuthLoading(false);
+            if (authSequenceRef.current === seq) {
+              setAuthLoading(false);
+            }
             return;
           }
           resolvedRole = (authUserSnap.data() as AuthorizedUser).role === 'owner' ? 'owner' : 'staff';
         } catch {
+          if (!isCurrentAuthUser()) return;
           setAccessDeniedReason(`Accès refusé : compte non autorisé (${email}).`);
           await signOut(auth);
-          setAuthLoading(false);
+          if (authSequenceRef.current === seq) {
+            setAuthLoading(false);
+          }
           return;
         }
       }
@@ -980,22 +1013,28 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       // Check minAuthTime cutoff
       try {
         const secSnap = await getDoc(doc(db, 'settings', 'security'));
+        if (!isCurrentAuthUser()) return;
         if (secSnap.exists()) {
           const pol = secSnap.data() as SecurityPolicy;
           const tokenRes = await firebaseUser.getIdTokenResult();
+          if (!isCurrentAuthUser()) return;
           const authTimeSec = Math.floor(new Date(tokenRes.authTime).getTime() / 1000);
           if (authTimeSec < pol.minAuthTimeSeconds) {
             setAccessDeniedReason(
               'Votre session a été coupée suite à une révocation d’urgence. Veuillez vous reconnecter avec Google.'
             );
             await signOut(auth);
-            setAuthLoading(false);
+            if (authSequenceRef.current === seq) {
+              setAuthLoading(false);
+            }
             return;
           }
         }
       } catch {
         // Offline or security doc not yet seeded
       }
+
+      if (!isCurrentAuthUser()) return;
 
       setAccessDeniedReason(null);
       setUserRole(resolvedRole);
@@ -1013,7 +1052,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   useEffect(() => {
     if (!user || !deviceId || !isOnline || deviceRevoked) return;
     if (deviceSessionToken) return;
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
     enrollCurrentDevice().catch((err) => {
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
       const msg = err instanceof Error ? err.message : String(err);
       setDeviceEnrollmentError(msg);
       console.error('Device enrollment error:', err);
@@ -1277,6 +1318,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const ensureInitialBootstrap = useCallback(
     async (options?: { throwOnError?: boolean }) => {
       if (!user || !deviceId) return;
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
       if (initialBootstrapDoneRef.current) return;
       if (bootstrapInFlightRef.current) {
         return bootstrapInFlightRef.current;
@@ -1287,6 +1329,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         if (userRole === 'owner') {
           try {
             await enrollCurrentDevice();
+            if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
             await reconcileGroupCountersFromFirestore({ logAudit: false });
             initialBootstrapDoneRef.current = true;
           } catch (err) {
@@ -1299,12 +1342,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const task = (async () => {
         // 1. Ensure device doc exists FIRST (required by isActiveDevice() in rules)
         await enrollCurrentDevice();
-        if (!auth.currentUser) return;
+        if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
 
         let deviceSnap;
         try {
           deviceSnap = await getDoc(doc(db, 'devices', deviceId));
         } catch (err) {
+          if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
           handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
         }
         if (!deviceSnap.exists()) {
@@ -1489,7 +1533,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Firestore real-time subscriptions (strictly filtered by tenantId == 'cap_savoir')
   useEffect(() => {
     setCoreSnapshotsReady(false);
-    if (!user || !firestoreReady) return;
+    if (!user || !firestoreReady || !auth.currentUser || auth.currentUser.uid !== user.uid) return;
 
     const unsubs: Unsubscribe[] = [];
     const pendingByCollection = new Map<string, Set<string>>();
@@ -1544,6 +1588,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           markSnapshotLoaded(colName);
         },
         (err) => {
+          if (!auth.currentUser) return;
           handleFirestoreError(err, OperationType.LIST, colName);
         }
       );
@@ -1558,7 +1603,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           setCenterSettings(snap.exists() ? ({ ...(snap.data() as CenterSettings), id: snap.id }) : null);
           markSnapshotLoaded('settings/center');
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'settings/center')
+        (err) => {
+          if (!auth.currentUser) return;
+          handleFirestoreError(err, OperationType.GET, 'settings/center');
+        }
       )
     );
 
@@ -1568,7 +1616,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         (snap) => {
           setSecurityPolicy(snap.exists() ? ({ ...(snap.data() as SecurityPolicy), id: snap.id }) : null);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'settings/security')
+        (err) => {
+          if (!auth.currentUser) return;
+          handleFirestoreError(err, OperationType.GET, 'settings/security');
+        }
       )
     );
 
@@ -1593,7 +1644,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 signOut(auth).catch(() => {});
               }
             },
-            (err) => handleFirestoreError(err, OperationType.GET, `authorizedUsers/${userEmail}`)
+            (err) => {
+              if (!auth.currentUser) return;
+              handleFirestoreError(err, OperationType.GET, `authorizedUsers/${userEmail}`);
+            }
           )
         );
       }
@@ -1605,7 +1659,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               setDevices(snap.exists() ? [{ ...(snap.data() as DeviceRecord), id: snap.id }] : []);
               markSnapshotLoaded('devices');
             },
-            (err) => handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`)
+            (err) => {
+              if (!auth.currentUser) return;
+              handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
+            }
           )
         );
       } else {
@@ -2034,13 +2091,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   const runBillingGenerationForStudentList = useCallback(
     async (targetStudents: Student[], currentInvoices: Invoice[]): Promise<number> => {
-      if (!deviceId || !user) return 0;
+      if (!deviceId || !user || !auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
       await ensureDeviceRegisteredForWrite();
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
 
       let deviceSnap;
       try {
         deviceSnap = await getDoc(doc(db, 'devices', deviceId));
       } catch (err) {
+        if (!auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
         handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
       }
       if (!deviceSnap.exists() || (deviceSnap.data() as DeviceRecord).status !== 'active') {
