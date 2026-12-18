@@ -1,4 +1,12 @@
-import type { AcademicLevel, Invoice, RateHistory, Student, TuitionRate } from '../types/domain';
+import type {
+  AcademicLevel,
+  DiscountType,
+  Invoice,
+  RateHistory,
+  Student,
+  StudentDiscount,
+  TuitionRate,
+} from '../types/domain';
 import { addDaysToIsoDate, addMonthsWithAnchor, diffDaysIso, parseIsoDate } from './abidjanDate';
 
 export const INITIAL_TUITION_RATES: Record<AcademicLevel, number> = {
@@ -61,11 +69,107 @@ export function getCycleTriggerDate(cycleEndDate: string, leadDays: number = PRE
   return addDaysToIsoDate(cycleEndDate, -normalizePreBillingLeadDays(leadDays));
 }
 
+export function validateStudentDiscountInput(input: {
+  discountType: DiscountType;
+  value: number;
+  effectiveFromDate: string;
+  reason: string;
+  referenceBaseAmount?: number;
+}): {
+  discountType: DiscountType;
+  value: number;
+  effectiveFromDate: string;
+  reason: string;
+} {
+  const cleanDate = String(input.effectiveFromDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('La date d’effet de la remise est invalide (format AAAA-MM-JJ requis).');
+  }
+  const parsedDate = new Date(`${cleanDate}T00:00:00Z`);
+  if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== cleanDate) {
+    throw new Error('La date d’effet de la remise est invalide dans le calendrier.');
+  }
+
+  const cleanReason = String(input.reason || '').trim().slice(0, 240);
+  if (cleanReason.length < 3) {
+    throw new Error('Veuillez saisir un motif de remise d’au moins 3 caractères.');
+  }
+
+  const roundedVal = Math.round(Number(input.value));
+  if (!Number.isFinite(roundedVal)) {
+    throw new Error('La valeur de la remise est invalide.');
+  }
+
+  if (input.discountType === 'pourcentage') {
+    if (roundedVal < 1 || roundedVal > 95) {
+      throw new Error('Une remise en pourcentage doit être comprise entre 1% et 95%.');
+    }
+  } else {
+    if (roundedVal < 100 || roundedVal > 500000) {
+      throw new Error('Une remise fixe doit être comprise entre 100 FCFA et 500 000 FCFA.');
+    }
+    if (
+      typeof input.referenceBaseAmount === 'number' &&
+      input.referenceBaseAmount > 100 &&
+      roundedVal > input.referenceBaseAmount - 100
+    ) {
+      throw new Error(
+        `La remise fixe ne peut pas dépasser ${input.referenceBaseAmount - 100} FCFA (montant net minimum : 100 FCFA).`
+      );
+    }
+  }
+
+  return {
+    discountType: input.discountType,
+    value: roundedVal,
+    effectiveFromDate: cleanDate,
+    reason: cleanReason,
+  };
+}
+
+/**
+ * Retourne la remise active applicable à un cycle dont la date de début est >= effectiveFromDate.
+ */
+export function resolveActiveDiscountForDate(
+  studentId: string,
+  cycleStartDate: string,
+  studentDiscounts: StudentDiscount[]
+): StudentDiscount | null {
+  const matches = studentDiscounts.filter(
+    (d) =>
+      d.studentId === studentId &&
+      d.isActive &&
+      d.effectiveFromDate <= cycleStartDate
+  );
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => b.effectiveFromDate.localeCompare(a.effectiveFromDate));
+  return matches[0];
+}
+
+/**
+ * Applique une remise sur un tarif de base sans jamais faire descendre le net dû sous 100 FCFA
+ * (préserve la règle Firestore isPositiveNum(amountDue) >= 1).
+ */
+export function computeDiscountedTuitionAmount(
+  baseAmount: number,
+  discount: Pick<StudentDiscount, 'discountType' | 'value'> | null | undefined
+): number {
+  if (!discount) return baseAmount;
+  if (baseAmount <= 100) return baseAmount;
+  if (discount.discountType === 'pourcentage') {
+    const clampedPct = Math.max(1, Math.min(95, Math.round(discount.value)));
+    return Math.max(100, Math.round(baseAmount * (1 - clampedPct / 100)));
+  }
+  const fixedReduction = Math.max(0, Math.round(discount.value));
+  return Math.max(100, baseAmount - fixedReduction);
+}
+
 /**
  * Calcule les cycles individuels à générer jusqu'à `currentAbidjanDate`.
  * - Ancrage sur `student.courseStartDate` (distinct de `enrollmentDate`).
  * - L'échéance est créée `leadDays` jours avant la fin du cycle (`cycleEndDate - leadDays`, défaut J-5) afin de signaler l'approche aux parents.
  * - Arrêt strict à `student.effectiveDepartureDate` : aucune échéance générée après le départ, aucun prorata.
+ * - Règle stricte remises individuelles : s'applique UNIQUEMENT aux cycles non encore générés (`!existingStarts.has(cycleStartDate)`).
  */
 export function computeMissingCyclesForStudent(
   student: Student,
@@ -73,7 +177,8 @@ export function computeMissingCyclesForStudent(
   currentRates: TuitionRate[],
   rateHistory: RateHistory[],
   currentAbidjanDate: string,
-  leadDays: number = PRE_BILLING_LEAD_DAYS
+  leadDays: number = PRE_BILLING_LEAD_DAYS,
+  studentDiscounts: StudentDiscount[] = []
 ): CycleDraft[] {
   if (student.status === 'preinscrit') {
     return [];
@@ -122,7 +227,13 @@ export function computeMissingCyclesForStudent(
     }
 
     if (!existingStarts.has(cycleStartDate)) {
-      const amountDue = resolveRateForDate(student.level, cycleStartDate, currentRates, rateHistory);
+      const baseAmount = resolveRateForDate(student.level, cycleStartDate, currentRates, rateHistory);
+      const activeDiscount = resolveActiveDiscountForDate(
+        student.id,
+        cycleStartDate,
+        studentDiscounts
+      );
+      const amountDue = computeDiscountedTuitionAmount(baseAmount, activeDiscount);
       drafts.push({
         cycleIndex,
         cycleStartDate,
@@ -159,7 +270,8 @@ export function computeUpcomingCycleForStudent(
   currentRates: TuitionRate[],
   rateHistory: RateHistory[],
   currentAbidjanDate: string,
-  leadDays: number = PRE_BILLING_LEAD_DAYS
+  leadDays: number = PRE_BILLING_LEAD_DAYS,
+  studentDiscounts: StudentDiscount[] = []
 ): UpcomingCyclePreview | null {
   if (
     student.status === 'preinscrit' ||
@@ -193,7 +305,13 @@ export function computeUpcomingCycleForStudent(
     }
 
     if (triggerDate > currentAbidjanDate && !existingStarts.has(cycleStartDate)) {
-      const amountDue = resolveRateForDate(student.level, cycleStartDate, currentRates, rateHistory);
+      const baseAmount = resolveRateForDate(student.level, cycleStartDate, currentRates, rateHistory);
+      const activeDiscount = resolveActiveDiscountForDate(
+        student.id,
+        cycleStartDate,
+        studentDiscounts
+      );
+      const amountDue = computeDiscountedTuitionAmount(baseAmount, activeDiscount);
       return {
         cycleStartDate,
         cycleEndDate,

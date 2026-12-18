@@ -1,7 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Receipt, RotateCcw, TrendingUp, Users, Wallet } from 'lucide-react';
+import {
+  Download,
+  FileSpreadsheet,
+  Printer,
+  Receipt,
+  RotateCcw,
+  TrendingUp,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { addDaysToIsoDate, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  addDaysToIsoDate,
+  formatFCFA,
+  getCurrentAbidjanDate,
+  getCurrentAbidjanDateTime,
+} from '../engine/abidjanDate';
+import { evaluateStudentDebtStanding } from '../engine/billingEngine';
 import {
   computeCollectionRatePercent,
   computeFinancialReport,
@@ -9,6 +24,7 @@ import {
 } from '../engine/financeEngine';
 import { computeAttendanceStats } from '../engine/groupEngine';
 import { toCsvString, triggerFileDownload } from '../lib/driveBackup';
+import { buildOverdueListPrintHtml, printHtmlViaIframe } from '../lib/printTemplates';
 import type { PaymentMethod } from '../types/domain';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatCard } from '../components/ui/StatCard';
@@ -28,6 +44,7 @@ export const ReportsView: React.FC = () => {
     otherRevenues,
     prospects,
     parentReminders,
+    centerSettings,
     downloadFullJsonBackup,
   } = useCapSavoir();
 
@@ -35,6 +52,8 @@ export const ReportsView: React.FC = () => {
   const [dateStart, setDateStart] = useState(`${today.slice(0, 7)}-01`);
   const [dateEnd, setDateEnd] = useState(today);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const lateDays = centerSettings?.lateDays || 5;
+  const suspensionDays = centerSettings?.suspensionDays || 15;
 
   const fin = useMemo(
     () =>
@@ -125,6 +144,86 @@ export const ReportsView: React.FC = () => {
       });
   }, [groups, sessions, dateStart, dateEnd]);
 
+  const sixMonthSeries = useMemo(() => {
+    const baseYear = Number(today.slice(0, 4));
+    const baseMonth = Number(today.slice(5, 7));
+    const monthNames = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
+    const items: Array<{
+      key: string;
+      label: string;
+      netCashIn: number;
+      attendancePct: number;
+    }> = [];
+
+    for (let offset = 5; offset >= 0; offset -= 1) {
+      const totalM = baseYear * 12 + (baseMonth - 1) - offset;
+      const y = Math.floor(totalM / 12);
+      const m1 = (totalM % 12) + 1;
+      const key = `${String(y).padStart(4, '0')}-${String(m1).padStart(2, '0')}`;
+      const label = `${monthNames[m1 - 1]} ${String(y).slice(2)}`;
+
+      const grossIn = payments
+        .filter((p) => p.status === 'valide' && p.paymentDate.startsWith(key))
+        .reduce((acc, p) => acc + p.amountCashReceived, 0);
+      const monthRefunds = refunds
+        .filter((r) => r.refundDate.startsWith(key))
+        .reduce((acc, r) => acc + r.amount, 0);
+      const monthSessions = sessions.filter((s) => s.date.startsWith(key));
+      const att = computeAttendanceStats(monthSessions, attendances);
+
+      items.push({
+        key,
+        label,
+        netCashIn: Math.max(0, grossIn - monthRefunds),
+        attendancePct: att.attendanceRatePercent,
+      });
+    }
+    return items;
+  }, [today, payments, refunds, sessions, attendances]);
+
+  const overduePrintRows = useMemo(() => {
+    const invByStu = new Map<string, typeof invoices>();
+    for (const inv of invoices) {
+      const arr = invByStu.get(inv.studentId);
+      if (arr) arr.push(inv);
+      else invByStu.set(inv.studentId, [inv]);
+    }
+    return students
+      .map((student) => {
+        const standing = evaluateStudentDebtStanding(
+          invByStu.get(student.id) || [],
+          today,
+          lateDays,
+          suspensionDays
+        );
+        if (standing.totalBalanceDue <= 0) return null;
+        const oldestDueDate = [...standing.unpaidInvoices]
+          .sort((a, b) => a.cycleEndDate.localeCompare(b.cycleEndDate))[0]
+          ?.cycleEndDate;
+        return {
+          student,
+          groupCode: groupById.get(student.groupId)?.code,
+          unpaidCount: standing.unpaidInvoices.length,
+          totalBalanceDue: standing.totalBalanceDue,
+          isLate: standing.isLate,
+          shouldBeSuspended: standing.shouldBeSuspended,
+          oldestDueDate,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      .sort((a, b) => b.totalBalanceDue - a.totalBalanceDue);
+  }, [students, invoices, groupById, today, lateDays, suspensionDays]);
+
+  const handlePrintOverdueList = () => {
+    const html = buildOverdueListPrintHtml({
+      rows: overduePrintRows,
+      centerSettings,
+      generatedAtAbidjan: getCurrentAbidjanDateTime(),
+      filterLabel: 'Tous les élèves avec solde dû',
+    });
+    printHtmlViaIframe(html);
+  };
+
   const exportStudentsCsv = () => {
     const csv = toCsvString(
       ['Matricule', 'Prénom', 'Nom', 'Niveau', 'Groupe', 'Statut', 'Début cours', 'Tuteur', 'Téléphone'],
@@ -146,11 +245,12 @@ export const ReportsView: React.FC = () => {
 
   const exportPaymentsCsv = () => {
     const csv = toCsvString(
-      ['Reçu', 'Date', 'Élève', 'Type', 'Montant encaissé (FCFA)', 'Crédit appliqué', 'Mode', 'Statut'],
+      ['Reçu', 'N° cahier physique', 'Date', 'Élève', 'Type', 'Montant encaissé (FCFA)', 'Crédit appliqué', 'Mode', 'Statut'],
       payments.map((p) => {
         const st = studentById.get(p.studentId);
         return [
           p.receiptNumber,
+          p.paperReceipt || '',
           p.paymentDate,
           st ? `${st.firstName} ${st.lastName} (${st.matricule})` : p.studentId,
           p.paymentType,
@@ -333,12 +433,43 @@ export const ReportsView: React.FC = () => {
           </div>
           <p className="font-bold text-[#172B46] pt-1">Encaissements écolage par canal (période)</p>
           <div className="rounded-xl border border-slate-200/85 overflow-hidden divide-y divide-slate-100">
-            {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
-              <div key={m} className="px-3.5 py-2.5 flex justify-between bg-slate-50/90">
-                <span className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</span>
-                <span className="font-bold tabular-nums text-[#172B46]">{formatFCFA(fin.cashInByMethod[m])}</span>
-              </div>
-            ))}
+            {(() => {
+              const methods = Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[];
+              const maxChan = Math.max(1, ...methods.map((m) => fin.cashInByMethod[m]));
+              const totalChan = methods.reduce((acc, m) => acc + fin.cashInByMethod[m], 0);
+              return methods.map((m) => {
+                const amount = fin.cashInByMethod[m];
+                const barWidth = amount > 0 ? Math.max(4, Math.round((amount / maxChan) * 100)) : 0;
+                const sharePct = totalChan > 0 ? Math.round((amount / totalChan) * 100) : 0;
+                const barColor =
+                  m === 'especes'
+                    ? 'bg-[#27856F]'
+                    : m === 'wave' || m === 'orange_money' || m === 'mtn_momo' || m === 'moov_money'
+                      ? 'bg-[#F28A45]'
+                      : 'bg-[#172B46]';
+                return (
+                  <div key={m} className="px-3.5 py-2.5 bg-slate-50/90 space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</span>
+                      <span className="font-bold tabular-nums text-[#172B46]">
+                        {formatFCFA(amount)}
+                        {totalChan > 0 ? (
+                          <span className="text-[11px] font-medium text-[#29445F] ml-1.5">
+                            ({sharePct}%)
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${barColor}`}
+                        style={{ width: `${barWidth}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              });
+            })()}
           </div>
         </SectionCard>
 
@@ -401,9 +532,125 @@ export const ReportsView: React.FC = () => {
         </SectionCard>
       </div>
 
-      {/* Manual Exports (CSV + Full JSON without secrets) */}
+      {/* 6-Month Financial & Attendance SVG Chart */}
       <SectionCard
-        title="Exports manuels (CSV Excel & JSON intégral)"
+        title="Évolution sur 6 mois (encaissements & assiduité)"
+        subtitle="Encaissements nets écolage (courbe) et taux de présence mensuel"
+        icon={<TrendingUp className="w-4 h-4" />}
+        bodyClassName="space-y-4"
+      >
+        {(() => {
+          const maxCash = Math.max(10000, ...sixMonthSeries.map((item) => item.netCashIn));
+          const svgW = 600;
+          const svgH = 160;
+          const padX = 34;
+          const padYTop = 18;
+          const padYBot = 24;
+          const plotW = svgW - padX * 2;
+          const plotH = svgH - padYTop - padYBot;
+
+          const coords = sixMonthSeries.map((item, idx) => {
+            const x =
+              sixMonthSeries.length > 1
+                ? padX + (idx / (sixMonthSeries.length - 1)) * plotW
+                : padX + plotW / 2;
+            const y = padYTop + plotH - (item.netCashIn / maxCash) * plotH;
+            return { x, y, item };
+          });
+
+          const linePath = coords
+            .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+            .join(' ');
+          const areaPath =
+            coords.length > 0
+              ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padYTop + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padYTop + plotH).toFixed(1)} Z`
+              : '';
+
+          return (
+            <>
+              <div className="w-full overflow-hidden">
+                <svg
+                  viewBox={`0 0 ${svgW} ${svgH}`}
+                  className="w-full h-40 sm:h-44"
+                  role="img"
+                  aria-label="Graphique d'évolution des encaissements nets sur 6 mois"
+                >
+                  <defs>
+                    <linearGradient id="cs-cash-area" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#172B46" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#172B46" stopOpacity="0.01" />
+                    </linearGradient>
+                  </defs>
+                  {[0.25, 0.5, 0.75, 1].map((frac) => {
+                    const gy = padYTop + plotH * (1 - frac);
+                    return (
+                      <line
+                        key={frac}
+                        x1={padX}
+                        y1={gy}
+                        x2={svgW - padX}
+                        y2={gy}
+                        stroke="#E2E8F0"
+                        strokeDasharray="3 3"
+                        strokeWidth="1"
+                      />
+                    );
+                  })}
+                  <line
+                    x1={padX}
+                    y1={padYTop + plotH}
+                    x2={svgW - padX}
+                    y2={padYTop + plotH}
+                    stroke="#CBD5E1"
+                    strokeWidth="1"
+                  />
+                  {areaPath && <path d={areaPath} fill="url(#cs-cash-area)" />}
+                  {linePath && (
+                    <path
+                      d={linePath}
+                      fill="none"
+                      stroke="#172B46"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {coords.map(({ x, y, item }) => (
+                    <g key={item.key}>
+                      <circle cx={x} cy={y} r="4.5" fill="#F28A45" stroke="#ffffff" strokeWidth="1.5" />
+                      <text
+                        x={x}
+                        y={svgH - 6}
+                        textAnchor="middle"
+                        fontSize="10.5"
+                        fontWeight="600"
+                        fill="#29445F"
+                      >
+                        {item.label}
+                      </text>
+                    </g>
+                  ))}
+                </svg>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                {sixMonthSeries.map((m) => (
+                  <div key={m.key} className="cs-inset px-3 py-2 space-y-0.5 tabular-nums">
+                    <p className="font-bold text-[#172B46]">{m.label}</p>
+                    <p className="font-extrabold text-[#172B46]">{formatFCFA(m.netCashIn)}</p>
+                    <p className="text-[11px] font-semibold text-[#27856F]">
+                      Assiduité : {m.attendancePct}%
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </>
+          );
+        })()}
+      </SectionCard>
+
+      {/* Manual Exports & Printable Reports */}
+      <SectionCard
+        title="Exports manuels & impressions (A4 / CSV / JSON)"
         subtitle="Les fichiers exportés ne contiennent aucun jeton d’authentification ni secret technique."
         icon={<Download className="w-4 h-4" />}
         bodyClassName="space-y-4"
@@ -444,6 +691,13 @@ export const ReportsView: React.FC = () => {
             className="cs-btn-secondary min-h-[44px] px-4 text-xs"
           >
             <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Dépenses & Recettes (CSV)
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintOverdueList}
+            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+          >
+            <Printer className="w-4 h-4 text-[#172B46]" /> Imprimer état des impayés ({overduePrintRows.length})
           </button>
           <button
             type="button"

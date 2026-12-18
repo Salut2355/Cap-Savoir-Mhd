@@ -372,6 +372,7 @@ async function startServer() {
       timezone: 'Africa/Abidjan',
       abidjanDate,
       abidjanDateTime,
+      epochMs: Date.now(),
     });
   });
 

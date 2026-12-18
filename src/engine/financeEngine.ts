@@ -5,6 +5,8 @@ import type {
   OtherRevenue,
   Payment,
   PaymentMethod,
+  PaymentPromise,
+  PaymentPromiseStatus,
   Refund,
   StudentCredit,
 } from '../types/domain';
@@ -238,6 +240,7 @@ export interface CashReconciliationSummary {
   waveTotal: number;
   orangeTotal: number;
   mtnTotal: number;
+  moovTotal: number;
   transferTotal: number;
   checkTotal: number;
   electronicTotal: number;
@@ -260,6 +263,7 @@ export function computeCashReconciliationSummary(params: {
     wave: 0,
     orange_money: 0,
     mtn_momo: 0,
+    moov_money: 0,
     virement: 0,
     cheque: 0,
   };
@@ -293,6 +297,7 @@ export function computeCashReconciliationSummary(params: {
     byMethodIn.wave +
     byMethodIn.orange_money +
     byMethodIn.mtn_momo +
+    byMethodIn.moov_money +
     byMethodIn.virement +
     byMethodIn.cheque;
 
@@ -304,6 +309,7 @@ export function computeCashReconciliationSummary(params: {
     waveTotal: byMethodIn.wave,
     orangeTotal: byMethodIn.orange_money,
     mtnTotal: byMethodIn.mtn_momo,
+    moovTotal: byMethodIn.moov_money,
     transferTotal: byMethodIn.virement,
     checkTotal: byMethodIn.cheque,
     electronicTotal,
@@ -355,6 +361,7 @@ export function computeFinancialReport(params: {
     wave: 0,
     orange_money: 0,
     mtn_momo: 0,
+    moov_money: 0,
     virement: 0,
     cheque: 0,
   };
@@ -515,6 +522,57 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   wave: 'Wave',
   orange_money: 'Orange Money',
   mtn_momo: 'MTN Mobile Money',
+  moov_money: 'Moov Money',
   virement: 'Virement bancaire',
   cheque: 'Chèque',
 };
+
+export const PAYMENT_PROMISE_STATUS_LABELS: Record<PaymentPromiseStatus, string> = {
+  a_venir: 'À venir',
+  respectee: 'Respectée',
+  echue: 'Échue',
+  annulee: 'Annulée',
+};
+
+export function getEffectivePromiseStatus(
+  promise: Pick<PaymentPromise, 'status' | 'promisedDate'>,
+  currentAbidjanDate: string
+): PaymentPromiseStatus {
+  if (promise.status === 'a_venir' && promise.promisedDate < currentAbidjanDate) {
+    return 'echue';
+  }
+  return promise.status;
+}
+
+export function validatePaymentPromiseInput(input: {
+  promisedAmount: number;
+  promisedDate: string;
+  note?: string;
+  statusNote?: string;
+}): {
+  promisedAmount: number;
+  promisedDate: string;
+  note?: string;
+  statusNote?: string;
+} {
+  const roundedAmount = Math.round(Number(input.promisedAmount));
+  if (!Number.isFinite(roundedAmount) || roundedAmount < 1) {
+    throw new Error('Le montant promis doit être supérieur à 0 FCFA.');
+  }
+  const cleanDate = String(input.promisedDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('La date prévue de paiement est invalide (format AAAA-MM-JJ requis).');
+  }
+  const parsed = new Date(`${cleanDate}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== cleanDate) {
+    throw new Error('La date prévue de paiement n’existe pas dans le calendrier.');
+  }
+  const cleanNote = input.note?.trim().slice(0, 300) || undefined;
+  const cleanStatusNote = input.statusNote?.trim().slice(0, 240) || undefined;
+  return {
+    promisedAmount: roundedAmount,
+    promisedDate: cleanDate,
+    note: cleanNote,
+    statusNote: cleanStatusNote,
+  };
+}

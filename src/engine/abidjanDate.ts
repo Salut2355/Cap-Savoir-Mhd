@@ -82,7 +82,62 @@ export function getDayOfWeekAbidjan(isoDate: string): number {
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay(); // 0=Dim .. 6=Sam
 }
 
-export function getCurrentAbidjanDate(now: Date = new Date()): string {
+let serverTimeOffsetMs = 0;
+let lastServerSyncAtMs = 0;
+
+export function syncServerOffset(serverEpochMs: number, rttMs: number = 0): void {
+  const numeric = Number(serverEpochMs);
+  if (!Number.isFinite(numeric)) return;
+  const safeRtt = Math.max(0, Number.isFinite(rttMs) ? rttMs : 0);
+  const clientMidpoint = Date.now() - safeRtt / 2;
+  serverTimeOffsetMs = numeric - clientMidpoint;
+  lastServerSyncAtMs = Date.now();
+}
+
+export function resetServerOffsetForTests(): void {
+  serverTimeOffsetMs = 0;
+  lastServerSyncAtMs = 0;
+}
+
+export function getServerTimeOffsetMs(): number {
+  return serverTimeOffsetMs;
+}
+
+export function getLastServerSyncAtMs(): number {
+  return lastServerSyncAtMs;
+}
+
+export function getAbidjanNowDate(): Date {
+  return new Date(Date.now() + serverTimeOffsetMs);
+}
+
+export async function syncServerAbidjanTime(): Promise<boolean> {
+  if (typeof fetch !== 'function') return false;
+  try {
+    const t0 = Date.now();
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    const t1 = Date.now();
+    if (!res.ok) return false;
+    const data = (await res.json()) as { epochMs?: number };
+    if (typeof data?.epochMs === 'number' && Number.isFinite(data.epochMs)) {
+      syncServerOffset(data.epochMs, t1 - t0);
+      return true;
+    }
+    const dateHeader = res.headers?.get?.('date');
+    if (dateHeader) {
+      const parsed = Date.parse(dateHeader);
+      if (Number.isFinite(parsed)) {
+        syncServerOffset(parsed, t1 - t0);
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function getCurrentAbidjanDate(now: Date = getAbidjanNowDate()): string {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: ABIDJAN_TIMEZONE,
     year: 'numeric',
@@ -92,7 +147,7 @@ export function getCurrentAbidjanDate(now: Date = new Date()): string {
   return formatter.format(now);
 }
 
-export function getCurrentAbidjanDateTime(now: Date = new Date()): string {
+export function getCurrentAbidjanDateTime(now: Date = getAbidjanNowDate()): string {
   const datePart = getCurrentAbidjanDate(now);
   const timePart = new Intl.DateTimeFormat('fr-FR', {
     timeZone: ABIDJAN_TIMEZONE,
@@ -102,6 +157,23 @@ export function getCurrentAbidjanDateTime(now: Date = new Date()): string {
     hour12: false,
   }).format(now);
   return `${datePart} ${timePart} GMT`;
+}
+
+export function formatAbidjanHeaderClock(now: Date = getAbidjanNowDate()): string {
+  const weekday = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: ABIDJAN_TIMEZONE,
+    weekday: 'short',
+  }).format(now);
+  const cleanDay = weekday.replace('.', '');
+  const capDay = cleanDay ? cleanDay.charAt(0).toUpperCase() + cleanDay.slice(1) : '';
+  const dateFr = formatDateFr(getCurrentAbidjanDate(now));
+  const timePart = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: ABIDJAN_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(now);
+  return `${capDay} ${dateFr} · ${timePart} GMT`;
 }
 
 export function formatDateFr(isoDate?: string | null): string {

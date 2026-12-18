@@ -988,7 +988,7 @@ service cloud.firestore {
 
     function isValidPayment(d) {
       return d.keys().hasAll(['tenantId', 'receiptNumber', 'studentId', 'paymentType', 'primaryInvoiceId', 'amountCashReceived', 'creditApplied', 'totalSettled', 'overpaymentCreditGenerated', 'refundedAmount', 'method', 'paymentDate', 'paymentDateTimeAbidjan', 'printCount', 'status', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'receiptNumber', 'studentId', 'paymentType', 'primaryInvoiceId', 'amountCashReceived', 'creditApplied', 'totalSettled', 'overpaymentCreditGenerated', 'refundedAmount', 'method', 'externalRef', 'paymentDate', 'paymentDateTimeAbidjan', 'printCount', 'status', 'correctionRefId', 'notes', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'receiptNumber', 'studentId', 'paymentType', 'primaryInvoiceId', 'amountCashReceived', 'creditApplied', 'totalSettled', 'overpaymentCreditGenerated', 'refundedAmount', 'method', 'externalRef', 'paperReceipt', 'paymentDate', 'paymentDateTimeAbidjan', 'printCount', 'status', 'correctionRefId', 'notes', 'operationId', 'deviceId', 'createdBy', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.receiptNumber, 50)
         && isValidId(d.studentId)
@@ -1001,8 +1001,9 @@ service cloud.firestore {
         && isNonNegNum(d.overpaymentCreditGenerated)
         && isNonNegNum(d.refundedAmount)
         && d.refundedAmount <= d.amountCashReceived
-        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
+        && (!('paperReceipt' in d) || isOptStr(d.paperReceipt, 60))
         && isNonEmptyStr(d.paymentDate, 20)
         && isNonEmptyStr(d.paymentDateTimeAbidjan, 40)
         && d.printCount is int && d.printCount >= 1
@@ -1100,7 +1101,7 @@ service cloud.firestore {
         && isValidId(d.studentId)
         && isValidId(d.paymentId)
         && isPositiveNum(d.amount)
-        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
         && isNonEmptyStr(d.reason, 240)
         && isNonEmptyStr(d.refundDate, 20)
@@ -1128,7 +1129,7 @@ service cloud.firestore {
         && isNonEmptyStr(d.category, 80)
         && isNonEmptyStr(d.description, 240)
         && isPositiveNum(d.amount)
-        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'virement', 'cheque']
+        && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
         && isNonEmptyStr(d[dateField], 20)
         && d.status in ['validee', 'annulee']
@@ -1196,7 +1197,7 @@ service cloud.firestore {
 
     function isValidCashClosing(d) {
       return d.keys().hasAll(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'waveTotal', 'orangeTotal', 'mtnTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
-        && d.keys().hasOnly(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'varianceJustification', 'waveTotal', 'orangeTotal', 'mtnTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'varianceJustification', 'waveTotal', 'orangeTotal', 'mtnTotal', 'moovTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.reference, 50)
         && isNonEmptyStr(d.closingDate, 20)
@@ -1211,6 +1212,7 @@ service cloud.firestore {
         && isNonNegNum(d.waveTotal)
         && isNonNegNum(d.orangeTotal)
         && isNonNegNum(d.mtnTotal)
+        && (!('moovTotal' in d) || isNonNegNum(d.moovTotal))
         && isNonNegNum(d.transferTotal)
         && isNonNegNum(d.checkTotal)
         && isNonEmptyStr(d.closedBy, 120)
@@ -1384,6 +1386,128 @@ service cloud.firestore {
         && canWriteWithDevice(incoming());
       allow update: if false;
       allow delete: if isValidId(reminderId) && canOwnerDeleteTenantDoc();
+    }
+
+    // --- Promesses de paiement & Historique immuable ---
+    function isValidPaymentPromise(d) {
+      return d.keys().hasAll(['tenantId', 'studentId', 'promisedAmount', 'promisedDate', 'status', 'createdBy', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'invoiceId', 'promisedAmount', 'promisedDate', 'note', 'status', 'statusNote', 'createdBy', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.studentId)
+        && (!('invoiceId' in d) || isOptStr(d.invoiceId, 128))
+        && isPositiveNum(d.promisedAmount)
+        && isIsoDateStr(d.promisedDate)
+        && (!('note' in d) || isOptStr(d.note, 300))
+        && d.status in ['a_venir', 'respectee', 'echue', 'annulee']
+        && (!('statusNote' in d) || isOptStr(d.statusNote, 240))
+        && isNonEmptyStr(d.createdBy, 120)
+        && isNonEmptyStr(d.updatedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /paymentPromises/{promiseId} {
+      allow get: if isValidId(promiseId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(promiseId) && isValidPaymentPromise(incoming())
+        && (incoming().status == 'a_venir' || isOwnerRole())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(promiseId) && isValidPaymentPromise(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['promisedAmount', 'promisedDate', 'note', 'status', 'statusNote', 'updatedBy', 'deviceId', 'updatedAt'])
+        && canWriteWithDevice(incoming());
+      allow delete: if isValidId(promiseId) && canOwnerDeleteTenantDoc();
+    }
+
+    function isValidPaymentPromiseHistory(d) {
+      return d.keys().hasAll(['tenantId', 'promiseId', 'studentId', 'action', 'newStatus', 'newDate', 'newAmount', 'changedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'promiseId', 'studentId', 'action', 'previousStatus', 'newStatus', 'previousDate', 'newDate', 'previousAmount', 'newAmount', 'note', 'changedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.promiseId)
+        && isValidId(d.studentId)
+        && d.action in ['creation', 'modification', 'statut']
+        && (!('previousStatus' in d) || d.previousStatus in ['a_venir', 'respectee', 'echue', 'annulee'])
+        && d.newStatus in ['a_venir', 'respectee', 'echue', 'annulee']
+        && (!('previousDate' in d) || isIsoDateStr(d.previousDate))
+        && isIsoDateStr(d.newDate)
+        && (!('previousAmount' in d) || isPositiveNum(d.previousAmount))
+        && isPositiveNum(d.newAmount)
+        && (!('note' in d) || isOptStr(d.note, 300))
+        && isNonEmptyStr(d.changedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /paymentPromiseHistory/{historyId} {
+      allow get: if isValidId(historyId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(historyId) && isValidPaymentPromiseHistory(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if false;
+      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
+    }
+
+    // --- Remises individuelles (futures échéances uniquement, réservées au propriétaire) ---
+    function isValidStudentDiscountValue(discountType, val) {
+      return (discountType == 'pourcentage' && val is int && val >= 1 && val <= 95)
+        || (discountType == 'montant_fixe' && (val is int || val is float) && val >= 100 && val <= 500000);
+    }
+
+    function isValidStudentDiscount(d) {
+      return d.keys().hasAll(['tenantId', 'studentId', 'discountType', 'value', 'isActive', 'effectiveFromDate', 'reason', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'studentId', 'discountType', 'value', 'isActive', 'effectiveFromDate', 'reason', 'updatedBy', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.studentId)
+        && d.discountType in ['pourcentage', 'montant_fixe']
+        && isValidStudentDiscountValue(d.discountType, d.value)
+        && d.isActive is bool
+        && isIsoDateStr(d.effectiveFromDate)
+        && isNonEmptyStr(d.reason, 240)
+        && isNonEmptyStr(d.updatedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /studentDiscounts/{discountId} {
+      allow get: if isValidId(discountId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(discountId) && isOwnerRole() && isValidStudentDiscount(incoming())
+        && (discountId == 'disc_' + incoming().studentId || isOwnerRole())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(discountId) && isOwnerRole() && isValidStudentDiscount(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow delete: if isValidId(discountId) && canOwnerDeleteTenantDoc();
+    }
+
+    function isValidStudentDiscountHistory(d) {
+      return d.keys().hasAll(['tenantId', 'discountId', 'studentId', 'action', 'discountType', 'newValue', 'isActive', 'effectiveFromDate', 'reason', 'changedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'discountId', 'studentId', 'action', 'discountType', 'previousValue', 'newValue', 'isActive', 'effectiveFromDate', 'reason', 'changedBy', 'deviceId', 'createdAt'])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.discountId)
+        && isValidId(d.studentId)
+        && d.action in ['creation', 'modification', 'desactivation', 'reactivation']
+        && d.discountType in ['pourcentage', 'montant_fixe']
+        && (!('previousValue' in d) || isValidStudentDiscountValue(d.discountType, d.previousValue))
+        && isValidStudentDiscountValue(d.discountType, d.newValue)
+        && d.isActive is bool
+        && isIsoDateStr(d.effectiveFromDate)
+        && isNonEmptyStr(d.reason, 240)
+        && isNonEmptyStr(d.changedBy, 120)
+        && isValidId(d.deviceId);
+    }
+
+    match /studentDiscountHistory/{historyId} {
+      allow get: if isValidId(historyId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(historyId) && isOwnerRole() && isValidStudentDiscountHistory(incoming())
+        && incoming().createdAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if false;
+      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
     }
   }
 }

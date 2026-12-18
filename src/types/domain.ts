@@ -44,6 +44,7 @@ export type PaymentMethod =
   | 'wave'
   | 'orange_money'
   | 'mtn_momo'
+  | 'moov_money'
   | 'virement'
   | 'cheque';
 
@@ -307,6 +308,7 @@ export interface Payment {
   refundedAmount: number;
   method: PaymentMethod;
   externalRef?: string;
+  paperReceipt?: string;
   paymentDate: string;
   paymentDateTimeAbidjan: string;
   printCount: number;
@@ -425,6 +427,7 @@ export interface CashClosing {
   waveTotal: number;
   orangeTotal: number;
   mtnTotal: number;
+  moovTotal?: number;
   transferTotal: number;
   checkTotal: number;
   closedBy: string;
@@ -462,6 +465,73 @@ export interface ProspectFollowUp {
 
 export type ReminderChannel = 'appel' | 'sms' | 'whatsapp' | 'en_personne';
 export type ReminderKind = 'pre_echeance' | 'retard' | 'suspension' | 'fratrie' | 'autre';
+
+export type PaymentPromiseStatus = 'a_venir' | 'respectee' | 'echue' | 'annulee';
+
+export interface PaymentPromise {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  invoiceId?: string;
+  promisedAmount: number;
+  promisedDate: string;
+  note?: string;
+  status: PaymentPromiseStatus;
+  statusNote?: string;
+  createdBy: string;
+  updatedBy: string;
+  deviceId: string;
+}
+
+export interface PaymentPromiseHistory {
+  id: string;
+  tenantId: string;
+  promiseId: string;
+  studentId: string;
+  action: 'creation' | 'modification' | 'statut';
+  previousStatus?: PaymentPromiseStatus;
+  newStatus: PaymentPromiseStatus;
+  previousDate?: string;
+  newDate: string;
+  previousAmount?: number;
+  newAmount: number;
+  note?: string;
+  changedBy: string;
+  deviceId: string;
+  createdAt?: unknown;
+}
+
+export type DiscountType = 'pourcentage' | 'montant_fixe';
+
+export interface StudentDiscount {
+  id: string;
+  tenantId: string;
+  studentId: string;
+  discountType: DiscountType;
+  value: number;
+  isActive: boolean;
+  effectiveFromDate: string;
+  reason: string;
+  updatedBy: string;
+  deviceId: string;
+}
+
+export interface StudentDiscountHistory {
+  id: string;
+  tenantId: string;
+  discountId: string;
+  studentId: string;
+  action: 'creation' | 'modification' | 'desactivation' | 'reactivation';
+  discountType: DiscountType;
+  previousValue?: number;
+  newValue: number;
+  isActive: boolean;
+  effectiveFromDate: string;
+  reason: string;
+  changedBy: string;
+  deviceId: string;
+  createdAt?: unknown;
+}
 
 export interface ParentReminder {
   id: string;

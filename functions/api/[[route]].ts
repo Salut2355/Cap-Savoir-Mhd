@@ -1073,6 +1073,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       timezone: 'Africa/Abidjan',
       abidjanDate,
       abidjanDateTime,
+      epochMs: Date.now(),
     });
   }
 

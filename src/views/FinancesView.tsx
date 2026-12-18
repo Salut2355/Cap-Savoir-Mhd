@@ -17,6 +17,7 @@ import {
   TrendingUp,
   Wallet,
   Percent,
+  CalendarClock,
 } from 'lucide-react';
 import { PageHeader } from '../components/ui/PageHeader';
 import { UnderlineTabs, SegmentedTabs } from '../components/ui/Tabs';
@@ -26,7 +27,13 @@ import { EmptyState } from '../components/ui/EmptyState';
 import { BannerAlert } from '../components/ui/BannerAlert';
 import { ModalShell } from '../components/ui/ModalShell';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  diffDaysIso,
+  formatDateFr,
+  formatFCFA,
+  getCurrentAbidjanDate,
+  getCurrentAbidjanDateTime,
+} from '../engine/abidjanDate';
 import {
   evaluateInvoiceDelinquency,
   evaluateStudentDebtStanding,
@@ -39,27 +46,37 @@ import {
   computeCollectionRatePercent,
   computeFinancialReport,
   distributeFundsAcrossInvoicesFifo,
+  getEffectivePromiseStatus,
   getMaxRefundableAmount,
   getSuggestedOpeningCashBalance,
   PAYMENT_METHOD_LABELS,
+  PAYMENT_PROMISE_STATUS_LABELS,
 } from '../engine/financeEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
+import {
+  buildCashClosurePrintHtml,
+  buildOverdueListPrintHtml,
+  printHtmlViaIframe,
+} from '../lib/printTemplates';
 import { ReceiptModal } from '../components/ReceiptModal';
 import type {
   Payment,
   PaymentMethod,
+  PaymentPromise,
+  PaymentPromiseStatus,
   Refund,
   ReminderChannel,
   ReminderKind,
 } from '../types/domain';
 
-type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse' | 'synthese';
+export type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse' | 'synthese';
 type UnpaidFilter = 'tous' | 'a_signaler' | 'en_retard' | 'suspendus';
 
-interface FinancesPreset {
+export interface FinancesPreset {
   tab?: FinanceTab;
   unpaidFilter?: UnpaidFilter;
   studentId?: string | null;
+  paymentSearch?: string;
   nonce: number;
 }
 
@@ -73,7 +90,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   onConsumePreset,
 }) => {
   const {
+    user,
     students,
+    groups,
     invoices,
     payments,
     studentCredits,
@@ -82,10 +101,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     otherRevenues,
     cashClosings,
     parentReminders,
+    paymentPromises,
+    paymentPromiseHistory,
     centerSettings,
     recordPayment,
     recordFamilyGroupedPayment,
     recordParentReminder,
+    createPaymentPromise,
+    updatePaymentPromise,
     recordRefund,
     recordExpense,
     recordOtherRevenue,
@@ -118,6 +141,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   >({});
   const [payMethod, setPayMethod] = useState<PaymentMethod>('especes');
   const [externalRef, setExternalRef] = useState('');
+  const [paperReceipt, setPaperReceipt] = useState('');
   const [payDate, setPayDate] = useState(today);
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
@@ -136,6 +160,19 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [remKind, setRemKind] = useState<ReminderKind>('pre_echeance');
   const [remSummary, setRemSummary] = useState('');
   const [remSaving, setRemSaving] = useState(false);
+
+  // Payment promises management in tab 'echeances'
+  const [promFormStudentId, setPromFormStudentId] = useState<string | null>(null);
+  const [promAmount, setPromAmount] = useState<number>(0);
+  const [promDate, setPromDate] = useState<string>(today);
+  const [promNote, setPromNote] = useState<string>('');
+  const [promSaving, setPromSaving] = useState(false);
+  const [editingPromiseId, setEditingPromiseId] = useState<string | null>(null);
+  const [editPromAmount, setEditPromAmount] = useState<number>(0);
+  const [editPromDate, setEditPromDate] = useState<string>(today);
+  const [editPromNote, setEditPromNote] = useState<string>('');
+  const [editPromSaving, setEditPromSaving] = useState(false);
+  const [openPromHistoryId, setOpenPromHistoryId] = useState<string | null>(null);
 
   // Refund modal
   const [refundTargetPayment, setRefundTargetPayment] = useState<Payment | null>(null);
@@ -205,6 +242,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
     [students]
+  );
+  const groupById = useMemo(
+    () => new Map(groups.map((g) => [g.id, g])),
+    [groups]
   );
 
   const invoicesByStudentId = useMemo(() => {
@@ -344,6 +385,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     if (preset.unpaidFilter) {
       setUnpaidFilter(preset.unpaidFilter);
     }
+    if (typeof preset.paymentSearch === 'string') {
+      setPaymentSearch(preset.paymentSearch);
+    }
     if (preset.studentId) {
       setTab('encaissements');
       handleSelectStudent(preset.studentId);
@@ -360,6 +404,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         const stu = studentById.get(p.studentId);
         return (
           p.receiptNumber.toLowerCase().includes(q) ||
+          (p.paperReceipt ? p.paperReceipt.toLowerCase().includes(q) : false) ||
           (stu
             ? `${stu.firstName} ${stu.lastName} ${stu.matricule}`.toLowerCase().includes(q)
             : false)
@@ -468,6 +513,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           entries,
           method: payMethod,
           externalRef,
+          paperReceipt,
           paymentDate: payDate,
           notes: payNotes,
         });
@@ -482,6 +528,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           setReceiptReprint(false);
         }
         setExternalRef('');
+        setPaperReceipt('');
         setPayNotes('');
         handleSelectFamily(selectedFamily.familyKey);
       } catch (err) {
@@ -511,6 +558,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         allocations,
         method: payMethod,
         externalRef,
+        paperReceipt,
         paymentDate: payDate,
         notes: payNotes,
       });
@@ -523,6 +571,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setReceiptPayment(res.payment);
       setReceiptReprint(false);
       setExternalRef('');
+      setPaperReceipt('');
       setPayNotes('');
       setSelectedInvoiceIds([]);
       setAllocInputs({});
@@ -673,6 +722,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         waveTotal: cashSummary.waveTotal,
         orangeTotal: cashSummary.orangeTotal,
         mtnTotal: cashSummary.mtnTotal,
+        moovTotal: cashSummary.moovTotal,
         transferTotal: cashSummary.transferTotal,
         checkTotal: cashSummary.checkTotal,
       });
@@ -742,6 +792,36 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     }
     return map;
   }, [parentReminders]);
+
+  const promisesByStudentId = useMemo(() => {
+    const map = new Map<string, PaymentPromise[]>();
+    const sorted = [...paymentPromises].sort((a, b) => b.promisedDate.localeCompare(a.promisedDate));
+    for (const p of sorted) {
+      const list = map.get(p.studentId);
+      if (list) list.push(p);
+      else map.set(p.studentId, [p]);
+    }
+    return map;
+  }, [paymentPromises]);
+
+  const promiseHistoryByPromiseId = useMemo(() => {
+    const map = new Map<string, (typeof paymentPromiseHistory)[number][]>();
+    for (const h of paymentPromiseHistory) {
+      const list = map.get(h.promiseId);
+      if (list) list.push(h);
+      else map.set(h.promiseId, [h]);
+    }
+    return map;
+  }, [paymentPromiseHistory]);
+
+  const dueOrOverduePromisesCount = useMemo(
+    () =>
+      paymentPromises.filter((p) => {
+        const eff = getEffectivePromiseStatus(p, today);
+        return eff === 'echue' || (eff === 'a_venir' && p.promisedDate === today);
+      }).length,
+    [paymentPromises, today]
+  );
 
   const familiesWithDebt = useMemo(() => {
     const standingMap = new Map(allUnpaidStudents.map((x) => [x.student.id, x.standing]));
@@ -822,6 +902,67 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur d’enregistrement de la relance.');
     } finally {
       setRemSaving(false);
+    }
+  };
+
+  const handleSaveInlinePromise = async (
+    student: (typeof students)[number],
+    standing: ReturnType<typeof evaluateStudentDebtStanding>
+  ) => {
+    if (promSaving || promAmount < 1 || !promDate) return;
+    setPromSaving(true);
+    try {
+      await createPaymentPromise({
+        studentId: student.id,
+        invoiceId: standing.unpaidInvoices[0]?.id,
+        promisedAmount: promAmount,
+        promisedDate: promDate,
+        note: promNote,
+      });
+      setPromFormStudentId(null);
+      setPromNote('');
+      setBillingSyncMsg(
+        `Promesse enregistrée pour ${student.firstName} ${student.lastName} (${formatFCFA(promAmount)} le ${formatDateFr(promDate)}).`
+      );
+    } catch (err) {
+      setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur d’enregistrement de la promesse.');
+    } finally {
+      setPromSaving(false);
+    }
+  };
+
+  const handleUpdatePromiseStatus = async (
+    promiseId: string,
+    status: PaymentPromiseStatus
+  ) => {
+    setEditPromSaving(true);
+    try {
+      await updatePaymentPromise({ promiseId, status });
+      setBillingSyncMsg(`Statut de la promesse mis à jour : ${PAYMENT_PROMISE_STATUS_LABELS[status]}.`);
+    } catch (err) {
+      setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur lors de la mise à jour de la promesse.');
+    } finally {
+      setEditPromSaving(false);
+    }
+  };
+
+  const handleSaveRescheduledPromise = async (promiseId: string) => {
+    if (editPromSaving || editPromAmount < 1 || !editPromDate) return;
+    setEditPromSaving(true);
+    try {
+      await updatePaymentPromise({
+        promiseId,
+        status: 'a_venir',
+        promisedAmount: editPromAmount,
+        promisedDate: editPromDate,
+        note: editPromNote,
+      });
+      setEditingPromiseId(null);
+      setBillingSyncMsg(`Promesse mise à jour pour le ${formatDateFr(editPromDate)}.`);
+    } catch (err) {
+      setBillingSyncMsg(err instanceof Error ? err.message : 'Erreur lors de la modification de la promesse.');
+    } finally {
+      setEditPromSaving(false);
     }
   };
 
@@ -1197,7 +1338,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-[#172B46] mb-1">
-                  Référence externe (Wave / OM / Chèque)
+                  Référence externe (Wave / OM / Moov / Chèque)
                 </label>
                 <input
                   value={externalRef}
@@ -1207,6 +1348,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               </div>
               <div>
+                <label className="block font-semibold text-[#172B46] mb-1">
+                  N° reçu cahier physique (optionnel)
+                </label>
+                <input
+                  maxLength={60}
+                  value={paperReceipt}
+                  onChange={(e) => setPaperReceipt(e.target.value)}
+                  placeholder="Ex. CAH-0142"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm font-mono"
+                />
+              </div>
+              <div className={payMode === 'individuel' && studentAvailableCredit > 0 ? '' : 'sm:col-span-2'}>
                 <label className="block font-semibold text-[#172B46] mb-1">Notes</label>
                 <input
                   value={payNotes}
@@ -1281,7 +1434,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     type="search"
                     value={paymentSearch}
                     onChange={(e) => setPaymentSearch(e.target.value)}
-                    placeholder="Reçu, nom élève ou matricule..."
+                    placeholder="Reçu, n° cahier, nom élève ou matricule..."
                     className="cs-input w-full min-h-[44px] pl-9 pr-2.5 text-xs"
                   />
                 </div>
@@ -1341,6 +1494,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           </p>
                           <p className="text-[#29445F] tabular-nums">
                             {formatDateFr(p.paymentDate)} · {PAYMENT_METHOD_LABELS[p.method]}
+                            {p.paperReceipt ? ` · Cahier ${p.paperReceipt}` : ''}
                             {p.refundedAmount > 0 ? ` · Remboursé : ${formatFCFA(p.refundedAmount)}` : ''}
                           </p>
                         </div>
@@ -1410,18 +1564,54 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           subtitle={`Échéances à signaler (J-${leadDays}), retards (J+${lateDays}) et suspensions (J+${suspensionDays}).`}
           icon={<BellRing className="w-4 h-4" />}
           action={
-            approachingStudents.length > 0 ? (
-              <button
-                type="button"
-                onClick={handleCopyBatchApproaching}
-                className="cs-btn min-h-[44px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
-              >
-                <BellRing className="w-3.5 h-3.5 text-[#c85e1b]" />
-                {copiedBatchList
-                  ? 'Liste à signaler copiée !'
-                  : `Copier la liste à signaler (${approachingStudents.length})`}
-              </button>
-            ) : undefined
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredUnpaidStudents.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const filterLabels: Record<UnpaidFilter, string> = {
+                      tous: 'Tous les élèves avec solde dû',
+                      a_signaler: `Échéances J-${leadDays} à signaler`,
+                      en_retard: 'Élèves en retard',
+                      suspendus: 'Élèves en suspension',
+                    };
+                    const html = buildOverdueListPrintHtml({
+                      rows: filteredUnpaidStudents.map(({ student, standing }) => ({
+                        student,
+                        groupCode: groupById.get(student.groupId)?.code,
+                        unpaidCount: standing.unpaidInvoices.length,
+                        totalBalanceDue: standing.totalBalanceDue,
+                        isLate: standing.isLate,
+                        shouldBeSuspended: standing.shouldBeSuspended,
+                        oldestDueDate: [...standing.unpaidInvoices]
+                          .sort((a, b) => a.cycleEndDate.localeCompare(b.cycleEndDate))[0]
+                          ?.cycleEndDate,
+                      })),
+                      centerSettings,
+                      generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                      filterLabel: filterLabels[unpaidFilter],
+                    });
+                    printHtmlViaIframe(html);
+                  }}
+                  className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Imprimer les impayés ({filteredUnpaidStudents.length})
+                </button>
+              )}
+              {approachingStudents.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleCopyBatchApproaching}
+                  className="cs-btn min-h-[44px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
+                >
+                  <BellRing className="w-3.5 h-3.5 text-[#c85e1b]" />
+                  {copiedBatchList
+                    ? 'Liste à signaler copiée !'
+                    : `Copier la liste à signaler (${approachingStudents.length})`}
+                </button>
+              )}
+            </div>
           }
           bodyClassName="space-y-4"
         >
@@ -1507,6 +1697,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             />
           </div>
 
+          {dueOrOverduePromisesCount > 0 && (
+            <div className="mb-3 rounded-xl border border-[#F28A45]/40 bg-[#F28A45]/10 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#c85e1b]">
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              <span>
+                {dueOrOverduePromisesCount} promesse(s) de paiement attendue(s) aujourd’hui ou échue(s) à vérifier ci-dessous.
+              </span>
+            </div>
+          )}
+
           {filteredUnpaidStudents.length === 0 ? (
             <EmptyState
               tone="success"
@@ -1533,6 +1732,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               {filteredUnpaidStudents.map(({ student, standing, approachingInvoices }) => {
                 const lastRem = latestReminderByStudentId.get(student.id);
                 const isRemOpen = remFormStudentId === student.id;
+                const isPromOpen = promFormStudentId === student.id;
+                const studentPromises = promisesByStudentId.get(student.id) || [];
+                const activePromise =
+                  studentPromises.find((p) => {
+                    const eff = getEffectivePromiseStatus(p, today);
+                    return eff === 'a_venir' || eff === 'echue';
+                  }) || studentPromises[0];
+                const activePromiseEffStatus = activePromise
+                  ? getEffectivePromiseStatus(activePromise, today)
+                  : null;
                 const stuWaHref = buildWhatsAppUrl(
                   student.guardianPhone,
                   buildStudentReminderMessage(student, standing)
@@ -1572,6 +1781,22 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             {lastRem && (
                               <span className="text-[11px] font-medium text-[#27856F]">
                                 · Relancé le {formatDateFr(lastRem.reminderDate)} ({lastRem.channel})
+                              </span>
+                            )}
+                            {activePromise && activePromiseEffStatus && (
+                              <span
+                                className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                  activePromiseEffStatus === 'echue'
+                                    ? 'text-rose-700'
+                                    : activePromiseEffStatus === 'respectee'
+                                      ? 'text-[#27856F]'
+                                      : activePromiseEffStatus === 'annulee'
+                                        ? 'text-[#29445F]/70'
+                                        : 'text-[#172B46]'
+                                }`}
+                              >
+                                · <CalendarClock className="w-3 h-3" />
+                                Promesse le {formatDateFr(activePromise.promisedDate)} ({formatFCFA(activePromise.promisedAmount)} · {PAYMENT_PROMISE_STATUS_LABELS[activePromiseEffStatus]})
                               </span>
                             )}
                           </div>
@@ -1640,9 +1865,28 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            if (isPromOpen) {
+                              setPromFormStudentId(null);
+                            } else {
+                              setRemFormStudentId(null);
+                              setPromFormStudentId(student.id);
+                              setPromAmount(standing.totalBalanceDue);
+                              setPromDate(today);
+                              setPromNote('');
+                            }
+                          }}
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+                        >
+                          <CalendarClock className="w-3.5 h-3.5" />
+                          Promesse
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             if (isRemOpen) {
                               setRemFormStudentId(null);
                             } else {
+                              setPromFormStudentId(null);
                               setRemFormStudentId(student.id);
                               setRemKind(
                                 standing.shouldBeSuspended
@@ -1675,6 +1919,173 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {isPromOpen && (
+                      <div className="cs-inset p-3.5 space-y-3 text-xs">
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input
+                            type="number"
+                            min={1}
+                            value={promAmount || ''}
+                            onChange={(e) => setPromAmount(Number(e.target.value))}
+                            placeholder="Montant promis (FCFA)"
+                            className="cs-input min-h-[44px] px-3 w-full sm:w-40 tabular-nums"
+                          />
+                          <input
+                            type="date"
+                            value={promDate}
+                            onChange={(e) => setPromDate(e.target.value)}
+                            className="cs-input min-h-[44px] px-3"
+                          />
+                          <input
+                            value={promNote}
+                            onChange={(e) => setPromNote(e.target.value)}
+                            placeholder="Note facultative (ex. Papa passe samedi matin)"
+                            className="cs-input flex-1 min-h-[44px] px-3"
+                          />
+                          <button
+                            type="button"
+                            disabled={promSaving || promAmount < 1 || !promDate}
+                            onClick={() => handleSaveInlinePromise(student, standing)}
+                            className="cs-btn-primary min-h-[44px] px-3.5"
+                          >
+                            {promSaving ? 'Enregistrement...' : 'Créer promesse'}
+                          </button>
+                        </div>
+
+                        {studentPromises.length > 0 && (
+                          <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                            <p className="font-semibold text-[#172B46]">
+                              Promesses enregistrées ({studentPromises.length})
+                            </p>
+                            {studentPromises.map((pr) => {
+                              const effStatus = getEffectivePromiseStatus(pr, today);
+                              const histList = promiseHistoryByPromiseId.get(pr.id) || [];
+                              const isEditingThis = editingPromiseId === pr.id;
+                              const isHistOpen = openPromHistoryId === pr.id;
+                              return (
+                                <div key={pr.id} className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-bold text-[#172B46] tabular-nums">
+                                        {formatDateFr(pr.promisedDate)} · {formatFCFA(pr.promisedAmount)}
+                                      </span>
+                                      <span
+                                        className={`ml-2 font-semibold ${
+                                          effStatus === 'echue'
+                                            ? 'text-rose-700'
+                                            : effStatus === 'respectee'
+                                              ? 'text-[#27856F]'
+                                              : effStatus === 'annulee'
+                                                ? 'text-[#29445F]/70'
+                                                : 'text-[#c85e1b]'
+                                        }`}
+                                      >
+                                        {PAYMENT_PROMISE_STATUS_LABELS[effStatus]}
+                                      </span>
+                                      {pr.note && <p className="text-[#29445F] mt-0.5">{pr.note}</p>}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {(effStatus === 'a_venir' || effStatus === 'echue') && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={editPromSaving}
+                                            onClick={() => handleUpdatePromiseStatus(pr.id, 'respectee')}
+                                            className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px] text-[#27856F]"
+                                          >
+                                            Respectée
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (isEditingThis) {
+                                                setEditingPromiseId(null);
+                                              } else {
+                                                setEditingPromiseId(pr.id);
+                                                setEditPromAmount(pr.promisedAmount);
+                                                setEditPromDate(pr.promisedDate);
+                                                setEditPromNote(pr.note || '');
+                                              }
+                                            }}
+                                            className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px]"
+                                          >
+                                            Reporter
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={editPromSaving}
+                                            onClick={() => handleUpdatePromiseStatus(pr.id, 'annulee')}
+                                            className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px] text-rose-700"
+                                          >
+                                            Annuler
+                                          </button>
+                                        </>
+                                      )}
+                                      {histList.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setOpenPromHistoryId(isHistOpen ? null : pr.id)}
+                                          className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px]"
+                                        >
+                                          Historique ({histList.length})
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {isEditingThis && (
+                                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={editPromAmount || ''}
+                                        onChange={(e) => setEditPromAmount(Number(e.target.value))}
+                                        className="cs-input min-h-[38px] px-2.5 w-full sm:w-32 tabular-nums"
+                                      />
+                                      <input
+                                        type="date"
+                                        value={editPromDate}
+                                        onChange={(e) => setEditPromDate(e.target.value)}
+                                        className="cs-input min-h-[38px] px-2.5"
+                                      />
+                                      <input
+                                        value={editPromNote}
+                                        onChange={(e) => setEditPromNote(e.target.value)}
+                                        placeholder="Note mise à jour"
+                                        className="cs-input flex-1 min-h-[38px] px-2.5"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={editPromSaving || editPromAmount < 1 || !editPromDate}
+                                        onClick={() => handleSaveRescheduledPromise(pr.id)}
+                                        className="cs-btn-primary min-h-[38px] px-3"
+                                      >
+                                        Enregistrer
+                                      </button>
+                                    </div>
+                                  )}
+                                  {isHistOpen && histList.length > 0 && (
+                                    <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px] text-[#29445F]">
+                                      {histList.map((h) => (
+                                        <div key={h.id} className="flex flex-wrap justify-between gap-2">
+                                          <span>
+                                            <strong className="text-[#172B46]">{h.action}</strong> ·{' '}
+                                            {PAYMENT_PROMISE_STATUS_LABELS[h.newStatus]} ·{' '}
+                                            {formatFCFA(h.newAmount)} le {formatDateFr(h.newDate)}
+                                            {h.note ? ` (${h.note})` : ''}
+                                          </span>
+                                          <span>{h.changedBy}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {isRemOpen && (
                       <div className="cs-inset p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
@@ -1807,7 +2218,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   maxLength={100}
                   value={entryExternalRef}
                   onChange={(e) => setEntryExternalRef(e.target.value)}
-                  placeholder="N° Wave / OM / facture..."
+                  placeholder="N° Wave / OM / Moov / facture..."
                   className="cs-input w-full min-h-[44px] px-3 text-sm"
                 />
               </div>
@@ -1974,6 +2385,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.mtnTotal)}</span>
               </div>
               <div className="flex justify-between text-[#172B46]">
+                <span>Moov Money</span>
+                <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.moovTotal)}</span>
+              </div>
+              <div className="flex justify-between text-[#172B46]">
                 <span>Virement / Chèque</span>
                 <span className="tabular-nums font-semibold">
                   {formatFCFA(cashSummary.transferTotal + cashSummary.checkTotal)}
@@ -2027,13 +2442,47 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             {closingError && <BannerAlert tone="danger">{closingError}</BannerAlert>}
             {closingMsg && <BannerAlert tone="success">{closingMsg}</BannerAlert>}
 
-            <button
-              type="submit"
-              disabled={submittingClosing}
-              className="cs-btn-primary w-full min-h-[48px] text-sm"
-            >
-              {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const html = buildCashClosurePrintHtml({
+                    centerSettings,
+                    livePreview: {
+                      dateStart: closingStartDate,
+                      dateEnd: closingEndDate,
+                      openingCashBalance: cashSummary.openingCashBalance,
+                      cashInflows: cashSummary.cashInflows,
+                      cashOutflows: cashSummary.cashOutflows,
+                      theoreticalCashBalance: cashSummary.theoreticalCashBalance,
+                      countedCashBalance: countedCash,
+                      variance: countedCash - cashSummary.theoreticalCashBalance,
+                      varianceJustification: varianceJustif.trim() || undefined,
+                      waveTotal: cashSummary.waveTotal,
+                      orangeTotal: cashSummary.orangeTotal,
+                      mtnTotal: cashSummary.mtnTotal,
+                      moovTotal: cashSummary.moovTotal,
+                      transferTotal: cashSummary.transferTotal,
+                      checkTotal: cashSummary.checkTotal,
+                      operatorEmail: user?.email || undefined,
+                    },
+                    generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                    isProvisional: true,
+                  });
+                  printHtmlViaIframe(html);
+                }}
+                className="cs-btn-secondary sm:w-auto min-h-[48px] px-4 text-xs"
+              >
+                <Printer className="w-4 h-4" /> Aperçu imprimable
+              </button>
+              <button
+                type="submit"
+                disabled={submittingClosing}
+                className="cs-btn-primary flex-1 min-h-[48px] text-sm"
+              >
+                {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
+              </button>
+            </div>
           </form>
 
           <SectionCard
@@ -2048,8 +2497,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 {[...cashClosings]
                   .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
                   .map((c) => (
-                    <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1">
-                      <div className="flex justify-between font-bold text-[#172B46]">
+                    <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                      <div className="flex justify-between items-center font-bold text-[#172B46]">
                         <span className="font-mono text-[#172B46]">{c.reference}</span>
                         <span className="tabular-nums">{formatDateFr(c.closingDate)}</span>
                       </div>
@@ -2066,14 +2515,31 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           Écart : {formatFCFA(c.variance)}
                         </span>
                         <span className="text-[#29445F]">
-                          Électronique : {formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + c.transferTotal + c.checkTotal)}
+                          Électronique : {formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + (c.moovTotal ?? 0) + c.transferTotal + c.checkTotal)}
                         </span>
                       </div>
                       {c.varianceJustification && (
-                        <p className="text-[#29445F] pt-1">
+                        <p className="text-[#29445F] pt-0.5">
                           Justification : {c.varianceJustification}
                         </p>
                       )}
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const html = buildCashClosurePrintHtml({
+                              centerSettings,
+                              closing: c,
+                              generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                              isProvisional: false,
+                            });
+                            printHtmlViaIframe(html);
+                          }}
+                          className="cs-btn-secondary min-h-[38px] px-3 text-xs"
+                        >
+                          <Printer className="w-3.5 h-3.5" /> Imprimer bordereau
+                        </button>
+                      </div>
                     </div>
                   ))}
               </div>

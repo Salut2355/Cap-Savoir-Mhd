@@ -505,9 +505,10 @@
         "refundedAmount": { "type": "number" },
         "method": {
           "type": "string",
-          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "moov_money", "virement", "cheque"]
         },
         "externalRef": { "type": "string", "maxLength": 100 },
+        "paperReceipt": { "type": "string", "maxLength": 60 },
         "paymentDate": { "type": "string", "maxLength": 20 },
         "paymentDateTimeAbidjan": { "type": "string", "maxLength": 40 },
         "printCount": { "type": "number" },
@@ -607,7 +608,7 @@
         "amount": { "type": "number" },
         "method": {
           "type": "string",
-          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "moov_money", "virement", "cheque"]
         },
         "externalRef": { "type": "string", "maxLength": 100 },
         "reason": { "type": "string", "maxLength": 240 },
@@ -644,7 +645,7 @@
         "amount": { "type": "number" },
         "method": {
           "type": "string",
-          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "moov_money", "virement", "cheque"]
         },
         "externalRef": { "type": "string", "maxLength": 100 },
         "expenseDate": { "type": "string", "maxLength": 20 },
@@ -684,7 +685,7 @@
         "amount": { "type": "number" },
         "method": {
           "type": "string",
-          "enum": ["especes", "wave", "orange_money", "mtn_momo", "virement", "cheque"]
+          "enum": ["especes", "wave", "orange_money", "mtn_momo", "moov_money", "virement", "cheque"]
         },
         "externalRef": { "type": "string", "maxLength": 100 },
         "revenueDate": { "type": "string", "maxLength": 20 },
@@ -759,6 +760,7 @@
         "waveTotal": { "type": "number" },
         "orangeTotal": { "type": "number" },
         "mtnTotal": { "type": "number" },
+        "moovTotal": { "type": "number" },
         "transferTotal": { "type": "number" },
         "checkTotal": { "type": "number" },
         "closedBy": { "type": "string", "maxLength": 120 },
@@ -930,6 +932,136 @@
         "deviceId",
         "createdAt"
       ]
+    },
+    "PaymentPromise": {
+      "title": "PaymentPromise",
+      "description": "Scheduled parent payment promise tracked by due date and status.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "promisedAmount": { "type": "number" },
+        "promisedDate": { "type": "string", "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["a_venir", "respectee", "echue", "annulee"] },
+        "statusNote": { "type": "string", "maxLength": 240 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "studentId",
+        "promisedAmount",
+        "promisedDate",
+        "status",
+        "createdBy",
+        "updatedBy",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentPromiseHistory": {
+      "title": "PaymentPromiseHistory",
+      "description": "Immutable modification history for student payment promises.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "promiseId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["creation", "modification", "statut"] },
+        "previousStatus": { "type": "string", "enum": ["a_venir", "respectee", "echue", "annulee"] },
+        "newStatus": { "type": "string", "enum": ["a_venir", "respectee", "echue", "annulee"] },
+        "previousDate": { "type": "string", "maxLength": 20 },
+        "newDate": { "type": "string", "maxLength": 20 },
+        "previousAmount": { "type": "number" },
+        "newAmount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "changedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "promiseId",
+        "studentId",
+        "action",
+        "newStatus",
+        "newDate",
+        "newAmount",
+        "changedBy",
+        "deviceId",
+        "createdAt"
+      ]
+    },
+    "StudentDiscount": {
+      "title": "StudentDiscount",
+      "description": "Individual tuition discount applicable strictly to future non-generated cycles.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "discountType": { "type": "string", "enum": ["pourcentage", "montant_fixe"] },
+        "value": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "studentId",
+        "discountType",
+        "value",
+        "isActive",
+        "effectiveFromDate",
+        "reason",
+        "updatedBy",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentDiscountHistory": {
+      "title": "StudentDiscountHistory",
+      "description": "Immutable history of individual student discount changes.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "discountId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["creation", "modification", "desactivation", "reactivation"] },
+        "discountType": { "type": "string", "enum": ["pourcentage", "montant_fixe"] },
+        "previousValue": { "type": "number" },
+        "newValue": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "effectiveFromDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "changedBy": { "type": "string", "maxLength": 120 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "discountId",
+        "studentId",
+        "action",
+        "discountType",
+        "newValue",
+        "isActive",
+        "effectiveFromDate",
+        "reason",
+        "changedBy",
+        "deviceId",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1044,6 +1176,22 @@
     "/parentReminders/{reminderId}": {
       "schema": { "$ref": "#/entities/ParentReminder" },
       "description": "Immutable log of parent reminders sent for billing or follow-up."
+    },
+    "/paymentPromises/{promiseId}": {
+      "schema": { "$ref": "#/entities/PaymentPromise" },
+      "description": "Scheduled parent payment promises."
+    },
+    "/paymentPromiseHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/PaymentPromiseHistory" },
+      "description": "Immutable history of payment promise edits and status changes."
+    },
+    "/studentDiscounts/{discountId}": {
+      "schema": { "$ref": "#/entities/StudentDiscount" },
+      "description": "Individual student discounts for future ungenerated cycles."
+    },
+    "/studentDiscountHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/StudentDiscountHistory" },
+      "description": "Immutable history of student discount configurations."
     }
   }
 }

@@ -76,6 +76,8 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
   PRE_BILLING_LEAD_DAYS,
+  resolveRateForDate,
+  validateStudentDiscountInput,
 } from '../engine/billingEngine';
 import { maybeNotifyApproachingBilling } from '../lib/localNotifications';
 import {
@@ -84,6 +86,7 @@ import {
   computePaymentCancellationPlan,
   getMaxRefundableAmount,
   validateFamilyGroupedEntries,
+  validatePaymentPromiseInput,
   type AllocationSelection,
 } from '../engine/financeEngine';
 import {
@@ -117,6 +120,7 @@ import type {
   CenterSettings,
   CourseSession,
   DeviceRecord,
+  DiscountType,
   Expense,
   FinancialAdjustment,
   Group,
@@ -130,6 +134,9 @@ import type {
   Payment,
   PaymentAllocation,
   PaymentMethod,
+  PaymentPromise,
+  PaymentPromiseHistory,
+  PaymentPromiseStatus,
   Prospect,
   ProspectFollowUp,
   ProspectStage,
@@ -141,6 +148,8 @@ import type {
   SessionStatus,
   Student,
   StudentCredit,
+  StudentDiscount,
+  StudentDiscountHistory,
   StudentStatus,
   TuitionRate,
 } from '../types/domain';
@@ -252,6 +261,10 @@ export interface CapSavoirContextValue {
   prospects: Prospect[];
   prospectFollowUps: ProspectFollowUp[];
   parentReminders: ParentReminder[];
+  paymentPromises: PaymentPromise[];
+  paymentPromiseHistory: PaymentPromiseHistory[];
+  studentDiscounts: StudentDiscount[];
+  studentDiscountHistory: StudentDiscountHistory[];
   auditLogs: AuditLog[];
   backupRecords: BackupRecord[];
 
@@ -408,6 +421,7 @@ export interface CapSavoirContextValue {
     allocations: AllocationSelection[];
     method: PaymentMethod;
     externalRef?: string;
+    paperReceipt?: string;
     paymentDate: string;
     notes?: string;
   }) => Promise<{ payment: Payment; queuedOffline: boolean }>;
@@ -420,6 +434,7 @@ export interface CapSavoirContextValue {
     }>;
     method: PaymentMethod;
     externalRef?: string;
+    paperReceipt?: string;
     paymentDate: string;
     notes?: string;
   }) => Promise<{ payments: Payment[]; queuedOffline: boolean }>;
@@ -430,6 +445,29 @@ export interface CapSavoirContextValue {
     kind: ReminderKind;
     summary: string;
   }) => Promise<ParentReminder>;
+  createPaymentPromise: (input: {
+    studentId: string;
+    invoiceId?: string;
+    promisedAmount: number;
+    promisedDate: string;
+    note?: string;
+  }) => Promise<PaymentPromise>;
+  updatePaymentPromise: (input: {
+    promiseId: string;
+    status?: PaymentPromiseStatus;
+    promisedDate?: string;
+    promisedAmount?: number;
+    note?: string;
+    statusNote?: string;
+  }) => Promise<PaymentPromise>;
+  saveStudentDiscount: (input: {
+    studentId: string;
+    discountType: DiscountType;
+    value: number;
+    isActive: boolean;
+    effectiveFromDate: string;
+    reason: string;
+  }) => Promise<StudentDiscount>;
   incrementPaymentPrintCount: (paymentId: string) => Promise<void>;
   recordRefund: (input: {
     paymentId: string;
@@ -471,6 +509,7 @@ export interface CapSavoirContextValue {
     waveTotal: number;
     orangeTotal: number;
     mtnTotal: number;
+    moovTotal?: number;
     transferTotal: number;
     checkTotal: number;
   }) => Promise<CashClosing>;
@@ -582,6 +621,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [prospects, setProspects] = useState<Prospect[]>([]);
   const [prospectFollowUps, setProspectFollowUps] = useState<ProspectFollowUp[]>([]);
   const [parentReminders, setParentReminders] = useState<ParentReminder[]>([]);
+  const [paymentPromises, setPaymentPromises] = useState<PaymentPromise[]>([]);
+  const [paymentPromiseHistory, setPaymentPromiseHistory] = useState<PaymentPromiseHistory[]>([]);
+  const [studentDiscounts, setStudentDiscounts] = useState<StudentDiscount[]>([]);
+  const [studentDiscountHistory, setStudentDiscountHistory] = useState<StudentDiscountHistory[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [backupRecords, setBackupRecords] = useState<BackupRecord[]>([]);
 
@@ -1546,6 +1589,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       'students',
       'invoices',
       'paymentAllocations',
+      'studentDiscounts',
     ];
 
     const markSnapshotLoaded = (key: string) => {
@@ -1691,6 +1735,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     subscribeCol<Prospect>('prospects', setProspects);
     subscribeCol<ProspectFollowUp>('prospectFollowUps', setProspectFollowUps);
     subscribeCol<ParentReminder>('parentReminders', setParentReminders);
+    subscribeCol<PaymentPromise>('paymentPromises', setPaymentPromises);
+    subscribeCol<PaymentPromiseHistory>('paymentPromiseHistory', setPaymentPromiseHistory);
+    subscribeCol<StudentDiscount>('studentDiscounts', setStudentDiscounts);
+    subscribeCol<StudentDiscountHistory>('studentDiscountHistory', setStudentDiscountHistory);
     subscribeCol<AuditLog>('auditLogs', setAuditLogs);
     subscribeCol<BackupRecord>('backupRecords', setBackupRecords);
 
@@ -2090,7 +2138,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const effectiveLeadDays = normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays);
 
   const runBillingGenerationForStudentList = useCallback(
-    async (targetStudents: Student[], currentInvoices: Invoice[]): Promise<number> => {
+    async (
+      targetStudents: Student[],
+      currentInvoices: Invoice[],
+      overrideDiscounts?: StudentDiscount[]
+    ): Promise<number> => {
       if (!deviceId || !user || !auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
       await ensureDeviceRegisteredForWrite();
       if (!auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
@@ -2150,7 +2202,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           tuitionRates,
           rateHistory,
           today,
-          effectiveLeadDays
+          effectiveLeadDays,
+          overrideDiscounts ?? studentDiscounts
         );
         if (drafts.length > 0) {
           const batch = writeBatch(db);
@@ -2227,6 +2280,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       paymentAllocations,
       tuitionRates,
       rateHistory,
+      studentDiscounts,
       effectiveLeadDays,
       ensureDeviceRegisteredForWrite,
       syncStudentStandingFromInvoices,
@@ -4044,6 +4098,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       allocations: AllocationSelection[];
       method: PaymentMethod;
       externalRef?: string;
+      paperReceipt?: string;
       paymentDate: string;
       paymentDateTimeAbidjan: string;
       notes?: string;
@@ -4139,6 +4194,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           refundedAmount: 0,
           method: payload.method,
           externalRef: payload.externalRef?.trim() || undefined,
+          paperReceipt: payload.paperReceipt?.trim().slice(0, 60) || undefined,
           paymentDate: payload.paymentDate,
           paymentDateTimeAbidjan: payload.paymentDateTimeAbidjan,
           printCount: 1,
@@ -4709,6 +4765,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         allocations: AllocationSelection[];
         method: PaymentMethod;
         externalRef?: string;
+        paperReceipt?: string;
         paymentDate: string;
         notes?: string;
       },
@@ -4746,6 +4803,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       });
       const paymentDateTimeAbidjan = getCurrentAbidjanDateTime();
 
+      const normalizedPaperReceipt = input.paperReceipt?.trim().slice(0, 60) || undefined;
       const txPayload = {
         operationId,
         paymentId,
@@ -4756,6 +4814,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         allocations: input.allocations,
         method: input.method,
         externalRef: input.externalRef,
+        paperReceipt: normalizedPaperReceipt,
         paymentDate: input.paymentDate,
         paymentDateTimeAbidjan,
         notes: input.notes,
@@ -4775,6 +4834,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         refundedAmount: 0,
         method: input.method,
         externalRef: input.externalRef?.trim() || undefined,
+        paperReceipt: normalizedPaperReceipt,
         paymentDate: input.paymentDate,
         paymentDateTimeAbidjan,
         printCount: 1,
@@ -4827,6 +4887,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       allocations: AllocationSelection[];
       method: PaymentMethod;
       externalRef?: string;
+      paperReceipt?: string;
       paymentDate: string;
       notes?: string;
     }): Promise<{ payment: Payment; queuedOffline: boolean }> => {
@@ -4845,6 +4906,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }>;
       method: PaymentMethod;
       externalRef?: string;
+      paperReceipt?: string;
       paymentDate: string;
       notes?: string;
     }): Promise<{ payments: Payment[]; queuedOffline: boolean }> => {
@@ -4872,6 +4934,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             allocations: entry.allocations,
             method: input.method,
             externalRef: input.externalRef,
+            paperReceipt: input.paperReceipt,
             paymentDate: input.paymentDate,
             notes: groupedNote,
           },
@@ -5468,6 +5531,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       waveTotal: number;
       orangeTotal: number;
       mtnTotal: number;
+      moovTotal?: number;
       transferTotal: number;
       checkTotal: number;
     }): Promise<CashClosing> => {
@@ -5506,6 +5570,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         waveTotal: input.waveTotal,
         orangeTotal: input.orangeTotal,
         mtnTotal: input.mtnTotal,
+        moovTotal: input.moovTotal ?? 0,
         transferTotal: input.transferTotal,
         checkTotal: input.checkTotal,
         closedBy: user.email!.toLowerCase(),
@@ -5627,6 +5692,351 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
+      ensureDeviceRegisteredForWrite,
+      verifyExpressGate,
+      writeAuditLog,
+    ]
+  );
+
+  // Suivi des promesses de paiement (avec historique immuable des modifications)
+  const createPaymentPromise = useCallback(
+    async (input: {
+      studentId: string;
+      invoiceId?: string;
+      promisedAmount: number;
+      promisedDate: string;
+      note?: string;
+    }): Promise<PaymentPromise> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour enregistrer une promesse de paiement.');
+      }
+      const validated = validatePaymentPromiseInput({
+        promisedAmount: input.promisedAmount,
+        promisedDate: input.promisedDate,
+        note: input.note,
+      });
+
+      await ensureDeviceRegisteredForWrite();
+      await verifyExpressGate();
+
+      const actorEmail = user.email!.toLowerCase();
+      const promiseId = makeId('prom');
+      const histId = makeId('promh');
+
+      const promiseObj: PaymentPromise = {
+        id: promiseId,
+        tenantId: TENANT_ID,
+        studentId: input.studentId,
+        invoiceId: input.invoiceId?.trim() || undefined,
+        promisedAmount: validated.promisedAmount,
+        promisedDate: validated.promisedDate,
+        note: validated.note,
+        status: 'a_venir',
+        createdBy: actorEmail,
+        updatedBy: actorEmail,
+        deviceId,
+      };
+
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'paymentPromises', promiseId),
+        stripUndefined({
+          ...promiseObj,
+          id: undefined,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      batch.set(
+        doc(db, 'paymentPromiseHistory', histId),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          promiseId,
+          studentId: input.studentId,
+          action: 'creation',
+          newStatus: 'a_venir',
+          newDate: validated.promisedDate,
+          newAmount: validated.promisedAmount,
+          note: validated.note,
+          changedBy: actorEmail,
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+
+      await writeAuditLog({
+        actionType: 'CREATE_PAYMENT_PROMISE',
+        targetCollection: 'paymentPromises',
+        targetId: promiseId,
+        summary: `Promesse de paiement (${validated.promisedAmount} FCFA le ${validated.promisedDate}) pour élève ${input.studentId}`,
+      });
+
+      return promiseObj;
+    },
+    [user, deviceId, isOnline, ensureDeviceRegisteredForWrite, verifyExpressGate, writeAuditLog]
+  );
+
+  const updatePaymentPromise = useCallback(
+    async (input: {
+      promiseId: string;
+      status?: PaymentPromiseStatus;
+      promisedDate?: string;
+      promisedAmount?: number;
+      note?: string;
+      statusNote?: string;
+    }): Promise<PaymentPromise> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour modifier une promesse de paiement.');
+      }
+
+      const existing = paymentPromises.find((p) => p.id === input.promiseId);
+      if (!existing) {
+        throw new Error('Promesse de paiement introuvable.');
+      }
+
+      const nextAmountInput =
+        input.promisedAmount !== undefined ? input.promisedAmount : existing.promisedAmount;
+      const nextDateInput =
+        input.promisedDate !== undefined ? input.promisedDate : existing.promisedDate;
+      const nextNoteInput = input.note !== undefined ? input.note : existing.note;
+
+      const validated = validatePaymentPromiseInput({
+        promisedAmount: nextAmountInput,
+        promisedDate: nextDateInput,
+        note: nextNoteInput,
+        statusNote: input.statusNote,
+      });
+
+      const nextStatus: PaymentPromiseStatus = input.status || existing.status;
+      if (
+        nextStatus === existing.status &&
+        validated.promisedDate === existing.promisedDate &&
+        validated.promisedAmount === existing.promisedAmount &&
+        (validated.note || '') === (existing.note || '') &&
+        (validated.statusNote || '') === (existing.statusNote || '')
+      ) {
+        return existing;
+      }
+
+      await ensureDeviceRegisteredForWrite();
+      await verifyExpressGate();
+
+      const actorEmail = user.email!.toLowerCase();
+      const action: PaymentPromiseHistory['action'] =
+        nextStatus !== existing.status ? 'statut' : 'modification';
+
+      const updatedObj: PaymentPromise = {
+        ...existing,
+        promisedAmount: validated.promisedAmount,
+        promisedDate: validated.promisedDate,
+        note: validated.note,
+        status: nextStatus,
+        statusNote: validated.statusNote !== undefined ? validated.statusNote : existing.statusNote,
+        updatedBy: actorEmail,
+        deviceId,
+      };
+
+      const histId = makeId('promh');
+      const batch = writeBatch(db);
+      batch.update(
+        doc(db, 'paymentPromises', existing.id),
+        stripUndefined({
+          promisedAmount: updatedObj.promisedAmount,
+          promisedDate: updatedObj.promisedDate,
+          note: updatedObj.note || '',
+          status: updatedObj.status,
+          statusNote: updatedObj.statusNote || '',
+          updatedBy: actorEmail,
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      batch.set(
+        doc(db, 'paymentPromiseHistory', histId),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          promiseId: existing.id,
+          studentId: existing.studentId,
+          action,
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          previousDate: existing.promisedDate,
+          newDate: validated.promisedDate,
+          previousAmount: existing.promisedAmount,
+          newAmount: validated.promisedAmount,
+          note: validated.statusNote || validated.note,
+          changedBy: actorEmail,
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+
+      await writeAuditLog({
+        actionType: 'UPDATE_PAYMENT_PROMISE',
+        targetCollection: 'paymentPromises',
+        targetId: existing.id,
+        summary: `Promesse ${existing.id} -> ${nextStatus} (${validated.promisedAmount} FCFA le ${validated.promisedDate})`,
+      });
+
+      return updatedObj;
+    },
+    [
+      user,
+      deviceId,
+      isOnline,
+      paymentPromises,
+      ensureDeviceRegisteredForWrite,
+      verifyExpressGate,
+      writeAuditLog,
+    ]
+  );
+
+  // Remises individuelles par élève (strictement non rétroactives : uniquement futures échéances non générées)
+  const saveStudentDiscount = useCallback(
+    async (input: {
+      studentId: string;
+      discountType: DiscountType;
+      value: number;
+      isActive: boolean;
+      effectiveFromDate: string;
+      reason: string;
+    }): Promise<StudentDiscount> => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const actorEmail = (user.email || '').toLowerCase();
+      if (userRole !== 'owner' && actorEmail !== OWNER_EMAIL) {
+        throw new Error('Action réservée au propriétaire.');
+      }
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour configurer une remise individuelle.');
+      }
+
+      const student = students.find((s) => s.id === input.studentId);
+      if (!student) {
+        throw new Error('Élève introuvable.');
+      }
+
+      const referenceBaseAmount = resolveRateForDate(
+        student.level,
+        input.effectiveFromDate,
+        tuitionRates,
+        rateHistory
+      );
+      const validated = validateStudentDiscountInput({
+        discountType: input.discountType,
+        value: input.value,
+        effectiveFromDate: input.effectiveFromDate,
+        reason: input.reason,
+        referenceBaseAmount,
+      });
+
+      await ensureDeviceRegisteredForWrite();
+      await verifyExpressGate();
+
+      const discountId = `disc_${student.id}`;
+      const existing = studentDiscounts.find(
+        (d) => d.id === discountId || d.studentId === student.id
+      );
+
+      let action: StudentDiscountHistory['action'] = 'creation';
+      if (existing) {
+        if (existing.isActive && !input.isActive) {
+          action = 'desactivation';
+        } else if (!existing.isActive && input.isActive) {
+          action = 'reactivation';
+        } else {
+          action = 'modification';
+        }
+      }
+
+      const discountObj: StudentDiscount = {
+        id: existing?.id || discountId,
+        tenantId: TENANT_ID,
+        studentId: student.id,
+        discountType: validated.discountType,
+        value: validated.value,
+        isActive: Boolean(input.isActive),
+        effectiveFromDate: validated.effectiveFromDate,
+        reason: validated.reason,
+        updatedBy: actorEmail,
+        deviceId,
+      };
+
+      const histId = makeId('disch');
+      const batch = writeBatch(db);
+      const discRef = doc(db, 'studentDiscounts', discountObj.id);
+      if (existing) {
+        batch.update(
+          discRef,
+          stripUndefined({
+            discountType: discountObj.discountType,
+            value: discountObj.value,
+            isActive: discountObj.isActive,
+            effectiveFromDate: discountObj.effectiveFromDate,
+            reason: discountObj.reason,
+            updatedBy: actorEmail,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else {
+        batch.set(
+          discRef,
+          stripUndefined({
+            ...discountObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      batch.set(
+        doc(db, 'studentDiscountHistory', histId),
+        stripUndefined({
+          tenantId: TENANT_ID,
+          discountId: discountObj.id,
+          studentId: student.id,
+          action,
+          discountType: discountObj.discountType,
+          previousValue: existing?.value,
+          newValue: discountObj.value,
+          isActive: discountObj.isActive,
+          effectiveFromDate: discountObj.effectiveFromDate,
+          reason: discountObj.reason,
+          changedBy: actorEmail,
+          deviceId,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+
+      await writeAuditLog({
+        actionType: 'SAVE_STUDENT_DISCOUNT',
+        targetCollection: 'studentDiscounts',
+        targetId: discountObj.id,
+        summary: `Remise ${discountObj.isActive ? 'active' : 'inactive'} (${
+          discountObj.discountType === 'pourcentage'
+            ? `${discountObj.value}%`
+            : `${discountObj.value} FCFA`
+        }) dès ${discountObj.effectiveFromDate} pour ${student.firstName} ${student.lastName}`,
+        details: validated.reason,
+      });
+
+      return discountObj;
+    },
+    [
+      user,
+      userRole,
+      deviceId,
+      isOnline,
+      students,
+      tuitionRates,
+      rateHistory,
+      studentDiscounts,
       ensureDeviceRegisteredForWrite,
       verifyExpressGate,
       writeAuditLog,
@@ -6211,6 +6621,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       prospects: cleanList(prospects),
       prospectFollowUps: cleanList(prospectFollowUps),
       parentReminders: cleanList(parentReminders),
+      paymentPromises: cleanList(paymentPromises),
+      paymentPromiseHistory: cleanList(paymentPromiseHistory),
+      studentDiscounts: cleanList(studentDiscounts),
+      studentDiscountHistory: cleanList(studentDiscountHistory),
     };
   }, [
     centerSettings,
@@ -6238,6 +6652,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     prospects,
     prospectFollowUps,
     parentReminders,
+    paymentPromises,
+    paymentPromiseHistory,
+    studentDiscounts,
+    studentDiscountHistory,
   ]);
 
   const executeDriveBackupWithToken = useCallback(
@@ -6477,6 +6895,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'cashClosings',
         'prospectFollowUps',
         'parentReminders',
+        'paymentPromiseHistory',
+        'studentDiscountHistory',
       ]);
 
       const mutableCollectionsMap: Record<string, string> = {
@@ -6491,6 +6911,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         expenses: 'expenses',
         otherRevenues: 'otherRevenues',
         prospects: 'prospects',
+        paymentPromises: 'paymentPromises',
+        studentDiscounts: 'studentDiscounts',
       };
 
       let insertedCount = 0;
@@ -6825,6 +7247,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'prospects',
         'prospectFollowUps',
         'parentReminders',
+        'paymentPromises',
+        'paymentPromiseHistory',
+        'studentDiscounts',
+        'studentDiscountHistory',
       ] as const;
 
       const restoredSessionsStatus = new Map<string, string>(
@@ -7042,6 +7468,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         allocations: AllocationSelection[];
         method: PaymentMethod;
         externalRef?: string;
+        paperReceipt?: string;
         paymentDate: string;
         paymentDateTimeAbidjan: string;
         notes?: string;
@@ -7147,6 +7574,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         refundedAmount: 0,
         method: p.method,
         externalRef: p.externalRef,
+        paperReceipt: p.paperReceipt?.trim().slice(0, 60) || undefined,
         paymentDate: p.paymentDate,
         paymentDateTimeAbidjan: p.paymentDateTimeAbidjan,
         printCount: 1,
@@ -7281,6 +7709,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       'prospectFollowUps',
       'prospects',
       'parentReminders',
+      'paymentPromiseHistory',
+      'paymentPromises',
+      'studentDiscountHistory',
+      'studentDiscounts',
       'groupAssignments',
       'groupScheduleHistory',
       'students',
@@ -7407,6 +7839,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'studentCredits',
         'groupAssignments',
         'parentReminders',
+        'paymentPromiseHistory',
+        'paymentPromises',
+        'studentDiscountHistory',
+        'studentDiscounts',
       ] as const;
 
       const childRefsToDelete: Array<ReturnType<typeof doc>> = [];
@@ -7589,6 +8025,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     prospects,
     prospectFollowUps,
     parentReminders: mergedParentReminders,
+    paymentPromises,
+    paymentPromiseHistory,
+    studentDiscounts,
+    studentDiscountHistory,
     auditLogs,
     backupRecords,
     offlineQueue,
@@ -7618,6 +8058,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     recordPayment,
     recordFamilyGroupedPayment,
     recordParentReminder,
+    createPaymentPromise,
+    updatePaymentPromise,
+    saveStudentDiscount,
     incrementPaymentPrintCount,
     recordRefund,
     recordExpense,

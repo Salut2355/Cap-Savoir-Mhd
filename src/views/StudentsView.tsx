@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Search,
@@ -19,6 +19,7 @@ import {
   ArrowLeft,
   Users,
   CheckCircle2,
+  Percent,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -28,7 +29,13 @@ import {
   getStudentFamilyKey,
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
+  resolveActiveDiscountForDate,
+  resolveRateForDate,
 } from '../engine/billingEngine';
+import {
+  getEffectivePromiseStatus,
+  PAYMENT_PROMISE_STATUS_LABELS,
+} from '../engine/financeEngine';
 import {
   getDisplayedGroupOccupancy,
   getEffectiveGroupCapacity,
@@ -39,6 +46,8 @@ import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   ACADEMIC_LEVELS,
   type AcademicLevel,
+  type DiscountType,
+  type PaymentPromiseStatus,
   type ReminderChannel,
   type ReminderKind,
   type Student,
@@ -85,11 +94,24 @@ function getInitials(firstName: string, lastName: string): string {
   return `${a}${b}` || 'CS';
 }
 
-interface StudentsViewProps {
-  onOpenPaymentForStudent?: (studentId: string) => void;
+export interface StudentsPreset {
+  studentId?: string | null;
+  search?: string;
+  scope?: 'actifs' | 'a_signaler' | 'tous' | 'impayes' | 'archives';
+  nonce: number;
 }
 
-export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStudent }) => {
+interface StudentsViewProps {
+  onOpenPaymentForStudent?: (studentId: string) => void;
+  preset?: StudentsPreset | null;
+  onConsumePreset?: () => void;
+}
+
+export const StudentsView: React.FC<StudentsViewProps> = ({
+  onOpenPaymentForStudent,
+  preset,
+  onConsumePreset,
+}) => {
   const {
     user,
     userRole,
@@ -101,6 +123,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     attendances,
     groupAssignments,
     parentReminders,
+    paymentPromises,
+    paymentPromiseHistory,
+    studentDiscounts,
+    studentDiscountHistory,
     tuitionRates,
     rateHistory,
     centerSettings,
@@ -110,6 +136,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
     toggleStudentArchive,
     deleteTestStudentCascade,
     recordParentReminder,
+    createPaymentPromise,
+    updatePaymentPromise,
+    saveStudentDiscount,
   } = useCapSavoir();
 
   const isPrimaryOwner = user?.email?.toLowerCase() === 'mb853724@gmail.com';
@@ -129,6 +158,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [dossierTab, setDossierTab] = useState<'infos' | 'finances' | 'presences'>('infos');
+
+  useEffect(() => {
+    if (!preset) return;
+    if (preset.scope) {
+      setFilterScope(preset.scope);
+    } else if (preset.studentId) {
+      setFilterScope('tous');
+    }
+    if (typeof preset.search === 'string') {
+      setSearch(preset.search);
+    }
+    if (preset.studentId) {
+      setSelectedStudentId(preset.studentId);
+      setDossierTab('infos');
+    }
+    onConsumePreset?.();
+  }, [preset?.nonce]);
 
   // Form states
   const [firstName, setFirstName] = useState('');
@@ -179,6 +225,26 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   const [remSummary, setRemSummary] = useState('');
   const [remSaving, setRemSaving] = useState(false);
   const [remFeedback, setRemFeedback] = useState<string | null>(null);
+
+  // Payment promises inline form in dossier finances
+  const [promAmount, setPromAmount] = useState<number>(0);
+  const [promDate, setPromDate] = useState<string>(today);
+  const [promNote, setPromNote] = useState<string>('');
+  const [promSaving, setPromSaving] = useState(false);
+  const [promFeedback, setPromFeedback] = useState<string | null>(null);
+  const [editingPromiseId, setEditingPromiseId] = useState<string | null>(null);
+  const [editPromAmount, setEditPromAmount] = useState<number>(0);
+  const [editPromDate, setEditPromDate] = useState<string>(today);
+  const [editPromNote, setEditPromNote] = useState<string>('');
+  const [openPromHistoryId, setOpenPromHistoryId] = useState<string | null>(null);
+
+  // Student individual discount form (owner only, future non-generated invoices only)
+  const [discType, setDiscType] = useState<DiscountType>('pourcentage');
+  const [discValue, setDiscValue] = useState<number>(10);
+  const [discEffectiveDate, setDiscEffectiveDate] = useState<string>(today);
+  const [discReason, setDiscReason] = useState<string>('');
+  const [discSaving, setDiscSaving] = useState(false);
+  const [discFeedback, setDiscFeedback] = useState<string | null>(null);
 
   const groupById = useMemo(
     () => new Map(groups.map((g) => [g.id, g])),
@@ -247,6 +313,23 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
   }, [students, filterScope, filterGroupId, filterLevel, search, standingByStudentId, today]);
 
   const selectedStudent = students.find((s) => s.id === selectedStudentId) || null;
+
+  useEffect(() => {
+    setDiscFeedback(null);
+    if (!selectedStudentId) return;
+    const existingDisc = studentDiscounts.find((d) => d.studentId === selectedStudentId);
+    if (existingDisc) {
+      setDiscType(existingDisc.discountType);
+      setDiscValue(existingDisc.value);
+      setDiscEffectiveDate(existingDisc.effectiveFromDate);
+      setDiscReason(existingDisc.reason);
+    } else {
+      setDiscType('pourcentage');
+      setDiscValue(10);
+      setDiscEffectiveDate(today);
+      setDiscReason('');
+    }
+  }, [selectedStudentId, studentDiscounts, today]);
 
   const selectedFamilySiblings = useMemo(() => {
     if (!selectedStudent) return [];
@@ -657,6 +740,96 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
       setRemFeedback(err instanceof Error ? err.message : 'Impossible de journaliser la relance.');
     } finally {
       setRemSaving(false);
+    }
+  };
+
+  const handleSaveStudentPromise = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudent || promSaving) return;
+    setPromFeedback(null);
+    setPromSaving(true);
+    try {
+      const stStanding = standingByStudentId.get(selectedStudent.id);
+      await createPaymentPromise({
+        studentId: selectedStudent.id,
+        invoiceId: stStanding?.unpaidInvoices[0]?.id,
+        promisedAmount: promAmount,
+        promisedDate: promDate,
+        note: promNote,
+      });
+      setPromNote('');
+      setPromAmount(0);
+      setPromFeedback('Promesse de paiement enregistrée.');
+    } catch (err) {
+      setPromFeedback(err instanceof Error ? err.message : 'Impossible d’enregistrer la promesse.');
+    } finally {
+      setPromSaving(false);
+    }
+  };
+
+  const handleUpdateStudentPromiseStatus = async (
+    promiseId: string,
+    nextStatus: PaymentPromiseStatus
+  ) => {
+    setPromFeedback(null);
+    setPromSaving(true);
+    try {
+      await updatePaymentPromise({ promiseId, status: nextStatus });
+      setPromFeedback(`Statut mis à jour : ${PAYMENT_PROMISE_STATUS_LABELS[nextStatus]}.`);
+    } catch (err) {
+      setPromFeedback(err instanceof Error ? err.message : 'Impossible de modifier la promesse.');
+    } finally {
+      setPromSaving(false);
+    }
+  };
+
+  const handleSaveStudentRescheduledPromise = async (promiseId: string) => {
+    if (promSaving) return;
+    setPromFeedback(null);
+    setPromSaving(true);
+    try {
+      await updatePaymentPromise({
+        promiseId,
+        status: 'a_venir',
+        promisedAmount: editPromAmount,
+        promisedDate: editPromDate,
+        note: editPromNote,
+      });
+      setEditingPromiseId(null);
+      setPromFeedback(`Promesse reportée au ${formatDateFr(editPromDate)}.`);
+    } catch (err) {
+      setPromFeedback(err instanceof Error ? err.message : 'Impossible de reporter la promesse.');
+    } finally {
+      setPromSaving(false);
+    }
+  };
+
+  const handleSaveStudentDiscountForm = async (
+    e: React.FormEvent,
+    targetActive: boolean
+  ) => {
+    e.preventDefault();
+    if (!selectedStudent || discSaving) return;
+    setDiscFeedback(null);
+    setDiscSaving(true);
+    try {
+      await saveStudentDiscount({
+        studentId: selectedStudent.id,
+        discountType: discType,
+        value: discValue,
+        isActive: targetActive,
+        effectiveFromDate: discEffectiveDate,
+        reason: discReason,
+      });
+      setDiscFeedback(
+        targetActive
+          ? 'Remise individuelle enregistrée pour les futures échéances non générées.'
+          : 'Remise individuelle désactivée pour les prochaines échéances.'
+      );
+    } catch (err) {
+      setDiscFeedback(err instanceof Error ? err.message : 'Erreur lors de la mise à jour de la remise.');
+    } finally {
+      setDiscSaving(false);
     }
   };
 
@@ -1185,11 +1358,36 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                   tuitionRates,
                   rateHistory,
                   today,
-                  leadDays
+                  leadDays,
+                  studentDiscounts
                 );
+                const currentDiscount =
+                  studentDiscounts.find((d) => d.studentId === selectedStudent.id) || null;
+                const nextCycleBaseRate = upcomingCycle
+                  ? resolveRateForDate(
+                      selectedStudent.level,
+                      upcomingCycle.cycleStartDate,
+                      tuitionRates,
+                      rateHistory
+                    )
+                  : null;
+                const nextCycleActiveDiscount = upcomingCycle
+                  ? resolveActiveDiscountForDate(
+                      selectedStudent.id,
+                      upcomingCycle.cycleStartDate,
+                      studentDiscounts
+                    )
+                  : null;
+                const discountHistList = studentDiscountHistory
+                  .filter((h) => h.studentId === selectedStudent.id)
+                  .slice()
+                  .reverse();
                 const studentReminders = parentReminders
                   .filter((r) => r.studentId === selectedStudent.id)
                   .sort((a, b) => b.reminderDateTimeAbidjan.localeCompare(a.reminderDateTimeAbidjan));
+                const studentPromises = paymentPromises
+                  .filter((p) => p.studentId === selectedStudent.id)
+                  .sort((a, b) => b.promisedDate.localeCompare(a.promisedDate));
                 const combinedFamilyDue = [selectedStudent, ...selectedFamilySiblings].reduce(
                   (acc, m) => acc + (standingByStudentId.get(m.id)?.totalBalanceDue || 0),
                   0
@@ -1305,6 +1503,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                           {upcomingCycle.daysUntilTrigger} j) pour fin de cycle le{' '}
                           <strong className="text-[#172B46]">{formatDateFr(upcomingCycle.dueDate)}</strong> ·{' '}
                           {formatFCFA(upcomingCycle.amountDue)}
+                          {nextCycleActiveDiscount && nextCycleBaseRate && nextCycleBaseRate > upcomingCycle.amountDue && (
+                            <span className="text-[#27856F] font-semibold">
+                              {' '}
+                              (tarif {formatFCFA(nextCycleBaseRate)} avec remise)
+                            </span>
+                          )}
                         </p>
                       </div>
                     )}
@@ -1376,6 +1580,308 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ onOpenPaymentForStud
                             </span>
                           </div>
                         ))}
+                    </div>
+
+                    {/* Promesses de paiement */}
+                    <div className="pt-2 border-t border-[#172B46]/10 space-y-2">
+                      <p className="font-semibold text-[#172B46]">
+                        Promesses de paiement ({studentPromises.length})
+                      </p>
+                      <form onSubmit={handleSaveStudentPromise} className="grid grid-cols-2 gap-2">
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          value={promAmount || ''}
+                          onChange={(e) => setPromAmount(Number(e.target.value))}
+                          placeholder={
+                            (stStanding?.totalBalanceDue || 0) > 0
+                              ? `Montant (dû ${stStanding?.totalBalanceDue})`
+                              : 'Montant (FCFA)'
+                          }
+                          className="cs-input min-h-[44px] px-2.5 text-xs tabular-nums"
+                        />
+                        <input
+                          type="date"
+                          required
+                          value={promDate}
+                          onChange={(e) => setPromDate(e.target.value)}
+                          className="cs-input min-h-[44px] px-2.5 text-xs"
+                        />
+                        <input
+                          value={promNote}
+                          onChange={(e) => setPromNote(e.target.value)}
+                          placeholder="Note facultative (ex. Règlement prévu fin de semaine)"
+                          className="cs-input col-span-2 min-h-[44px] px-3 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={promSaving || promAmount < 1}
+                          className="cs-btn-primary col-span-2 min-h-[44px] px-3"
+                        >
+                          {promSaving ? 'Enregistrement...' : 'Enregistrer la promesse'}
+                        </button>
+                      </form>
+                      {promFeedback && (
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            /impossible|erreur/i.test(promFeedback) ? 'text-rose-700' : 'text-[#27856F]'
+                          }`}
+                        >
+                          {promFeedback}
+                        </p>
+                      )}
+                      {studentPromises.length > 0 && (
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                          {studentPromises.map((pr) => {
+                            const effStatus = getEffectivePromiseStatus(pr, today);
+                            const histList = paymentPromiseHistory.filter((h) => h.promiseId === pr.id);
+                            const isEditingThis = editingPromiseId === pr.id;
+                            const isHistOpen = openPromHistoryId === pr.id;
+                            return (
+                              <div key={pr.id} className="cs-inset px-3 py-2 space-y-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <span className="font-bold text-[#172B46] tabular-nums">
+                                      {formatDateFr(pr.promisedDate)} · {formatFCFA(pr.promisedAmount)}
+                                    </span>
+                                    <span
+                                      className={`ml-2 font-semibold ${
+                                        effStatus === 'echue'
+                                          ? 'text-rose-700'
+                                          : effStatus === 'respectee'
+                                            ? 'text-[#27856F]'
+                                            : effStatus === 'annulee'
+                                              ? 'text-[#29445F]/70'
+                                              : 'text-[#c85e1b]'
+                                      }`}
+                                    >
+                                      {PAYMENT_PROMISE_STATUS_LABELS[effStatus]}
+                                    </span>
+                                    {pr.note && <p className="text-[#29445F] mt-0.5">{pr.note}</p>}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1">
+                                    {(effStatus === 'a_venir' || effStatus === 'echue') && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={promSaving}
+                                          onClick={() => handleUpdateStudentPromiseStatus(pr.id, 'respectee')}
+                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-[#27856F]"
+                                        >
+                                          Respectée
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (isEditingThis) {
+                                              setEditingPromiseId(null);
+                                            } else {
+                                              setEditingPromiseId(pr.id);
+                                              setEditPromAmount(pr.promisedAmount);
+                                              setEditPromDate(pr.promisedDate);
+                                              setEditPromNote(pr.note || '');
+                                            }
+                                          }}
+                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px]"
+                                        >
+                                          Reporter
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={promSaving}
+                                          onClick={() => handleUpdateStudentPromiseStatus(pr.id, 'annulee')}
+                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-rose-700"
+                                        >
+                                          Annuler
+                                        </button>
+                                      </>
+                                    )}
+                                    {histList.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setOpenPromHistoryId(isHistOpen ? null : pr.id)}
+                                        className="cs-btn-secondary min-h-[32px] px-2 text-[11px]"
+                                      >
+                                        Historique ({histList.length})
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                {isEditingThis && (
+                                  <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-200">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      value={editPromAmount || ''}
+                                      onChange={(e) => setEditPromAmount(Number(e.target.value))}
+                                      className="cs-input min-h-[36px] px-2 text-xs tabular-nums"
+                                    />
+                                    <input
+                                      type="date"
+                                      value={editPromDate}
+                                      onChange={(e) => setEditPromDate(e.target.value)}
+                                      className="cs-input min-h-[36px] px-2 text-xs"
+                                    />
+                                    <input
+                                      value={editPromNote}
+                                      onChange={(e) => setEditPromNote(e.target.value)}
+                                      placeholder="Note"
+                                      className="cs-input col-span-2 min-h-[36px] px-2 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={promSaving || editPromAmount < 1 || !editPromDate}
+                                      onClick={() => handleSaveStudentRescheduledPromise(pr.id)}
+                                      className="cs-btn-primary col-span-2 min-h-[36px] px-2 text-xs"
+                                    >
+                                      Valider le report
+                                    </button>
+                                  </div>
+                                )}
+                                {isHistOpen && histList.length > 0 && (
+                                  <div className="pt-1.5 border-t border-slate-200 space-y-1 text-[11px] text-[#29445F]">
+                                    {histList.map((h) => (
+                                      <div key={h.id}>
+                                        <strong className="text-[#172B46]">{h.action}</strong> ·{' '}
+                                        {PAYMENT_PROMISE_STATUS_LABELS[h.newStatus]} ·{' '}
+                                        {formatFCFA(h.newAmount)} le {formatDateFr(h.newDate)}
+                                        {h.note ? ` (${h.note})` : ''}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Remise individuelle (futures échéances uniquement) */}
+                    <div className="pt-2 border-t border-[#172B46]/10 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-[#172B46] inline-flex items-center gap-1.5">
+                          <Percent className="w-3.5 h-3.5 text-[#27856F]" />
+                          Remise individuelle
+                        </p>
+                        {currentDiscount && (
+                          <span
+                            className={`text-[11px] font-bold ${
+                              currentDiscount.isActive ? 'text-[#27856F]' : 'text-[#29445F]/70'
+                            }`}
+                          >
+                            {currentDiscount.isActive
+                              ? `Active (${
+                                  currentDiscount.discountType === 'pourcentage'
+                                    ? `${currentDiscount.value}%`
+                                    : formatFCFA(currentDiscount.value)
+                                } dès ${formatDateFr(currentDiscount.effectiveFromDate)})`
+                              : 'Désactivée'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#29445F] bg-[#EEF4F8] rounded-lg px-2.5 py-1.5">
+                        S’applique uniquement aux futures échéances non encore générées (aucune modification rétroactive des factures existantes).
+                      </p>
+
+                      {isOwner ? (
+                        <form
+                          onSubmit={(e) => handleSaveStudentDiscountForm(e, true)}
+                          className="grid grid-cols-2 gap-2"
+                        >
+                          <select
+                            value={discType}
+                            onChange={(e) => setDiscType(e.target.value as DiscountType)}
+                            className="cs-input min-h-[40px] px-2.5 text-xs"
+                          >
+                            <option value="pourcentage">Pourcentage (%)</option>
+                            <option value="montant_fixe">Montant fixe (FCFA)</option>
+                          </select>
+                          <input
+                            type="number"
+                            required
+                            min={discType === 'pourcentage' ? 1 : 100}
+                            max={discType === 'pourcentage' ? 95 : 500000}
+                            value={discValue || ''}
+                            onChange={(e) => setDiscValue(Number(e.target.value))}
+                            placeholder={discType === 'pourcentage' ? 'Ex. 20 (%)' : 'Ex. 2000 FCFA'}
+                            className="cs-input min-h-[40px] px-2.5 text-xs tabular-nums"
+                          />
+                          <div className="col-span-2">
+                            <label className="block text-[11px] font-medium text-[#29445F] mb-1">
+                              Applicable aux cycles démarrant à partir du
+                            </label>
+                            <input
+                              type="date"
+                              required
+                              value={discEffectiveDate}
+                              onChange={(e) => setDiscEffectiveDate(e.target.value)}
+                              className="cs-input w-full min-h-[40px] px-2.5 text-xs"
+                            />
+                          </div>
+                          <input
+                            required
+                            value={discReason}
+                            onChange={(e) => setDiscReason(e.target.value)}
+                            placeholder="Motif obligatoire (ex. Bourse sociale / Fratrie 3e enfant)"
+                            className="cs-input col-span-2 min-h-[40px] px-2.5 text-xs"
+                          />
+                          <div className="col-span-2 flex flex-wrap gap-2">
+                            <button
+                              type="submit"
+                              disabled={discSaving || discReason.trim().length < 3}
+                              className="cs-btn-primary flex-1 min-h-[40px] px-3 text-xs"
+                            >
+                              {discSaving
+                                ? 'Enregistrement...'
+                                : currentDiscount?.isActive
+                                  ? 'Mettre à jour la remise'
+                                  : 'Activer la remise'}
+                            </button>
+                            {currentDiscount?.isActive && (
+                              <button
+                                type="button"
+                                disabled={discSaving || discReason.trim().length < 3}
+                                onClick={(e) => handleSaveStudentDiscountForm(e, false)}
+                                className="cs-btn-secondary min-h-[40px] px-3 text-xs text-rose-700"
+                              >
+                                Désactiver
+                              </button>
+                            )}
+                          </div>
+                        </form>
+                      ) : (
+                        <p className="text-[11px] text-[#29445F]">
+                          Seul le propriétaire peut créer ou modifier une remise individuelle.
+                        </p>
+                      )}
+
+                      {discFeedback && (
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            /erreur|invalide|dépasser|propriétaire/i.test(discFeedback)
+                              ? 'text-rose-700'
+                              : 'text-[#27856F]'
+                          }`}
+                        >
+                          {discFeedback}
+                        </p>
+                      )}
+
+                      {discountHistList.length > 0 && (
+                        <div className="space-y-1 max-h-28 overflow-y-auto pt-1">
+                          {discountHistList.map((h) => (
+                            <div key={h.id} className="cs-inset px-2.5 py-1.5 text-[11px] text-[#29445F]">
+                              <span className="font-semibold text-[#172B46]">{h.action}</span> ·{' '}
+                              {h.discountType === 'pourcentage'
+                                ? `${h.newValue}%`
+                                : formatFCFA(h.newValue)}{' '}
+                              (dès {formatDateFr(h.effectiveFromDate)}) · {h.reason}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Journal des relances parents */}

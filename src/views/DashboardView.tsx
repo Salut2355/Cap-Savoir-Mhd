@@ -4,6 +4,7 @@ import {
   HardDrive,
   Users,
   CalendarCheck,
+  CalendarClock,
   PhoneCall,
   ArrowUpRight,
   BellRing,
@@ -19,8 +20,16 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
-import { computeCollectionRatePercent, computeFinancialReport } from '../engine/financeEngine';
-import { computeAttendanceStats, isAbandonedProspectStage } from '../engine/groupEngine';
+import {
+  computeCollectionRatePercent,
+  computeFinancialReport,
+  getEffectivePromiseStatus,
+} from '../engine/financeEngine';
+import {
+  computeAttendanceStats,
+  findUnmarkedSessionsForDate,
+  isAbandonedProspectStage,
+} from '../engine/groupEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
 import { ACADEMIC_LEVELS } from '../types/domain';
@@ -32,26 +41,33 @@ interface DashboardViewProps {
   onNavigate: (tab: WorkspaceTab) => void;
   onOpenPaymentForStudent?: (studentId: string) => void;
   onOpenApproachingSignals?: () => void;
+  onOpenPromises?: () => void;
+  onOpenAttendanceSession?: (date: string, groupId: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenPaymentForStudent,
   onOpenApproachingSignals,
+  onOpenPromises,
+  onOpenAttendanceSession,
 }) => {
   const {
     students,
     groups,
+    groupScheduleHistory,
     sessions,
     attendances,
     invoices,
     payments,
+    paymentPromises,
     refunds,
     expenses,
     otherRevenues,
     prospects,
     tuitionRates,
     rateHistory,
+    studentDiscounts,
     centerSettings,
     driveTokenActive,
     backupInProgress,
@@ -130,6 +146,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [attendances, today]
   );
 
+  const unmarkedSessionsToday = useMemo(
+    () =>
+      findUnmarkedSessionsForDate({
+        date: today,
+        groups,
+        groupScheduleHistory,
+        sessions,
+        attendances,
+        students,
+      }),
+    [today, groups, groupScheduleHistory, sessions, attendances, students]
+  );
+
   const followUpsDue = useMemo(
     () =>
       prospects.filter(
@@ -176,7 +205,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             tuitionRates,
             rateHistory,
             today,
-            leadDays
+            leadDays,
+            studentDiscounts
           ),
         }))
         .filter(
@@ -184,7 +214,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Boolean(x.nextCycle && x.nextCycle.daysUntilTrigger <= 7)
         )
         .sort((a, b) => a.nextCycle.triggerDate.localeCompare(b.nextCycle.triggerDate)),
-    [activeStudents, invoicesByStudentId, tuitionRates, rateHistory, today, leadDays]
+    [activeStudents, invoicesByStudentId, tuitionRates, rateHistory, studentDiscounts, today, leadDays]
   );
 
   const upcoming7DaysTotal = useMemo(
@@ -236,9 +266,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const promisesDueOrOverdue = useMemo(
+    () =>
+      paymentPromises
+        .filter((p) => {
+          const eff = getEffectivePromiseStatus(p, today);
+          return eff === 'echue' || (eff === 'a_venir' && p.promisedDate === today);
+        })
+        .sort((a, b) => a.promisedDate.localeCompare(b.promisedDate)),
+    [paymentPromises, today]
+  );
+
   const collectionRatePct = computeCollectionRatePercent(monthReport);
   const hasPriorities =
+    unmarkedSessionsToday.length > 0 ||
     approachingRows.length > 0 ||
+    promisesDueOrOverdue.length > 0 ||
     lateStudents.length > 0 ||
     suspendedStudents.length > 0 ||
     followUpsDue.length > 0 ||
@@ -398,6 +441,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             />
           ) : (
             <div className="divide-y divide-slate-100">
+              {unmarkedSessionsToday.map((alert) => (
+                <div
+                  key={`unmarked:${alert.group.id}:${alert.date}`}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F28A45]/6"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#F28A45]/18 text-[#c85e1b] flex items-center justify-center shrink-0">
+                      <CalendarClock className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#172B46] truncate">
+                        Séance non pointée · {alert.group.code} ({alert.startTime}–{alert.endTime})
+                      </p>
+                      <p className="text-xs text-[#29445F] tabular-nums mt-0.5">
+                        {alert.unmarkedCount} / {alert.totalStudents} élève(s) sans pointage aujourd’hui
+                        {!alert.sessionExists ? ' · À ouvrir' : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenAttendanceSession
+                        ? onOpenAttendanceSession(alert.date, alert.group.id)
+                        : onNavigate('presences')
+                    }
+                    className="cs-btn-primary min-h-[38px] px-3.5 text-xs shrink-0 self-start sm:self-center"
+                  >
+                    Faire l’appel
+                  </button>
+                </div>
+              ))}
+
               {approachingRows.slice(0, 3).map((row) => {
                 const waHref = buildWhatsAppUrl(row.student.guardianPhone, buildPreDueMessage(row));
                 const initials =
@@ -463,6 +539,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     Voir les {approachingRows.length} échéances J-{leadDays} →
                   </button>
                 </div>
+              )}
+
+              {promisesDueOrOverdue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => (onOpenPromises ? onOpenPromises() : onNavigate('finances'))}
+                  className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#F28A45]/15 text-[#c85e1b] flex items-center justify-center shrink-0">
+                      <CalendarClock className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-[#172B46]">Promesses de paiement à suivre</p>
+                      <p className="text-xs text-[#29445F] tabular-nums">
+                        {promisesDueOrOverdue.length} promesse(s) attendue(s) ou échue(s) ·{' '}
+                        {formatFCFA(
+                          promisesDueOrOverdue.reduce((acc, p) => acc + p.promisedAmount, 0)
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#29445F] shrink-0" />
+                </button>
               )}
 
               {(lateStudents.length > 0 || suspendedStudents.length > 0) && (

@@ -1,9 +1,10 @@
-import React, { useState, type ReactNode } from 'react';
+import React, { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   LayoutDashboard,
   Users,
   Layers,
   CalendarCheck,
+  CalendarClock,
   Wallet,
   UserPlus,
   BarChart3,
@@ -13,14 +14,21 @@ import {
   RefreshCw,
   Lock,
   LogOut,
-  AlertTriangle,
   MoreHorizontal,
   X,
   BellRing,
+  Search,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  formatAbidjanHeaderClock,
+  getCurrentAbidjanDate,
+  syncServerAbidjanTime,
+} from '../engine/abidjanDate';
 import { isInvoiceApproachingDue, normalizePreBillingLeadDays } from '../engine/billingEngine';
+import { findUnmarkedSessionsForDate } from '../engine/groupEngine';
+import type { GlobalSearchResult } from '../engine/globalSearch';
+import { GlobalSearchModal } from './GlobalSearchModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BannerAlert } from './ui/BannerAlert';
 
@@ -59,6 +67,8 @@ interface AppShellProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   onOpenSyncModal: () => void;
   onOpenApproachingSignals?: () => void;
+  onOpenAttendanceSession?: (date: string, groupId: string) => void;
+  onGlobalSearchNavigate?: (result: GlobalSearchResult) => void;
   children: ReactNode;
 }
 
@@ -67,11 +77,18 @@ export const AppShell: React.FC<AppShellProps> = ({
   onSelectTab,
   onOpenSyncModal,
   onOpenApproachingSignals,
+  onOpenAttendanceSession,
+  onGlobalSearchNavigate,
   children,
 }) => {
   const {
     user,
     centerSettings,
+    students,
+    groups,
+    groupScheduleHistory,
+    sessions,
+    attendances,
     invoices,
     lastBillingSignal,
     dismissBillingSignal,
@@ -86,10 +103,60 @@ export const AppShell: React.FC<AppShellProps> = ({
     signOutUser,
   } = useCapSavoir();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [clockText, setClockText] = useState(() => formatAbidjanHeaderClock());
+
+  useEffect(() => {
+    let active = true;
+    const doSync = () => {
+      void syncServerAbidjanTime().then((ok) => {
+        if (ok && active) {
+          setClockText(formatAbidjanHeaderClock());
+        }
+      });
+    };
+    doSync();
+    const onOnline = () => doSync();
+    window.addEventListener('online', onOnline);
+    const syncTimer = window.setInterval(doSync, 300_000);
+    const clockTimer = window.setInterval(() => {
+      if (active) setClockText(formatAbidjanHeaderClock());
+    }, 30_000);
+
+    return () => {
+      active = false;
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(syncTimer);
+      window.clearInterval(clockTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const today = getCurrentAbidjanDate();
   const leadDays = normalizePreBillingLeadDays(centerSettings?.preBillingLeadDays);
   const approachingCount = invoices.filter((inv) => isInvoiceApproachingDue(inv, today)).length;
+  const unmarkedToday = useMemo(
+    () =>
+      findUnmarkedSessionsForDate({
+        date: today,
+        groups,
+        groupScheduleHistory,
+        sessions,
+        attendances,
+        students,
+      }),
+    [today, groups, groupScheduleHistory, sessions, attendances, students]
+  );
   const conflictCount = offlineQueue.filter((o) => o.status === 'conflict').length;
   const pendingCount = offlineQueue.length;
   const activeItem = NAV_ITEMS.find((i) => i.id === activeTab);
@@ -129,6 +196,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                 J-{leadDays} · {approachingCount}
               </span>
             )}
+            {item.id === 'presences' && unmarkedToday.length > 0 && (
+              <span
+                className="text-[11px] font-bold text-[#F28A45] tabular-nums whitespace-nowrap shrink-0"
+                title={`${unmarkedToday.length} séance(s) à pointer aujourd’hui`}
+              >
+                {unmarkedToday.length} à pointer
+              </span>
+            )}
           </button>
         );
       })}
@@ -150,7 +225,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <p className="text-sm font-bold text-white tracking-tight truncate">
               {centerSettings?.centerName || 'CAP SAVOIR'}
             </p>
-            <p className="text-[11px] text-white/65 truncate">Gestion · Abidjan</p>
+            <p className="text-[11px] text-white/65 truncate tabular-nums">{clockText}</p>
           </div>
         </div>
 
@@ -238,12 +313,45 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
-            <span className="hidden md:inline text-xs text-[#29445F]/70 whitespace-nowrap">
-              Abidjan · FCFA
+            <span className="hidden xl:inline text-xs text-[#29445F]/80 whitespace-nowrap tabular-nums">
+              {clockText} · FCFA
             </span>
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Recherche globale (Ctrl+K)"
+              title="Recherche globale (Ctrl+K)"
+              className="min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[36px] lg:px-3 rounded-lg border border-transparent lg:border-slate-200/90 lg:bg-slate-50/90 inline-flex items-center justify-center gap-2 text-xs font-semibold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <Search className="w-4 h-4 text-[#29445F]" />
+              <span className="hidden lg:inline">Rechercher</span>
+              <kbd className="hidden lg:inline text-[10px] font-mono text-[#29445F]/75">⌘K</kbd>
+            </button>
             <div className="hidden sm:block">
               <PWAInstallButton variant="compact" />
             </div>
+            {unmarkedToday.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const first = unmarkedToday[0];
+                  if (onOpenAttendanceSession && first) {
+                    onOpenAttendanceSession(first.date, first.group.id);
+                  } else {
+                    onSelectTab('presences');
+                  }
+                }}
+                title={`${unmarkedToday.length} séance(s) du jour non pointée(s)`}
+                aria-label={`${unmarkedToday.length} séance(s) du jour non pointée(s)`}
+                className="relative min-h-[44px] lg:min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
+              >
+                <CalendarClock className="w-4 h-4 text-[#c85e1b]" />
+                <span className="hidden sm:inline">Appel</span>
+                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-[#EEF4F8] border border-[#172B46]/20 text-[#172B46] text-[10px] font-extrabold leading-none">
+                  {unmarkedToday.length}
+                </span>
+              </button>
+            )}
             {approachingCount > 0 && (
               <button
                 type="button"
@@ -499,6 +607,18 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         </div>
       )}
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelectResult={(result) => {
+          if (onGlobalSearchNavigate) {
+            onGlobalSearchNavigate(result);
+          } else {
+            onSelectTab(result.targetTab);
+          }
+        }}
+      />
     </div>
   );
 };

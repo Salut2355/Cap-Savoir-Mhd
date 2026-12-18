@@ -927,3 +927,83 @@ export function computeAttendanceStats(
     attendanceRatePercent,
   };
 }
+
+export interface UnmarkedSessionAlert {
+  group: Group;
+  session: CourseSession | null;
+  date: string;
+  startTime: string;
+  endTime: string;
+  totalStudents: number;
+  unmarkedCount: number;
+  sessionExists: boolean;
+}
+
+/**
+ * Identifie les séances prévues ou déplacées à une date donnée (ex. aujourd'hui Abidjan)
+ * dont l'appel n'est pas encore complet, en excluant strictement les séances annulées ou reportées.
+ */
+export function findUnmarkedSessionsForDate(params: {
+  date: string;
+  groups: ReadonlyArray<Group>;
+  groupScheduleHistory: GroupScheduleHistory[];
+  sessions: CourseSession[];
+  attendances: ReadonlyArray<AttendanceRecord>;
+  students: ReadonlyArray<Pick<Student, 'id' | 'groupId' | 'status'>>;
+}): UnmarkedSessionAlert[] {
+  const { date, groups, groupScheduleHistory, sessions, attendances, students } = params;
+  const dow = new Date(Date.parse(`${date}T12:00:00Z`)).getUTCDay();
+  const alerts: UnmarkedSessionAlert[] = [];
+
+  for (const group of groups) {
+    if (group.isArchived) continue;
+    const roster = students.filter(
+      (s) =>
+        s.groupId === group.id &&
+        (s.status === 'inscrit' || s.status === 'actif' || s.status === 'suspendu')
+    );
+    if (roster.length === 0) continue;
+
+    const existing = resolveSessionForGroupDate(sessions, group.id, date) || null;
+    if (existing) {
+      if (existing.status === 'annulee' || existing.status === 'reportee') {
+        continue;
+      }
+      const markedIds = new Set(
+        attendances
+          .filter((a) => a.sessionId === existing.id && a.status !== 'non_pointe')
+          .map((a) => a.studentId)
+      );
+      const unmarkedCount = roster.filter((s) => !markedIds.has(s.id)).length;
+      if (unmarkedCount > 0) {
+        alerts.push({
+          group,
+          session: existing,
+          date,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          totalStudents: roster.length,
+          unmarkedCount,
+          sessionExists: true,
+        });
+      }
+      continue;
+    }
+
+    const sched = resolveScheduleForDate(group, groupScheduleHistory, date);
+    if (sched.days.includes(dow)) {
+      alerts.push({
+        group,
+        session: null,
+        date,
+        startTime: sched.startTime,
+        endTime: sched.endTime,
+        totalStudents: roster.length,
+        unmarkedCount: roster.length,
+        sessionExists: false,
+      });
+    }
+  }
+
+  return alerts.sort((a, b) => a.startTime.localeCompare(b.startTime) || a.group.code.localeCompare(b.group.code));
+}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, PhoneCall, UserCheck, Calendar, Phone, MessageCircle } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -21,7 +21,18 @@ import { ModalShell } from '../components/ui/ModalShell';
 
 const STAGE_KEYS = Object.keys(PROSPECT_STAGE_LABELS) as ProspectStage[];
 
-export const ProspectsView: React.FC = () => {
+export interface ProspectsPreset {
+  stageFilter?: ProspectStage | 'ALL';
+  highlightProspectId?: string | null;
+  nonce: number;
+}
+
+interface ProspectsViewProps {
+  preset?: ProspectsPreset | null;
+  onConsumePreset?: () => void;
+}
+
+export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumePreset }) => {
   const {
     userRole,
     students,
@@ -38,7 +49,15 @@ export const ProspectsView: React.FC = () => {
 
   const today = getCurrentAbidjanDate();
   const [stageFilter, setStageFilter] = useState<ProspectStage | 'ALL'>('ALL');
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+
+  useEffect(() => {
+    if (!preset) return;
+    setStageFilter(preset.stageFilter || 'ALL');
+    setHighlightedId(preset.highlightProspectId || null);
+    onConsumePreset?.();
+  }, [preset?.nonce]);
 
   // Create form
   const [firstName, setFirstName] = useState('');
@@ -364,7 +383,12 @@ export const ProspectsView: React.FC = () => {
             );
             const initials = `${(p.firstName || '').charAt(0).toUpperCase()}${(p.lastName || '').charAt(0).toUpperCase()}` || 'PR';
             return (
-              <div key={p.id} className="cs-panel p-5 space-y-3 flex flex-col justify-between">
+              <div
+                key={p.id}
+                className={`cs-panel p-5 space-y-3 flex flex-col justify-between transition ${
+                  highlightedId === p.id ? 'ring-2 ring-[#F28A45] bg-[#EEF4F8]/40' : ''
+                }`}
+              >
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">

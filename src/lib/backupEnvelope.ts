@@ -104,6 +104,10 @@ const ALLOWED_RESTORE_COLLECTIONS = [
   'prospects',
   'prospectFollowUps',
   'parentReminders',
+  'paymentPromises',
+  'paymentPromiseHistory',
+  'studentDiscounts',
+  'studentDiscountHistory',
 ] as const;
 
 export function validateAndNormalizeRestoreEnvelope(

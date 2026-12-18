@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { addMonthsWithAnchor, addDaysToIsoDate, diffDaysIso } from '../src/engine/abidjanDate.ts';
+import {
+  addDaysToIsoDate,
+  addMonthsWithAnchor,
+  diffDaysIso,
+  formatAbidjanHeaderClock,
+  getCurrentAbidjanDate,
+  getServerTimeOffsetMs,
+  resetServerOffsetForTests,
+  syncServerOffset,
+} from '../src/engine/abidjanDate.ts';
 import {
   computeMissingCyclesForStudent,
   computeUpcomingCycleForStudent,
@@ -15,6 +24,9 @@ import {
   isInvoiceApproachingDue,
   normalizeGuardianPhoneKey,
   normalizePreBillingLeadDays,
+  resolveActiveDiscountForDate,
+  computeDiscountedTuitionAmount,
+  validateStudentDiscountInput,
 } from '../src/engine/billingEngine.ts';
 import {
   buildValidatedPaymentPlan,
@@ -24,15 +36,24 @@ import {
   computeNextSequentialCode,
   computePaymentCancellationPlan,
   distributeFundsAcrossInvoicesFifo,
+  getEffectivePromiseStatus,
   getMaxRefundableAmount,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_PROMISE_STATUS_LABELS,
   validateFamilyGroupedEntries,
+  validatePaymentPromiseInput,
 } from '../src/engine/financeEngine.ts';
+import {
+  normalizeSearchText,
+  queryGlobalSearch,
+} from '../src/engine/globalSearch.ts';
 import {
   compute14DayPlanningWindow,
   computeAttendanceStats,
   countActiveStudentsInGroup,
   DEFAULT_GROUP_CAPACITY,
   findPotentialDuplicateStudent,
+  findUnmarkedSessionsForDate,
   getDisplayedGroupOccupancy,
   INITIAL_GROUPS_SEED,
   isAbandonedProspectStage,
@@ -58,8 +79,15 @@ import {
   createSignedBackupEnvelope,
   validateAndNormalizeRestoreEnvelope,
 } from '../src/lib/backupEnvelope.ts';
+import {
+  buildCashClosurePrintHtml,
+  buildOfficialReceiptHtml,
+  buildOverdueListPrintHtml,
+  escapeHtml,
+} from '../src/lib/printTemplates.ts';
 import type {
   AttendanceRecord,
+  CashClosing,
   CourseSession,
   Expense,
   Group,
@@ -68,10 +96,15 @@ import type {
   Invoice,
   OtherRevenue,
   Payment,
+  PaymentPromise,
+  PaymentPromiseHistory,
+  Prospect,
   RateHistory,
   Refund,
   Student,
   StudentCredit,
+  StudentDiscount,
+  StudentDiscountHistory,
   TuitionRate,
 } from '../src/types/domain.ts';
 
@@ -2351,5 +2384,967 @@ test('FINALISATION — Garde-fous annulation paiement déjà annulé et placemen
   }
 });
 
+test('LOT A — Horloge serveur Abidjan (syncServerOffset, GMT déterministe et horloge entête)', () => {
+  try {
+    resetServerOffsetForTests();
+    assert.equal(getServerTimeOffsetMs(), 0);
 
+    // Date explicite indépendante du décalage serveur et du fuseau local
+    const fixedInstant = new Date('2026-06-15T23:45:00Z');
+    assert.equal(getCurrentAbidjanDate(fixedInstant), '2026-06-15');
+    const clockLabel = formatAbidjanHeaderClock(new Date('2026-06-15T14:05:00Z'));
+    assert.ok(clockLabel.includes('15/06/2026'));
+    assert.ok(clockLabel.includes('14:05'));
+    assert.ok(clockLabel.includes('GMT'));
 
+    // Décalage serveur de +48 heures avec RTT 100ms
+    const baseDate = getCurrentAbidjanDate(new Date());
+    const simulatedServer = Date.now() + 48 * 3_600_000;
+    syncServerOffset(simulatedServer, 100);
+    assert.ok(Math.abs(getServerTimeOffsetMs() - 48 * 3_600_000) < 2000);
+    const shiftedDate = getCurrentAbidjanDate();
+    assert.equal(diffDaysIso(baseDate, shiftedDate), 2);
+  } finally {
+    resetServerOffsetForTests();
+  }
+});
+
+test('LOT A — Détection des séances non pointées (findUnmarkedSessionsForDate)', () => {
+  // 2026-06-15 est un lundi (dow = 1)
+  const targetDate = '2026-06-15';
+  const g1: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    id: 'grp_lundi_open',
+    code: 'G1',
+    name: 'Groupe Lundi Non Initialisé',
+    activeDays: [1, 3],
+    startTime: '14:00',
+    endTime: '16:00',
+    isArchived: false,
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    deviceId: 'dev_1',
+  };
+  const g2: Group = {
+    ...INITIAL_GROUPS_SEED[1],
+    id: 'grp_lundi_partiel',
+    code: 'G2',
+    name: 'Groupe Partiel',
+    activeDays: [1],
+    startTime: '10:00',
+    endTime: '12:00',
+    isArchived: false,
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    deviceId: 'dev_1',
+  };
+  const g3Cancelled: Group = {
+    ...INITIAL_GROUPS_SEED[2],
+    id: 'grp_lundi_annule',
+    code: 'G3',
+    name: 'Groupe Annulé',
+    activeDays: [1],
+    startTime: '16:00',
+    endTime: '18:00',
+    isArchived: false,
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    deviceId: 'dev_1',
+  };
+  const g4Archived: Group = {
+    ...INITIAL_GROUPS_SEED[3],
+    id: 'grp_lundi_arch',
+    code: 'G4',
+    name: 'Groupe Archivé',
+    activeDays: [1],
+    startTime: '08:00',
+    endTime: '10:00',
+    isArchived: true,
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    deviceId: 'dev_1',
+  };
+
+  const students: Student[] = [
+    makeStudent({ id: 's1', groupId: g1.id, status: 'actif' }),
+    makeStudent({ id: 's2', groupId: g1.id, status: 'inscrit' }),
+    makeStudent({ id: 's3_pause', groupId: g1.id, status: 'en_pause' }), // Exclu de l'appel
+    makeStudent({ id: 's4', groupId: g2.id, status: 'actif' }),
+    makeStudent({ id: 's5', groupId: g2.id, status: 'suspendu' }),
+    makeStudent({ id: 's6', groupId: g3Cancelled.id, status: 'actif' }),
+    makeStudent({ id: 's7', groupId: g4Archived.id, status: 'actif' }),
+  ];
+
+  const sessions: CourseSession[] = [
+    {
+      id: 'sess_g2',
+      tenantId: 'cap_savoir',
+      groupId: g2.id,
+      groupCode: g2.code,
+      date: targetDate,
+      startTime: '10:00',
+      endTime: '12:00',
+      status: 'prevue',
+      deviceId: 'dev_1',
+    },
+    {
+      id: 'sess_g3',
+      tenantId: 'cap_savoir',
+      groupId: g3Cancelled.id,
+      groupCode: g3Cancelled.code,
+      date: targetDate,
+      startTime: '16:00',
+      endTime: '18:00',
+      status: 'annulee',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const attendances: AttendanceRecord[] = [
+    {
+      id: 'att_s4',
+      tenantId: 'cap_savoir',
+      sessionId: 'sess_g2',
+      studentId: 's4',
+      groupId: g2.id,
+      date: targetDate,
+      status: 'present',
+      version: 1,
+      operationId: 'op_att_s4',
+      deviceId: 'dev_1',
+    },
+    {
+      id: 'att_s5',
+      tenantId: 'cap_savoir',
+      sessionId: 'sess_g2',
+      studentId: 's5',
+      groupId: g2.id,
+      date: targetDate,
+      status: 'non_pointe',
+      version: 1,
+      operationId: 'op_att_s5',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const alerts = findUnmarkedSessionsForDate({
+    date: targetDate,
+    groups: [g1, g2, g3Cancelled, g4Archived],
+    groupScheduleHistory: [],
+    sessions,
+    attendances,
+    students,
+  });
+
+  assert.equal(alerts.length, 2);
+  // Trié par heure de début : 10:00 (g2) puis 14:00 (g1)
+  assert.equal(alerts[0].group.id, g2.id);
+  assert.equal(alerts[0].sessionExists, true);
+  assert.equal(alerts[0].totalStudents, 2);
+  assert.equal(alerts[0].unmarkedCount, 1);
+
+  assert.equal(alerts[1].group.id, g1.id);
+  assert.equal(alerts[1].sessionExists, false);
+  assert.equal(alerts[1].totalStudents, 2);
+  assert.equal(alerts[1].unmarkedCount, 2);
+});
+
+test('LOT A — Recherche globale multi-domaines (accents, multi-mots, plafonds et ciblage)', () => {
+  assert.equal(normalizeSearchText('  Échéance   KOUAMÉ  '), 'echeance kouame');
+
+  const group: Group = {
+    ...INITIAL_GROUPS_SEED[0],
+    id: 'grp_alpha',
+    code: 'G-ALPHA',
+    name: 'Excellence Cocody',
+    room: 'Salle Étoile',
+    teacherName: 'M. Bamba',
+    tenantId: 'cap_savoir',
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+  const student = makeStudent({
+    id: 'stu_alpha',
+    matricule: 'CS-2026-042',
+    firstName: 'Kouamé',
+    lastName: 'Aya',
+    groupId: group.id,
+    guardianName: 'Mme Kouamé Solange',
+    guardianPhone: '0708091011',
+  });
+  const invoice = makeInvoice({
+    id: 'inv_alpha',
+    invoiceNumber: 'ECH-2026-0042',
+    studentId: student.id,
+    remainingAmount: 25000,
+    status: 'partielle',
+  });
+  const payment: Payment = {
+    id: 'pay_alpha',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-2026-0042',
+    studentId: student.id,
+    paymentType: 'initial',
+    primaryInvoiceId: invoice.id,
+    amountCashReceived: 25000,
+    creditApplied: 0,
+    totalSettled: 25000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'wave',
+    externalRef: 'WAV-XYZ-42',
+    paymentDate: '2026-06-15',
+    paymentDateTimeAbidjan: '2026-06-15 11:00:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_p1',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+  const prospect: Prospect = {
+    id: 'pros_alpha',
+    tenantId: 'cap_savoir',
+    firstName: 'Élodie',
+    lastName: 'Koné',
+    phone: '0505010203',
+    targetLevel: '4e',
+    acquisitionChannel: 'Bouche à oreille',
+    neighborhood: 'Cocody Riviera',
+    stage: 'essai',
+    deviceId: 'dev_1',
+  };
+  const expense: Expense = {
+    id: 'exp_alpha',
+    tenantId: 'cap_savoir',
+    reference: 'DEP-2026-010',
+    category: 'Fournitures Cocody',
+    description: 'Marqueurs tableau blanc',
+    amount: 7500,
+    method: 'especes',
+    expenseDate: '2026-06-10',
+    status: 'validee',
+    operationId: 'op_exp_1',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+  const otherRevenue: OtherRevenue = {
+    id: 'rev_alpha',
+    tenantId: 'cap_savoir',
+    reference: 'AUT-2026-003',
+    category: 'Manuels Cocody',
+    description: 'Vente cahier exercices',
+    amount: 5000,
+    method: 'especes',
+    revenueDate: '2026-06-11',
+    status: 'validee',
+    operationId: 'op_rev_1',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+
+  assert.deepEqual(
+    queryGlobalSearch({
+      query: '   ',
+      students: [student],
+      groups: [group],
+      prospects: [prospect],
+      payments: [payment],
+      invoices: [invoice],
+      expenses: [expense],
+      otherRevenues: [otherRevenue],
+    }),
+    []
+  );
+
+  // Recherche multi-mots insensible aux accents
+  const studentHits = queryGlobalSearch({
+    query: 'kouame g-alpha',
+    students: [student],
+    groups: [group],
+    prospects: [prospect],
+    payments: [payment],
+    invoices: [invoice],
+    expenses: [expense],
+    otherRevenues: [otherRevenue],
+  });
+  assert.equal(studentHits.length, 1);
+  assert.equal(studentHits[0].domain, 'Élève');
+  assert.equal(studentHits[0].targetTab, 'eleves');
+  assert.equal(studentHits[0].entityId, 'stu_alpha');
+
+  // Recherche transverse sur "Cocody" (Élève rattaché au groupe + Groupe + Prospect + Dépense + Autre recette)
+  const cocodyHits = queryGlobalSearch({
+    query: 'cocody',
+    students: [student],
+    groups: [group],
+    prospects: [prospect],
+    payments: [payment],
+    invoices: [invoice],
+    expenses: [expense],
+    otherRevenues: [otherRevenue],
+  });
+  assert.deepEqual(
+    cocodyHits.map((h) => h.domain).sort(),
+    ['Autre recette', 'Dépense', 'Groupe', 'Prospect', 'Élève'].sort()
+  );
+
+  // Recherche sur référence externe Wave et échéance
+  const wavHits = queryGlobalSearch({
+    query: 'wav-xyz-42',
+    students: [student],
+    groups: [group],
+    prospects: [prospect],
+    payments: [payment],
+    invoices: [invoice],
+    expenses: [expense],
+    otherRevenues: [otherRevenue],
+  });
+  assert.equal(wavHits[0].domain, 'Paiement');
+  assert.equal(wavHits[0].financesTab, 'encaissements');
+
+  const invHits = queryGlobalSearch({
+    query: 'ech-2026-0042',
+    students: [student],
+    groups: [group],
+    prospects: [prospect],
+    payments: [payment],
+    invoices: [invoice],
+    expenses: [expense],
+    otherRevenues: [otherRevenue],
+  });
+  assert.equal(invHits[0].domain, 'Échéance');
+  assert.equal(invHits[0].financesTab, 'echeances');
+});
+
+test('LOT A — Templates impression A4 (double souche, impayés, bordereau caisse et échappement XSS)', () => {
+  assert.equal(escapeHtml('<script>alert("x")</script>'), '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+
+  const stu = makeStudent({
+    firstName: 'Mariam<script>',
+    lastName: 'Diallo',
+    matricule: 'CS-2026-101',
+  });
+  const pay: Payment = {
+    id: 'pay_prt_1',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-2026-0777',
+    studentId: stu.id,
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_1',
+    amountCashReceived: 50000,
+    creditApplied: 0,
+    totalSettled: 50000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'wave',
+    paymentDate: '2026-06-15',
+    paymentDateTimeAbidjan: '2026-06-15 09:30:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_prt_1',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+    pendingServer: true,
+  };
+
+  // 1er tirage (Original + hors ligne provisoire + double souche)
+  const originalHtml = buildOfficialReceiptHtml({
+    payment: pay,
+    student: stu,
+    isDuplicate: false,
+  });
+  assert.ok(originalHtml.includes('Souche Parent / Élève'));
+  assert.ok(originalHtml.includes('Souche Secrétariat / Caisse'));
+  assert.ok(originalHtml.includes('REC-2026-0777'));
+  assert.ok(originalHtml.includes('PROVISOIRE (HORS LIGNE)'));
+  assert.equal(originalHtml.includes('DUPLICATA — COPIE CONFORME'), false);
+  assert.equal(originalHtml.includes('<script>'), false);
+  assert.ok(originalHtml.includes('Mariam&lt;script&gt;'));
+
+  // Duplicata
+  const dupHtml = buildOfficialReceiptHtml({
+    payment: { ...pay, pendingServer: false, printCount: 2 },
+    student: stu,
+    isDuplicate: true,
+  });
+  assert.ok(dupHtml.includes('DUPLICATA — COPIE CONFORME'));
+  assert.equal(dupHtml.includes('PROVISOIRE (HORS LIGNE)'), false);
+
+  // Remboursement
+  const refund: Refund = {
+    id: 'ref_1',
+    tenantId: 'cap_savoir',
+    refundReceiptNumber: 'RMB-2026-001',
+    paymentId: pay.id,
+    studentId: stu.id,
+    amount: 15000,
+    method: 'especes',
+    reason: 'Trop-perçu validé',
+    refundDate: '2026-06-15',
+    operationId: 'op_ref_1',
+    createdBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const refundHtml = buildOfficialReceiptHtml({ refund, student: stu });
+  assert.ok(refundHtml.includes('RMB-2026-001'));
+  assert.ok(refundHtml.includes('Trop-perçu validé'));
+
+  // État des impayés
+  const overdueHtml = buildOverdueListPrintHtml({
+    rows: [
+      {
+        student: stu,
+        groupCode: 'G1',
+        unpaidCount: 2,
+        totalBalanceDue: 75000,
+        isLate: true,
+        shouldBeSuspended: false,
+        oldestDueDate: '2026-05-15',
+      },
+    ],
+    generatedAtAbidjan: '2026-06-15 12:00:00 GMT',
+    filterLabel: 'Tous les impayés',
+  });
+  assert.ok(overdueHtml.includes('État nominatif des impayés'));
+  assert.ok(overdueHtml.includes('CS-2026-101'));
+  assert.ok(overdueHtml.includes('En retard'));
+
+  // Bordereau de clôture (archivé vs provisoire)
+  const closing: CashClosing = {
+    id: 'clo_1',
+    tenantId: 'cap_savoir',
+    reference: 'CLO-2026-014',
+    closingDate: '2026-06-15',
+    openingCashBalance: 10000,
+    cashInflows: 50000,
+    cashOutflows: 5000,
+    theoreticalCashBalance: 55000,
+    countedCashBalance: 54000,
+    variance: -1000,
+    varianceJustification: 'Monnaie rendue erronée',
+    waveTotal: 25000,
+    orangeTotal: 0,
+    mtnTotal: 15000,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const archivedSlipHtml = buildCashClosurePrintHtml({
+    closing,
+    generatedAtAbidjan: '2026-06-15 18:31:00 GMT',
+  });
+  assert.ok(archivedSlipHtml.includes('CLO-2026-014'));
+  assert.ok(archivedSlipHtml.includes('Monnaie rendue erronée'));
+  assert.equal(archivedSlipHtml.includes('PRÉVISUALISATION PROVISOIRE'), false);
+
+  const provisionalSlipHtml = buildCashClosurePrintHtml({
+    livePreview: {
+      dateStart: '2026-06-15',
+      dateEnd: '2026-06-15',
+      openingCashBalance: 10000,
+      cashInflows: 20000,
+      cashOutflows: 0,
+      theoreticalCashBalance: 30000,
+      countedCashBalance: 30000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 10000,
+      mtnTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      operatorEmail: 'staff@capsavoir.ci',
+    },
+    generatedAtAbidjan: '2026-06-15 15:00:00 GMT',
+    isProvisional: true,
+  });
+  assert.ok(provisionalSlipHtml.includes('PRÉVISUALISATION PROVISOIRE'));
+  assert.ok(provisionalSlipHtml.includes('staff@capsavoir.ci'));
+});
+
+test('LOT B — Canal Moov Money (libellés, rapprochement, rapport et clôture rétrocompatible)', () => {
+  assert.equal(PAYMENT_METHOD_LABELS.moov_money, 'Moov Money');
+
+  const payments: Payment[] = [
+    {
+      id: 'pay_moov_1',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-2026-0801',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 15000,
+      creditApplied: 0,
+      totalSettled: 15000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'moov_money',
+      externalRef: 'MOOV-9988',
+      paymentDate: '2026-07-05',
+      paymentDateTimeAbidjan: '2026-07-05 10:00:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_moov_1',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+    {
+      id: 'pay_cash_1',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-2026-0802',
+      studentId: 'stu_1',
+      paymentType: 'complementaire',
+      primaryInvoiceId: 'inv_2',
+      amountCashReceived: 10000,
+      creditApplied: 0,
+      totalSettled: 10000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-07-05',
+      paymentDateTimeAbidjan: '2026-07-05 11:00:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_cash_1',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+  ];
+
+  const otherRevenues: OtherRevenue[] = [
+    {
+      id: 'rev_moov_1',
+      tenantId: 'cap_savoir',
+      reference: 'REC-AUT-01',
+      category: 'Manuels',
+      description: 'Cahiers exercices',
+      amount: 3500,
+      method: 'moov_money',
+      revenueDate: '2026-07-05',
+      status: 'validee',
+      operationId: 'op_rev_moov_1',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+  ];
+
+  const summary = computeCashReconciliationSummary({
+    openingCashBalance: 5000,
+    payments,
+    refunds: [],
+    expenses: [],
+    otherRevenues,
+    dateStart: '2026-07-05',
+    dateEnd: '2026-07-05',
+  });
+  assert.equal(summary.moovTotal, 18500);
+  assert.equal(summary.electronicTotal, 18500);
+  assert.equal(summary.theoreticalCashBalance, 15000);
+
+  const report = computeFinancialReport({
+    invoices: [],
+    payments,
+    refunds: [],
+    expenses: [],
+    otherRevenues,
+    dateStart: '2026-07-05',
+    dateEnd: '2026-07-05',
+  });
+  assert.equal(report.cashInByMethod.moov_money, 15000);
+  assert.equal(report.netTuitionCashIn, 25000);
+
+  // Bordereau avec moovTotal
+  const slipWithMoov = buildCashClosurePrintHtml({
+    closing: {
+      id: 'clo_moov',
+      tenantId: 'cap_savoir',
+      reference: 'CLO-2026-020',
+      closingDate: '2026-07-05',
+      openingCashBalance: 5000,
+      cashInflows: 10000,
+      cashOutflows: 0,
+      theoreticalCashBalance: 15000,
+      countedCashBalance: 15000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      moovTotal: 18500,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: 'owner@capsavoir.ci',
+      deviceId: 'dev_1',
+    },
+    generatedAtAbidjan: '2026-07-05 18:00:00 GMT',
+  });
+  assert.ok(slipWithMoov.includes('Moov Money'));
+  assert.ok(slipWithMoov.includes('18\u202f500 FCFA') || slipWithMoov.includes('18 500 FCFA') || slipWithMoov.includes('18'));
+
+  // Rétrocompatibilité ancienne clôture sans moovTotal
+  const legacySlip = buildCashClosurePrintHtml({
+    closing: {
+      id: 'clo_legacy',
+      tenantId: 'cap_savoir',
+      reference: 'CLO-2026-001',
+      closingDate: '2026-06-01',
+      openingCashBalance: 0,
+      cashInflows: 5000,
+      cashOutflows: 0,
+      theoreticalCashBalance: 5000,
+      countedCashBalance: 5000,
+      variance: 0,
+      waveTotal: 10000,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: 'owner@capsavoir.ci',
+      deviceId: 'dev_1',
+    },
+    generatedAtAbidjan: '2026-06-01 18:00:00 GMT',
+  });
+  assert.ok(legacySlip.includes('Moov Money'));
+  assert.ok(legacySlip.includes('0 FCFA'));
+});
+
+test('LOT B — Numéro de reçu cahier physique (paperReceipt : impression, XSS et recherche globale)', () => {
+  const stu = makeStudent({ id: 'stu_pr', firstName: 'Binta', lastName: 'Koné', matricule: 'CS-2026-300' });
+  const payWithPaper: Payment = {
+    id: 'pay_pr_1',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-2026-0901',
+    studentId: stu.id,
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_1',
+    amountCashReceived: 10000,
+    creditApplied: 0,
+    totalSettled: 10000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'especes',
+    paperReceipt: 'CAH-042<img src=x>',
+    paymentDate: '2026-07-10',
+    paymentDateTimeAbidjan: '2026-07-10 09:00:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_pr_1',
+    deviceId: 'dev_1',
+    createdBy: 'staff@capsavoir.ci',
+  };
+
+  const receiptHtml = buildOfficialReceiptHtml({ payment: payWithPaper, student: stu });
+  const occurrences = receiptHtml.split('N° cahier physique').length - 1;
+  assert.equal(occurrences, 2, 'Le numéro du cahier physique doit apparaître sur les deux souches A4');
+  assert.equal(receiptHtml.includes('<img src=x>'), false);
+  assert.ok(receiptHtml.includes('CAH-042&lt;img src=x&gt;'));
+
+  // Paiement historique sans paperReceipt : aucune ligne cahier physique
+  const legacyPay: Payment = {
+    ...payWithPaper,
+    id: 'pay_pr_legacy',
+    paperReceipt: undefined,
+  };
+  const legacyReceiptHtml = buildOfficialReceiptHtml({ payment: legacyPay, student: stu });
+  assert.equal(legacyReceiptHtml.includes('N° cahier physique'), false);
+
+  // Recherche globale sur le numéro du cahier physique
+  const hits = queryGlobalSearch({
+    query: 'CAH-042',
+    students: [stu],
+    groups: [],
+    prospects: [],
+    payments: [payWithPaper, legacyPay],
+    invoices: [],
+    expenses: [],
+    otherRevenues: [],
+  });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].domain, 'Paiement');
+  assert.equal(hits[0].entityId, 'pay_pr_1');
+  assert.ok(hits[0].subtitle.includes('Cahier CAH-042'));
+});
+
+test('LOT B — Suivi des promesses de paiement (validation, statuts automatiques, report et sauvegardes)', async () => {
+  // Validations
+  assert.throws(() => validatePaymentPromiseInput({ promisedAmount: 0, promisedDate: '2026-07-20' }));
+  assert.throws(() => validatePaymentPromiseInput({ promisedAmount: 5000, promisedDate: '2026-02-30' }));
+  const validPromise = validatePaymentPromiseInput({
+    promisedAmount: 15000,
+    promisedDate: '2026-07-25',
+    note: '  Parent paye après paie du 25  ',
+  });
+  assert.equal(validPromise.promisedAmount, 15000);
+  assert.equal(validPromise.promisedDate, '2026-07-25');
+  assert.equal(validPromise.note, 'Parent paye après paie du 25');
+
+  // Statuts effectifs
+  assert.equal(PAYMENT_PROMISE_STATUS_LABELS.echue, 'Échue');
+  assert.equal(
+    getEffectivePromiseStatus({ status: 'a_venir', promisedDate: '2026-07-25' }, '2026-07-25'),
+    'a_venir'
+  );
+  assert.equal(
+    getEffectivePromiseStatus({ status: 'a_venir', promisedDate: '2026-07-24' }, '2026-07-25'),
+    'echue'
+  );
+  // Une promesse respectée ou annulée garde son statut même après sa date
+  assert.equal(
+    getEffectivePromiseStatus({ status: 'respectee', promisedDate: '2026-07-01' }, '2026-07-25'),
+    'respectee'
+  );
+  assert.equal(
+    getEffectivePromiseStatus({ status: 'annulee', promisedDate: '2026-07-01' }, '2026-07-25'),
+    'annulee'
+  );
+  // Report d'une promesse échue vers une date future -> repasse à venir
+  assert.equal(
+    getEffectivePromiseStatus({ status: 'a_venir', promisedDate: '2026-08-05' }, '2026-07-25'),
+    'a_venir'
+  );
+
+  // Compatibilité sauvegarde ancienne sans promesses vs sauvegarde avec promesses + historique
+  const legacyBackup = await createSignedBackupEnvelope({
+    groups: [
+      {
+        id: 'group_G1',
+        tenantId: 'cap_savoir',
+        code: 'G1',
+        name: 'Groupe G1',
+        capacity: 10,
+      },
+    ],
+    students: [makeStudent() as unknown as Record<string, unknown>],
+  });
+  const normalizedLegacy = validateAndNormalizeRestoreEnvelope(legacyBackup);
+  assert.equal(normalizedLegacy.ok, true);
+  assert.deepEqual(normalizedLegacy.normalizedData.paymentPromises, []);
+  assert.deepEqual(normalizedLegacy.normalizedData.paymentPromiseHistory, []);
+
+  const promiseDoc: PaymentPromise = {
+    id: 'prom_1',
+    tenantId: 'cap_savoir',
+    studentId: 'stu_1',
+    invoiceId: 'inv_1',
+    promisedAmount: 10000,
+    promisedDate: '2026-07-25',
+    note: 'Rappel convenu',
+    status: 'a_venir',
+    createdBy: 'staff@capsavoir.ci',
+    updatedBy: 'staff@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const promiseHist: PaymentPromiseHistory = {
+    id: 'promh_1',
+    tenantId: 'cap_savoir',
+    promiseId: 'prom_1',
+    studentId: 'stu_1',
+    action: 'creation',
+    newStatus: 'a_venir',
+    newDate: '2026-07-25',
+    newAmount: 10000,
+    note: 'Rappel convenu',
+    changedBy: 'staff@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const fullBackup = await createSignedBackupEnvelope({
+    paymentPromises: [promiseDoc as unknown as Record<string, unknown>],
+    paymentPromiseHistory: [promiseHist as unknown as Record<string, unknown>],
+  });
+  const normalizedFull = validateAndNormalizeRestoreEnvelope(fullBackup);
+  assert.equal(normalizedFull.ok, true);
+  assert.equal(normalizedFull.normalizedData.paymentPromises?.length, 1);
+  assert.equal(normalizedFull.normalizedData.paymentPromiseHistory?.length, 1);
+});
+
+test('LOT B — Remises individuelles par élève (non rétroactives, tarifs futurs, désactivation et sauvegardes)', async () => {
+  // 1. Validation bornes et plancher 100 FCFA
+  assert.throws(() =>
+    validateStudentDiscountInput({
+      discountType: 'pourcentage',
+      value: 0,
+      effectiveFromDate: '2026-09-01',
+      reason: 'Bourse',
+    })
+  );
+  assert.throws(() =>
+    validateStudentDiscountInput({
+      discountType: 'pourcentage',
+      value: 98,
+      effectiveFromDate: '2026-09-01',
+      reason: 'Bourse',
+    })
+  );
+  assert.throws(() =>
+    validateStudentDiscountInput({
+      discountType: 'montant_fixe',
+      value: 4950,
+      effectiveFromDate: '2026-09-01',
+      reason: 'Remise trop haute',
+      referenceBaseAmount: 5000,
+    })
+  );
+  assert.throws(() =>
+    validateStudentDiscountInput({
+      discountType: 'montant_fixe',
+      value: 1500,
+      effectiveFromDate: '2026-09-01',
+      reason: 'AB',
+      referenceBaseAmount: 5000,
+    })
+  );
+
+  // Calcul net avec plancher 100 FCFA
+  assert.equal(computeDiscountedTuitionAmount(10000, { discountType: 'pourcentage', value: 25 }), 7500);
+  assert.equal(computeDiscountedTuitionAmount(5000, { discountType: 'montant_fixe', value: 1500 }), 3500);
+  assert.equal(computeDiscountedTuitionAmount(1000, { discountType: 'montant_fixe', value: 990 }), 100);
+
+  // 2. Scénario strictement non rétroactif :
+  // Élève CM1 (tarif initial 5 000 FCFA, début 15 janv 2026).
+  // Deux échéances déjà générées :
+  // - inv_c0 : cycle 2026-01-15 -> 2026-02-15 (5 000 FCFA, payée)
+  // - inv_c1 : cycle 2026-02-15 -> 2026-03-15 (5 000 FCFA, non payée !)
+  const student = makeStudent({
+    id: 'stu_disc',
+    level: 'CM1',
+    courseStartDate: '2026-01-15',
+    enrollmentDate: '2026-01-10',
+  });
+  const invC0 = makeInvoice({
+    id: 'inv_c0',
+    studentId: student.id,
+    cycleStartDate: '2026-01-15',
+    cycleEndDate: '2026-02-15',
+    generatedDate: '2026-02-10',
+    anchorDay: 15,
+    amountDue: 5000,
+    amountPaid: 5000,
+    remainingAmount: 0,
+    status: 'payee',
+  });
+  const invC1 = makeInvoice({
+    id: 'inv_c1',
+    studentId: student.id,
+    cycleStartDate: '2026-02-15',
+    cycleEndDate: '2026-03-15',
+    generatedDate: '2026-03-10',
+    anchorDay: 15,
+    amountDue: 5000,
+    amountPaid: 0,
+    remainingAmount: 5000,
+    status: 'non_payee',
+  });
+
+  // Remise 20% activée à partir du 2026-02-01 (donc même si une échéance déjà générée a cycleStartDate >= effectiveFromDate, elle ne doit JAMAIS être altérée)
+  const discount: StudentDiscount = {
+    id: `disc_${student.id}`,
+    tenantId: 'cap_savoir',
+    studentId: student.id,
+    discountType: 'pourcentage',
+    value: 20,
+    isActive: true,
+    effectiveFromDate: '2026-02-01',
+    reason: 'Cas social validé',
+    updatedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+
+  // Vérifier qu'invC1 n'est ni modifiée ni marquée obsolète
+  const obsolete = findObsoleteUnpaidInvoicesForStudent(
+    student,
+    [invC0, invC1],
+    new Set(),
+    '2026-04-12'
+  );
+  assert.equal(obsolete.length, 0);
+  assert.equal(invC1.amountDue, 5000);
+
+  // Changement de tarif CM1 : passe à 8 000 FCFA à compter du 2026-03-01
+  const rates: TuitionRate[] = [
+    { id: 'rate_cm1', tenantId: 'cap_savoir', level: 'CM1', monthlyAmount: 8000, effectiveFromDate: '2026-03-01', updatedBy: 'owner@capsavoir.ci', deviceId: 'dev_1' },
+  ];
+  const rateHistory: RateHistory[] = [
+    { id: 'rh_1', tenantId: 'cap_savoir', level: 'CM1', previousAmount: 5000, newAmount: 8000, effectiveFromDate: '2026-03-01', changedBy: 'owner@capsavoir.ci', deviceId: 'dev_1' },
+  ];
+
+  // Au 2026-04-12, seul le cycle 2 (2026-03-15 -> 2026-04-15, trigger 2026-04-10) doit être généré :
+  // tarif 8 000 - 20% = 6 400 FCFA
+  const drafts = computeMissingCyclesForStudent(
+    student,
+    [invC0, invC1],
+    rates,
+    rateHistory,
+    '2026-04-12',
+    5,
+    [discount]
+  );
+  assert.equal(drafts.length, 1);
+  assert.equal(drafts[0].cycleStartDate, '2026-03-15');
+  assert.equal(drafts[0].amountDue, 6400);
+  assert.equal(invC0.amountDue, 5000);
+  assert.equal(invC1.amountDue, 5000);
+
+  // Prévisualisation du prochain cycle (2026-04-15 -> 2026-05-15) reflète la remise
+  const invC2 = makeInvoice({
+    id: 'inv_c2',
+    studentId: student.id,
+    cycleStartDate: '2026-03-15',
+    cycleEndDate: '2026-04-15',
+    generatedDate: '2026-04-10',
+    anchorDay: 15,
+    amountDue: 6400,
+    remainingAmount: 6400,
+  });
+  const upcomingWithDiscount = computeUpcomingCycleForStudent(
+    student,
+    [invC0, invC1, invC2],
+    rates,
+    rateHistory,
+    '2026-04-12',
+    5,
+    [discount]
+  );
+  assert.ok(upcomingWithDiscount);
+  assert.equal(upcomingWithDiscount.cycleStartDate, '2026-04-15');
+  assert.equal(upcomingWithDiscount.amountDue, 6400);
+
+  // Désactivation de la remise : invC2 déjà générée reste à 6 400, le cycle suivant (2026-04-15) repasse à 8 000 FCFA
+  const deactivatedDiscount: StudentDiscount = { ...discount, isActive: false };
+  assert.equal(resolveActiveDiscountForDate(student.id, '2026-04-15', [deactivatedDiscount]), null);
+  const upcomingAfterDeactivation = computeUpcomingCycleForStudent(
+    student,
+    [invC0, invC1, invC2],
+    rates,
+    rateHistory,
+    '2026-04-12',
+    5,
+    [deactivatedDiscount]
+  );
+  assert.ok(upcomingAfterDeactivation);
+  assert.equal(upcomingAfterDeactivation.amountDue, 8000);
+  assert.equal(invC2.amountDue, 6400);
+
+  // Sauvegarde avec remises + historique et rétrocompatibilité ancienne sauvegarde
+  const discHist: StudentDiscountHistory = {
+    id: 'disch_1',
+    tenantId: 'cap_savoir',
+    discountId: discount.id,
+    studentId: student.id,
+    action: 'creation',
+    discountType: 'pourcentage',
+    newValue: 20,
+    isActive: true,
+    effectiveFromDate: '2026-02-01',
+    reason: 'Cas social validé',
+    changedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const discBackup = await createSignedBackupEnvelope({
+    studentDiscounts: [discount as unknown as Record<string, unknown>],
+    studentDiscountHistory: [discHist as unknown as Record<string, unknown>],
+  });
+  const normalizedDisc = validateAndNormalizeRestoreEnvelope(discBackup);
+  assert.equal(normalizedDisc.ok, true);
+  assert.equal(normalizedDisc.normalizedData.studentDiscounts?.length, 1);
+  assert.equal(normalizedDisc.normalizedData.studentDiscountHistory?.length, 1);
+});

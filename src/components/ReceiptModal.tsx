@@ -4,6 +4,7 @@ import { useCapSavoir } from '../context/CapSavoirContext';
 import { formatDateFr, formatFCFA } from '../engine/abidjanDate';
 import { PAYMENT_METHOD_LABELS } from '../engine/financeEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
+import { buildOfficialReceiptHtml, printHtmlViaIframe } from '../lib/printTemplates';
 import type { Payment, Refund } from '../types/domain';
 import { ModalShell } from './ui/ModalShell';
 import { BannerAlert } from './ui/BannerAlert';
@@ -24,6 +25,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const {
     centerSettings,
     students,
+    groups,
     invoices,
     payments,
     paymentAllocations,
@@ -38,6 +40,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   if (!livePayment && !refund) return null;
 
   const student = students.find((s) => s.id === (livePayment?.studentId || refund?.studentId));
+  const studentGroup = student ? groups.find((g) => g.id === student.groupId) : undefined;
   const linkedAllocs = livePayment
     ? paymentAllocations.filter((a) => a.paymentId === livePayment.id)
     : [];
@@ -49,16 +52,30 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const isProvisional = !!livePayment?.pendingServer;
 
   const receiptSummaryText = livePayment
-    ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${livePayment.receiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(livePayment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[livePayment.method]}\nDate : ${livePayment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
+    ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${livePayment.receiptNumber}${livePayment.paperReceipt ? ` (Cahier ${livePayment.paperReceipt})` : ''}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(livePayment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[livePayment.method]}\nDate : ${livePayment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
     : `${centerSettings?.centerName || 'CAP SAVOIR'} — Remboursement ${refund?.refundReceiptNumber}\nÉlève : ${student ? `${student.firstName} ${student.lastName}` : ''}\nMontant remboursé : ${formatFCFA(refund?.amount || 0)}\nMotif : ${refund?.reason || ''}`;
 
   const whatsappUrl = buildWhatsAppUrl(student?.guardianPhone, receiptSummaryText);
 
   const handlePrint = async () => {
+    const wasDuplicate = isReprint || (livePayment ? livePayment.printCount > 1 : false);
     if (livePayment && !livePayment.pendingServer) {
       await incrementPaymentPrintCount(livePayment.id).catch(() => {});
     }
-    window.print();
+    const html = buildOfficialReceiptHtml({
+      payment: livePayment,
+      refund,
+      student,
+      group: studentGroup,
+      primaryInvoice: primaryInv,
+      allocations: linkedAllocs.map((allocation) => ({
+        allocation,
+        invoice: invoices.find((i) => i.id === allocation.invoiceId),
+      })),
+      centerSettings,
+      isDuplicate: wasDuplicate,
+    });
+    printHtmlViaIframe(html);
   };
 
   const handleShare = async () => {
@@ -191,6 +208,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   {livePayment.externalRef ? ` (${livePayment.externalRef})` : ''}
                 </span>
               </div>
+              {livePayment.paperReceipt && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#29445F]">N° cahier physique</span>
+                  <span className="font-mono text-xs font-semibold text-[#172B46]">
+                    {livePayment.paperReceipt}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span className="text-[#29445F]">Échéance principale</span>
                 <span className="font-mono text-xs text-[#172B46] text-right tabular-nums">

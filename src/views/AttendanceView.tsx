@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
   CheckCheck,
@@ -55,7 +55,18 @@ const QUICK_CORRECTION_REASONS = [
   'Justificatif parent reçu',
 ];
 
-export const AttendanceView: React.FC = () => {
+export interface AttendancePreset {
+  date?: string;
+  groupId?: string;
+  nonce: number;
+}
+
+interface AttendanceViewProps {
+  preset?: AttendancePreset | null;
+  onConsumePreset?: () => void;
+}
+
+export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsumePreset }) => {
   const {
     groups,
     groupScheduleHistory,
@@ -80,6 +91,14 @@ export const AttendanceView: React.FC = () => {
   const [creatingSession, setCreatingSession] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [busyStudentId, setBusyStudentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!preset) return;
+    if (preset.date) setSelectedDate(preset.date);
+    if (preset.groupId) setSelectedGroupId(preset.groupId);
+    setFeedback(null);
+    onConsumePreset?.();
+  }, [preset?.nonce]);
 
   const [pendingCorrection, setPendingCorrection] = useState<{
     studentId: string;
@@ -158,7 +177,18 @@ export const AttendanceView: React.FC = () => {
       else if (st === 'absent_non_justifie') absentUnjust += 1;
       else unmarked += 1;
     }
-    return { present, late, absentJust, absentUnjust, unmarked };
+    const markedTotal = present + late + absentJust + absentUnjust;
+    const attendanceRatePct =
+      markedTotal > 0 ? Math.round(((present + late) / markedTotal) * 100) : 0;
+    return {
+      present,
+      late,
+      absentJust,
+      absentUnjust,
+      unmarked,
+      markedTotal,
+      attendanceRatePct,
+    };
   }, [groupStudents, attendanceByStudentId]);
 
   const isFutureSelectedDate = isFutureAttendanceDate(selectedDate, today);
@@ -444,20 +474,70 @@ export const AttendanceView: React.FC = () => {
           noPadding
           action={
             groupStudents.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
-                <span className="font-bold text-[#27856F]">
-                  {sessionRollSummary.present} présent(s)
-                </span>
-                <span className="font-bold text-[#c85e1b]">
-                  {sessionRollSummary.late} retard(s)
-                </span>
-                <span className="text-[#29445F]">
-                  {sessionRollSummary.absentJust} abs. just.
-                </span>
-                <span className="font-semibold text-rose-700">
-                  {sessionRollSummary.absentUnjust} abs. injust.
-                </span>
-                <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Live SVG Donut Gauge */}
+                {(() => {
+                  const r = 18;
+                  const circ = 2 * Math.PI * r;
+                  const pct = sessionRollSummary.attendanceRatePct;
+                  const dash = sessionRollSummary.markedTotal > 0 ? (pct / 100) * circ : 0;
+                  return (
+                    <div className="flex items-center gap-2 pr-2 border-r border-slate-200/80">
+                      <svg
+                        viewBox="0 0 48 48"
+                        className="w-11 h-11 shrink-0"
+                        role="img"
+                        aria-label={`Taux de présence séance : ${pct}%`}
+                      >
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r={r}
+                          fill="none"
+                          stroke="#E2E8F0"
+                          strokeWidth="5"
+                        />
+                        <circle
+                          cx="24"
+                          cy="24"
+                          r={r}
+                          fill="none"
+                          stroke={pct >= 75 ? '#27856F' : pct >= 50 ? '#F28A45' : '#172B46'}
+                          strokeWidth="5"
+                          strokeLinecap="round"
+                          strokeDasharray={`${dash} ${circ}`}
+                          transform="rotate(-90 24 24)"
+                        />
+                        <text
+                          x="24"
+                          y="26.5"
+                          textAnchor="middle"
+                          fontSize="10.5"
+                          fontWeight="800"
+                          fill="#172B46"
+                          className="tabular-nums"
+                        >
+                          {sessionRollSummary.markedTotal > 0 ? `${pct}%` : '—'}
+                        </text>
+                      </svg>
+                    </div>
+                  );
+                })()}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                  <span className="font-bold text-[#27856F]">
+                    {sessionRollSummary.present} présent(s)
+                  </span>
+                  <span className="font-bold text-[#c85e1b]">
+                    {sessionRollSummary.late} retard(s)
+                  </span>
+                  <span className="text-[#29445F]">
+                    {sessionRollSummary.absentJust} abs. just.
+                  </span>
+                  <span className="font-semibold text-rose-700">
+                    {sessionRollSummary.absentUnjust} abs. injust.
+                  </span>
+                  <span className="text-slate-500">{sessionRollSummary.unmarked} non pointé(s)</span>
+                </div>
               </div>
             ) : undefined
           }
