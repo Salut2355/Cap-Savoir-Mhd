@@ -71,6 +71,16 @@ const CapSavoirWorkspace: React.FC = () => {
     setActiveTab('finances');
   };
 
+  const handleOpenNewStudent = () => {
+    setStudentsPreset({ openCreate: true, nonce: Date.now() });
+    setActiveTab('eleves');
+  };
+
+  const handleOpenUnpaid = () => {
+    setFinancesPreset({ tab: 'echeances', unpaidFilter: 'en_retard', nonce: Date.now() });
+    setActiveTab('finances');
+  };
+
   const handleNavigateNotification = (n: SmartNotification) => {
     const nonce = Date.now();
     if (n.openSyncModal) {
@@ -180,14 +190,24 @@ const CapSavoirWorkspace: React.FC = () => {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-6">
-        <div className="text-center space-y-3">
+      <div className="min-h-screen bg-white flex items-center justify-center p-6">
+        <div className="text-center space-y-4">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
-            alt="CAP SAVOIR"
-            className="h-16 w-auto mx-auto object-contain rounded-xl border border-[#172B46]/15 bg-white p-1"
+            alt="CAP SAVOIR Manager"
+            className="h-16 w-16 mx-auto object-contain rounded-2xl border border-[#DFE0E1] bg-white p-1"
+            referrerPolicy="no-referrer"
           />
-          <p className="text-sm font-semibold text-[#172B46]">Vérification sécurisée de la session...</p>
+          <div className="space-y-2">
+            <h1 className="text-lg font-bold text-[#202A55] tracking-tight">CAP SAVOIR Manager</h1>
+            <div className="flex items-center justify-center gap-2 text-xs text-[#525B76]">
+              <span
+                aria-hidden="true"
+                className="w-3.5 h-3.5 rounded-full border-2 border-[#DFE0E1] border-t-[#F47214] animate-spin"
+              />
+              <span>Vérification sécurisée de la session...</span>
+            </div>
+          </div>
         </div>
       </div>
     );
@@ -232,6 +252,8 @@ const CapSavoirWorkspace: React.FC = () => {
             onOpenStudentDossier={handleOpenStudentDossier}
             onOpenConsistencyControl={handleOpenConsistencyControl}
             onOpenExpensesTab={handleOpenExpensesTab}
+            onOpenNewStudent={handleOpenNewStudent}
+            onOpenUnpaid={handleOpenUnpaid}
           />
         )}
         {activeTab === 'eleves' && (

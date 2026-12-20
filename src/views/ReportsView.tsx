@@ -435,35 +435,35 @@ export const ReportsView: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Rapports & Exports"
-        subtitle={`Période du ${dateStart} au ${dateEnd}`}
+        title="Rapports"
+        subtitle={`Du ${dateStart} au ${dateEnd}`}
         actions={
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
               onClick={() => applyPeriodPreset('this_month')}
-              className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
+              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
             >
               Ce mois
             </button>
             <button
               type="button"
               onClick={() => applyPeriodPreset('last_month')}
-              className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
+              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
             >
-              Mois dernier
+              Mois passé
             </button>
             <button
               type="button"
               onClick={() => applyPeriodPreset('last_7')}
-              className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
+              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
             >
-              7 derniers jours
+              7 jours
             </button>
             <button
               type="button"
               onClick={() => applyPeriodPreset('year')}
-              className="cs-btn-secondary min-h-[44px] sm:min-h-[38px] px-3 text-xs"
+              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
             >
               Année
             </button>
@@ -472,14 +472,14 @@ export const ReportsView: React.FC = () => {
                 type="date"
                 value={dateStart}
                 onChange={(e) => setDateStart(e.target.value)}
-                className="cs-input min-h-[44px] sm:min-h-[38px] px-2.5 tabular-nums"
+                className="cs-input min-h-[40px] px-2.5 tabular-nums"
               />
-              <span className="text-[#29445F]">→</span>
+              <span className="text-[#525B76]">→</span>
               <input
                 type="date"
                 value={dateEnd}
                 onChange={(e) => setDateEnd(e.target.value)}
-                className="cs-input min-h-[44px] sm:min-h-[38px] px-2.5 tabular-nums"
+                className="cs-input min-h-[40px] px-2.5 tabular-nums"
               />
             </div>
           </div>
@@ -522,31 +522,31 @@ export const ReportsView: React.FC = () => {
           icon={<Wallet className="w-4 h-4" />}
           bodyClassName="space-y-3 text-xs"
         >
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#DFE0E1]/70">
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Autres recettes validées</span>
-              <strong className="tabular-nums text-[#27856F]">{formatFCFA(fin.totalOtherRevenues)}</strong>
+              <span className="text-[#525B76]">Autres recettes validées</span>
+              <strong className="tabular-nums text-[#0C7516]">{formatFCFA(fin.totalOtherRevenues)}</strong>
             </div>
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Dépenses validées</span>
+              <span className="text-[#525B76]">Dépenses validées</span>
               <strong className="tabular-nums text-rose-700">-{formatFCFA(fin.totalExpenses)}</strong>
             </div>
             <div className="py-2 flex justify-between gap-3">
               <div>
-                <span className="text-[#29445F]">Taux de recouvrement écolage (période)</span>
-                <p className="text-[11px] text-[#29445F]/75">Net encaissé écolage ÷ Facturé sur la période</p>
+                <span className="text-[#525B76]">Taux de recouvrement écolage (période)</span>
+                <p className="text-[11px] text-[#525B76]/75">Net encaissé écolage ÷ Facturé sur la période</p>
               </div>
-              <strong className="tabular-nums text-[#172B46] shrink-0">
+              <strong className="tabular-nums text-[#202A55] shrink-0">
                 {collectionRate !== null ? `${collectionRate}%` : '—'}
               </strong>
             </div>
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Créances impayées totales (toutes périodes)</span>
-              <strong className="tabular-nums text-[#172B46]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
+              <span className="text-[#525B76]">Créances impayées totales (toutes périodes)</span>
+              <strong className="tabular-nums text-[#202A55]">{formatFCFA(fin.totalOutstandingReceivables)}</strong>
             </div>
           </div>
-          <p className="font-bold text-[#172B46] pt-1">Encaissements écolage par canal (période)</p>
-          <div className="rounded-xl border border-slate-200/85 overflow-hidden divide-y divide-slate-100">
+          <p className="font-bold text-[#202A55] pt-1">Encaissements écolage par canal (période)</p>
+          <div className="rounded-xl border border-[#DFE0E1]/85 overflow-hidden divide-y divide-[#DFE0E1]/70">
             {(() => {
               const methods = Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[];
               const maxChan = Math.max(1, ...methods.map((m) => fin.cashInByMethod[m]));
@@ -557,18 +557,18 @@ export const ReportsView: React.FC = () => {
                 const sharePct = totalChan > 0 ? Math.round((amount / totalChan) * 100) : 0;
                 const barColor =
                   m === 'especes'
-                    ? 'bg-[#27856F]'
+                    ? 'bg-[#0C7516]'
                     : m === 'wave' || m === 'orange_money' || m === 'mtn_momo' || m === 'moov_money'
-                      ? 'bg-[#F28A45]'
-                      : 'bg-[#172B46]';
+                      ? 'bg-[#F47214]'
+                      : 'bg-[#202A55]';
                 return (
                   <div key={m} className="px-3.5 py-2.5 bg-slate-50/90 space-y-1.5">
                     <div className="flex justify-between gap-2">
-                      <span className="text-[#29445F]">{PAYMENT_METHOD_LABELS[m]}</span>
-                      <span className="font-bold tabular-nums text-[#172B46]">
+                      <span className="text-[#525B76]">{PAYMENT_METHOD_LABELS[m]}</span>
+                      <span className="font-bold tabular-nums text-[#202A55]">
                         {formatFCFA(amount)}
                         {totalChan > 0 ? (
-                          <span className="text-[11px] font-medium text-[#29445F] ml-1.5">
+                          <span className="text-[11px] font-medium text-[#525B76] ml-1.5">
                             ({sharePct}%)
                           </span>
                         ) : null}
@@ -593,49 +593,49 @@ export const ReportsView: React.FC = () => {
           icon={<Users className="w-4 h-4" />}
           bodyClassName="space-y-3 text-xs"
         >
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#DFE0E1]/70">
             <div className="py-2 flex justify-between gap-3">
               <div>
-                <span className="text-[#29445F]">Taux d’assiduité global (séances annulées exclues)</span>
-                <p className="text-[11px] text-[#29445F]/75">(Présents + Retards) ÷ Pointages valides</p>
+                <span className="text-[#525B76]">Taux d’assiduité global (séances annulées exclues)</span>
+                <p className="text-[11px] text-[#525B76]/75">(Présents + Retards) ÷ Pointages valides</p>
               </div>
-              <strong className="tabular-nums text-[#172B46] shrink-0">{attStats.attendanceRatePercent}%</strong>
+              <strong className="tabular-nums text-[#202A55] shrink-0">{attStats.attendanceRatePercent}%</strong>
             </div>
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Séances réalisées / prévues / annulées</span>
-              <strong className="tabular-nums text-[#172B46]">
+              <span className="text-[#525B76]">Séances réalisées / prévues / annulées</span>
+              <strong className="tabular-nums text-[#202A55]">
                 {attStats.realizedSessions} / {attStats.plannedSessions} / {attStats.cancelledSessions}
               </strong>
             </div>
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Présents + retards vs absences</span>
-              <strong className="tabular-nums text-[#172B46]">
+              <span className="text-[#525B76]">Présents + retards vs absences</span>
+              <strong className="tabular-nums text-[#202A55]">
                 {attStats.presentCount + attStats.lateCount} vs {attStats.absentJustifiedCount + attStats.absentUnjustifiedCount}
               </strong>
             </div>
             <div className="py-2 flex justify-between gap-3">
               <div>
-                <span className="text-[#29445F]">Taux de conversion prospects → élèves</span>
-                <p className="text-[11px] text-[#29445F]/75">Prospects convertis ÷ Total prospects</p>
+                <span className="text-[#525B76]">Taux de conversion prospects → élèves</span>
+                <p className="text-[11px] text-[#525B76]/75">Prospects convertis ÷ Total prospects</p>
               </div>
-              <strong className="tabular-nums text-[#27856F] shrink-0">{conversionRate}%</strong>
+              <strong className="tabular-nums text-[#0C7516] shrink-0">{conversionRate}%</strong>
             </div>
             <div className="py-2 flex justify-between">
-              <span className="text-[#29445F]">Relances parents journalisées (période)</span>
-              <strong className="tabular-nums text-[#172B46]">{reminderCountInPeriod}</strong>
+              <span className="text-[#525B76]">Relances parents journalisées (période)</span>
+              <strong className="tabular-nums text-[#202A55]">{reminderCountInPeriod}</strong>
             </div>
           </div>
           {groupHoursSummary.length > 0 && (
-            <div className="pt-2 border-t border-slate-100 space-y-1.5">
-              <p className="font-bold text-[#172B46]">Volume horaire réalisé par groupe</p>
-              <div className="rounded-xl border border-slate-200/85 overflow-hidden divide-y divide-slate-100">
+            <div className="pt-2 border-t border-[#DFE0E1]/70 space-y-1.5">
+              <p className="font-bold text-[#202A55]">Volume horaire réalisé par groupe</p>
+              <div className="rounded-xl border border-[#DFE0E1]/85 overflow-hidden divide-y divide-[#DFE0E1]/70">
                 {groupHoursSummary.map(({ group, sessionsCount, hoursLabel }) => (
-                  <div key={group.id} className="px-3.5 py-2.5 flex justify-between bg-slate-50/90 text-[#29445F]">
+                  <div key={group.id} className="px-3.5 py-2.5 flex justify-between bg-slate-50/90 text-[#525B76]">
                     <span>
-                      <span className="font-mono font-bold text-[#172B46]">{group.code}</span> — {group.name}
+                      <span className="font-mono font-bold text-[#202A55]">{group.code}</span> — {group.name}
                       {group.teacherName ? ` (${group.teacherName})` : ''}
                     </span>
-                    <span className="tabular-nums font-semibold text-[#172B46]">
+                    <span className="tabular-nums font-semibold text-[#202A55]">
                       {sessionsCount} séance(s) · {hoursLabel}
                     </span>
                   </div>
@@ -691,8 +691,8 @@ export const ReportsView: React.FC = () => {
                 >
                   <defs>
                     <linearGradient id="cs-cash-area" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#172B46" stopOpacity="0.22" />
-                      <stop offset="100%" stopColor="#172B46" stopOpacity="0.01" />
+                      <stop offset="0%" stopColor="#202A55" stopOpacity="0.22" />
+                      <stop offset="100%" stopColor="#202A55" stopOpacity="0.01" />
                     </linearGradient>
                   </defs>
                   {[0.25, 0.5, 0.75, 1].map((frac) => {
@@ -723,7 +723,7 @@ export const ReportsView: React.FC = () => {
                     <path
                       d={linePath}
                       fill="none"
-                      stroke="#172B46"
+                      stroke="#202A55"
                       strokeWidth="2.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -731,14 +731,14 @@ export const ReportsView: React.FC = () => {
                   )}
                   {coords.map(({ x, y, item }) => (
                     <g key={item.key}>
-                      <circle cx={x} cy={y} r="4.5" fill="#F28A45" stroke="#ffffff" strokeWidth="1.5" />
+                      <circle cx={x} cy={y} r="4.5" fill="#F47214" stroke="#ffffff" strokeWidth="1.5" />
                       <text
                         x={x}
                         y={svgH - 6}
                         textAnchor="middle"
                         fontSize="10.5"
                         fontWeight="600"
-                        fill="#29445F"
+                        fill="#525B76"
                       >
                         {item.label}
                       </text>
@@ -749,9 +749,9 @@ export const ReportsView: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
                 {sixMonthSeries.map((m) => (
                   <div key={m.key} className="cs-inset px-3 py-2 space-y-0.5 tabular-nums">
-                    <p className="font-bold text-[#172B46]">{m.label}</p>
-                    <p className="font-extrabold text-[#172B46]">{formatFCFA(m.netCashIn)}</p>
-                    <p className="text-[11px] font-semibold text-[#27856F]">
+                    <p className="font-bold text-[#202A55]">{m.label}</p>
+                    <p className="font-extrabold text-[#202A55]">{formatFCFA(m.netCashIn)}</p>
+                    <p className="text-[11px] font-semibold text-[#0C7516]">
                       Assiduité : {m.attendancePct}%
                     </p>
                   </div>
@@ -777,63 +777,88 @@ export const ReportsView: React.FC = () => {
             {exportMsg}
           </BannerAlert>
         )}
-        <div className="flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={exportStudentsCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Élèves (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportInvoicesCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Échéances (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportPaymentsCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Paiements (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportExpensesRevenuesCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Dépenses & Recettes (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportAttendanceCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Présences (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportUnpaidCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Impayés (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={exportPeriodicTreasuryCsv}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Trésorerie périodique (CSV)
-          </button>
-          <button
-            type="button"
-            onClick={handlePrintOverdueList}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
-          >
-            <Printer className="w-4 h-4 text-[#172B46]" /> Imprimer état des impayés ({overduePrintRows.length})
-          </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {[
+            {
+              key: 'students',
+              title: 'Élèves (CSV)',
+              desc: 'Liste complète, niveaux et tuteurs',
+              tone: 'bg-[#F0F4FD] text-[#063199]',
+              icon: <Users className="w-4 h-4" />,
+              onClick: exportStudentsCsv,
+            },
+            {
+              key: 'invoices',
+              title: 'Échéances (CSV)',
+              desc: 'Cycles mensuels, montants dus et payés',
+              tone: 'bg-[#F0F4FD] text-[#202A55]',
+              icon: <Receipt className="w-4 h-4" />,
+              onClick: exportInvoicesCsv,
+            },
+            {
+              key: 'payments',
+              title: 'Paiements (CSV)',
+              desc: 'Reçus, canaux et statuts validés',
+              tone: 'bg-[#E6F6E8] text-[#0C7516]',
+              icon: <Wallet className="w-4 h-4" />,
+              onClick: exportPaymentsCsv,
+            },
+            {
+              key: 'expenses',
+              title: 'Dépenses & Recettes (CSV)',
+              desc: 'Autres entrées et sorties de caisse',
+              tone: 'bg-[#FFF3E6] text-[#B84A00]',
+              icon: <FileSpreadsheet className="w-4 h-4" />,
+              onClick: exportExpensesRevenuesCsv,
+            },
+            {
+              key: 'attendance',
+              title: 'Présences (CSV)',
+              desc: `Pointages du ${dateStart} au ${dateEnd}`,
+              tone: 'bg-[#E6F6E8] text-[#0C7516]',
+              icon: <FileSpreadsheet className="w-4 h-4" />,
+              onClick: exportAttendanceCsv,
+            },
+            {
+              key: 'unpaid',
+              title: 'Impayés (CSV)',
+              desc: `${overduePrintRows.length} élève(s) avec solde dû`,
+              tone: 'bg-[#FEF2F2] text-[#B42318]',
+              icon: <FileSpreadsheet className="w-4 h-4" />,
+              onClick: exportUnpaidCsv,
+            },
+            {
+              key: 'treasury',
+              title: 'Trésorerie 20 → 20 (CSV)',
+              desc: 'Historique périodique et clôtures',
+              tone: 'bg-[#F0F4FD] text-[#202A55]',
+              icon: <TrendingUp className="w-4 h-4" />,
+              onClick: exportPeriodicTreasuryCsv,
+            },
+            {
+              key: 'print-overdue',
+              title: `Imprimer les impayés (${overduePrintRows.length})`,
+              desc: 'État A4 prêt pour impression',
+              tone: 'bg-[#F5F6F9] text-[#202A55]',
+              icon: <Printer className="w-4 h-4" />,
+              onClick: handlePrintOverdueList,
+            },
+          ].map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={item.onClick}
+              className="rounded-xl border border-[#DFE0E1] bg-white hover:border-[#5288EE]/60 hover:bg-[#F5F6F9]/60 p-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[64px]"
+            >
+              <span className={`w-10 h-10 rounded-xl inline-flex items-center justify-center shrink-0 ${item.tone}`}>
+                {item.icon}
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[#202A55] truncate">{item.title}</p>
+                <p className="text-[11px] text-[#525B76] truncate mt-0.5">{item.desc}</p>
+              </div>
+            </button>
+          ))}
           <button
             type="button"
             onClick={async () => {
@@ -844,9 +869,15 @@ export const ReportsView: React.FC = () => {
                 setExportMsg(err instanceof Error ? err.message : 'Échec de l’export JSON.');
               }
             }}
-            className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            className="cs-btn-cta min-h-[64px] px-4 text-xs justify-start gap-3"
           >
-            <Download className="w-4 h-4" /> Export complet signé SHA-256 (JSON)
+            <span className="w-10 h-10 rounded-xl bg-[#202A55]/12 text-[#202A55] inline-flex items-center justify-center shrink-0">
+              <Download className="w-4 h-4" />
+            </span>
+            <div className="min-w-0 text-left">
+              <p className="font-extrabold leading-tight">Export complet (JSON)</p>
+              <p className="text-[11px] font-semibold text-[#202A55]/80 mt-0.5">Signé SHA-256</p>
+            </div>
           </button>
         </div>
       </SectionCard>

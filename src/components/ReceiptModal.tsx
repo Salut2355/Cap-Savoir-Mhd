@@ -165,7 +165,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-[#27856F]/10 px-3.5 text-xs text-[#27856F] hover:bg-[#27856F]/15"
+              className="cs-btn min-h-[44px] border border-[#0C7516]/35 bg-[#0C7516]/10 px-3.5 text-xs text-[#0C7516] hover:bg-[#0C7516]/15"
             >
               <MessageCircle className="w-4 h-4" />
               WhatsApp parent
@@ -193,7 +193,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       <div className="space-y-4">
         {siblingPayments && siblingPayments.length > 1 && onSelectPayment && (
           <div className="cs-info-box p-2.5 space-y-1.5">
-            <p className="text-[11px] font-bold text-[#172B46]">
+            <p className="text-[11px] font-bold text-[#202A55]">
               Reçus de la fratrie ({siblingPayments.length} enfants) :
             </p>
             <div className="flex flex-wrap gap-1.5">
@@ -207,8 +207,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                     onClick={() => onSelectPayment(sp)}
                     className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
                       active
-                        ? 'bg-[#172B46] text-white border-[#172B46]'
-                        : 'bg-white text-[#172B46] border-slate-200 hover:bg-slate-50'
+                        ? 'bg-[#202A55] text-white border-[#202A55]'
+                        : 'bg-white text-[#202A55] border-[#DFE0E1] hover:bg-slate-50'
                     }`}
                   >
                     {sib ? `${sib.firstName}` : sp.receiptNumber} · {formatFCFA(sp.amountCashReceived)}
@@ -220,8 +220,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         )}
 
         {showDuplicata && (
-          <div className="pointer-events-none select-none border-2 border-dashed border-[#F28A45] bg-[#F28A45]/10 rounded-xl py-2 text-center">
-            <span className="text-xs font-extrabold tracking-widest text-[#172B46]">
+          <div className="pointer-events-none select-none border-2 border-dashed border-[#F47214] bg-[#F47214]/10 rounded-xl py-2 text-center">
+            <span className="text-xs font-extrabold tracking-widest text-[#202A55]">
               Duplicata — Réimpression
             </span>
           </div>
@@ -233,46 +233,46 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           </BannerAlert>
         )}
 
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+        <div className="flex items-start justify-between gap-4 pb-4 border-b border-[#DFE0E1]">
           <div className="flex items-center gap-3">
             <img
               src="/assets/aistudio/1001140628_858f34db.jpg"
               alt="CAP SAVOIR"
-              className="h-12 w-auto object-contain rounded-lg border border-slate-200/80 p-0.5"
+              className="h-12 w-auto object-contain rounded-lg border border-[#DFE0E1] p-0.5"
               referrerPolicy="no-referrer"
             />
             <div>
-              <p className="text-base font-extrabold text-[#172B46]">
+              <p className="text-base font-extrabold text-[#202A55]">
                 {centerSettings?.centerName || 'CAP SAVOIR'}
               </p>
-              <p className="text-xs text-[#29445F]">
+              <p className="text-xs text-[#525B76]">
                 {centerSettings?.tagline || 'Cours à domicile sur mesure'}
               </p>
               {centerSettings?.phone && (
-                <p className="text-xs text-[#29445F]/80 mt-0.5 tabular-nums">{centerSettings.phone}</p>
+                <p className="text-xs text-[#525B76]/80 mt-0.5 tabular-nums">{centerSettings.phone}</p>
               )}
             </div>
           </div>
           <div className="text-right text-xs">
-            <p className="font-mono font-bold text-[#172B46] tabular-nums">
+            <p className="font-mono font-bold text-[#202A55] tabular-nums">
               {livePayment ? livePayment.receiptNumber : refund?.refundReceiptNumber}
             </p>
-            <p className="text-[#29445F] mt-0.5 tabular-nums">
+            <p className="text-[#525B76] mt-0.5 tabular-nums">
               {livePayment ? livePayment.paymentDateTimeAbidjan : formatDateFr(refund?.refundDate)}
             </p>
           </div>
         </div>
 
-        <div className="py-1 space-y-2.5 text-sm border-b border-slate-200 pb-4">
+        <div className="py-1 space-y-2.5 text-sm border-b border-[#DFE0E1] pb-4">
           <div className="flex justify-between gap-2">
-            <span className="text-[#29445F]">Élève</span>
-            <span className="font-semibold text-[#172B46] text-right">
+            <span className="text-[#525B76]">Élève</span>
+            <span className="font-semibold text-[#202A55] text-right">
               {student ? `${student.firstName} ${student.lastName}` : '—'}
             </span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="text-[#29445F]">Matricule / Niveau</span>
-            <span className="font-mono text-xs font-semibold text-[#172B46]">
+            <span className="text-[#525B76]">Matricule / Niveau</span>
+            <span className="font-mono text-xs font-semibold text-[#202A55]">
               {student ? `${student.matricule} · ${student.level}` : '—'}
             </span>
           </div>
@@ -280,31 +280,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           {livePayment && (
             <>
               <div className="flex justify-between gap-2">
-                <span className="text-[#29445F]">Nature du règlement</span>
-                <span className="font-medium text-[#172B46]">
+                <span className="text-[#525B76]">Nature du règlement</span>
+                <span className="font-medium text-[#202A55]">
                   {livePayment.paymentType === 'complementaire'
                     ? 'Versement complémentaire'
                     : 'Encaissement initial'}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#29445F]">Mode de paiement</span>
-                <span className="font-medium text-[#172B46]">
+                <span className="text-[#525B76]">Mode de paiement</span>
+                <span className="font-medium text-[#202A55]">
                   {PAYMENT_METHOD_LABELS[livePayment.method]}
                   {livePayment.externalRef ? ` (${livePayment.externalRef})` : ''}
                 </span>
               </div>
               {livePayment.paperReceipt && (
                 <div className="flex justify-between gap-2">
-                  <span className="text-[#29445F]">N° cahier physique</span>
-                  <span className="font-mono text-xs font-semibold text-[#172B46]">
+                  <span className="text-[#525B76]">N° cahier physique</span>
+                  <span className="font-mono text-xs font-semibold text-[#202A55]">
                     {livePayment.paperReceipt}
                   </span>
                 </div>
               )}
               <div className="flex justify-between gap-2">
-                <span className="text-[#29445F]">Échéance principale</span>
-                <span className="font-mono text-xs text-[#172B46] text-right tabular-nums">
+                <span className="text-[#525B76]">Échéance principale</span>
+                <span className="font-mono text-xs text-[#202A55] text-right tabular-nums">
                   {primaryInv
                     ? `${primaryInv.invoiceNumber} (${formatDateFr(primaryInv.cycleStartDate)} → ${formatDateFr(primaryInv.cycleEndDate)})`
                     : 'Affectation crédit / multiple'}
@@ -316,22 +316,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           {refund && (
             <>
               <div className="flex justify-between gap-2">
-                <span className="text-[#29445F]">Mode de remboursement</span>
-                <span className="font-medium text-[#172B46]">
+                <span className="text-[#525B76]">Mode de remboursement</span>
+                <span className="font-medium text-[#202A55]">
                   {PAYMENT_METHOD_LABELS[refund.method]}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-[#29445F]">Motif</span>
-                <span className="text-[#172B46] text-right">{refund.reason}</span>
+                <span className="text-[#525B76]">Motif</span>
+                <span className="text-[#202A55] text-right">{refund.reason}</span>
               </div>
             </>
           )}
         </div>
 
         {livePayment && (linkedAllocs.length > 0 || primaryInv) && (
-          <div className="pb-4 border-b border-slate-200 space-y-2">
-            <p className="text-xs font-bold text-[#172B46]">
+          <div className="pb-4 border-b border-[#DFE0E1] space-y-2">
+            <p className="text-xs font-bold text-[#202A55]">
               Détail des échéances réglées
             </p>
             <div className="space-y-1.5 text-xs">
@@ -339,7 +339,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 linkedAllocs.map((alloc) => {
                   const inv = invoices.find((i) => i.id === alloc.invoiceId);
                   return (
-                    <div key={alloc.id} className="flex justify-between gap-3 text-[#172B46]">
+                    <div key={alloc.id} className="flex justify-between gap-3 text-[#202A55]">
                       <span className="tabular-nums">
                         {inv
                           ? `${inv.invoiceNumber} (${formatDateFr(inv.cycleStartDate)} → ${formatDateFr(inv.cycleEndDate)})`
@@ -357,7 +357,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   );
                 })
               ) : primaryInv ? (
-                <div className="flex justify-between gap-3 text-[#172B46]">
+                <div className="flex justify-between gap-3 text-[#202A55]">
                   <span className="tabular-nums">
                     {primaryInv.invoiceNumber} ({formatDateFr(primaryInv.cycleStartDate)} →{' '}
                     {formatDateFr(primaryInv.cycleEndDate)})
@@ -377,14 +377,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         <div className="space-y-2">
           {livePayment ? (
             <>
-              <div className="flex justify-between text-base font-extrabold text-[#172B46]">
+              <div className="flex justify-between text-base font-extrabold text-[#202A55]">
                 <span>Montant encaissé</span>
-                <span className="tabular-nums text-[#27856F]">
+                <span className="tabular-nums text-[#0C7516]">
                   {formatFCFA(livePayment.amountCashReceived)}
                 </span>
               </div>
               {livePayment.creditApplied > 0 && (
-                <div className="flex justify-between text-xs text-[#29445F]">
+                <div className="flex justify-between text-xs text-[#525B76]">
                   <span>Crédit élève appliqué</span>
                   <span className="tabular-nums font-semibold">
                     {formatFCFA(livePayment.creditApplied)}
@@ -392,7 +392,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 </div>
               )}
               {livePayment.overpaymentCreditGenerated > 0 && (
-                <div className="flex justify-between text-xs text-[#27856F] font-semibold">
+                <div className="flex justify-between text-xs text-[#0C7516] font-semibold">
                   <span>Crédit élève généré (trop-perçu)</span>
                   <span className="tabular-nums">
                     +{formatFCFA(livePayment.overpaymentCreditGenerated)}
@@ -408,7 +408,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
           )}
         </div>
 
-        <p className="pt-3 border-t border-slate-100 text-xs text-[#29445F]/75 text-center">
+        <p className="pt-3 border-t border-[#DFE0E1]/70 text-xs text-[#525B76]/75 text-center">
           Document CAP SAVOIR MANAGER · Heure Africa/Abidjan (GMT)
         </p>
       </div>

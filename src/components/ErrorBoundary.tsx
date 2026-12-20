@@ -62,19 +62,19 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4">
+        <div className="min-h-screen bg-[#F5F6F9] flex items-center justify-center p-4">
           <div className="w-full max-w-md cs-panel p-6 space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-lg bg-[#F28A45]/20 text-[#172B46] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#FFF3E6] text-[#B84A00] flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <h1 className="text-lg font-bold text-[#172B46]">
+                <h1 className="text-lg font-bold text-[#202A55]">
                   {isPermissionError
                     ? 'Accès Firestore refusé'
                     : 'Interruption de l’application'}
                 </h1>
-                <p className="text-xs text-[#29445F] mt-0.5">
+                <p className="text-xs text-[#525B76] mt-0.5">
                   {isPermissionError
                     ? 'Droits insuffisants ou règles de sécurité Firestore non encore déployées.'
                     : 'Une erreur bloquante a empêché l’affichage de cette vue.'}
@@ -82,7 +82,7 @@ export class ErrorBoundary extends Component<Props, State> {
               </div>
             </div>
 
-            <div className="cs-inset p-3 text-xs text-[#29445F] leading-relaxed break-words">
+            <div className="cs-inset p-3 text-xs text-[#202A55] leading-relaxed break-words">
               {friendly}
             </div>
 
@@ -97,7 +97,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="cs-btn-primary flex-1 min-h-[44px] px-4 text-sm"
+                className="cs-btn-primary flex-1 min-h-[48px] px-4 text-sm"
               >
                 <RotateCcw className="w-4 h-4" />
                 Réessayer
@@ -105,7 +105,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={this.handleSignOutAndReload}
-                className="cs-btn-secondary min-h-[44px] px-4 text-sm"
+                className="cs-btn-secondary min-h-[48px] px-4 text-sm"
               >
                 <LogOut className="w-4 h-4" />
                 Déconnexion

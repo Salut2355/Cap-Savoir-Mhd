@@ -12,19 +12,19 @@ interface StatCardProps {
 }
 
 const ICON_BG: Record<StatTone, string> = {
-  navy: 'bg-[#EEF4F8] text-[#172B46]',
-  teal: 'bg-[#27856F]/12 text-[#27856F]',
-  orange: 'bg-[#F28A45]/15 text-[#c85e1b]',
-  danger: 'bg-rose-50 text-rose-700',
-  neutral: 'bg-slate-100 text-[#29445F]',
+  navy: 'bg-[#F0F4FD] text-[#063199]',
+  teal: 'bg-[#E6F6E8] text-[#0C7516]',
+  orange: 'bg-[#FFF3E6] text-[#B84A00]',
+  danger: 'bg-[#FEF2F2] text-[#B42318]',
+  neutral: 'bg-[#F5F6F9] text-[#525B76]',
 };
 
 const VALUE_COLOR: Record<StatTone, string> = {
-  navy: 'text-[#172B46]',
-  teal: 'text-[#27856F]',
-  orange: 'text-[#c85e1b]',
-  danger: 'text-rose-700',
-  neutral: 'text-[#172B46]',
+  navy: 'text-[#202A55]',
+  teal: 'text-[#0C7516]',
+  orange: 'text-[#B84A00]',
+  danger: 'text-[#B42318]',
+  neutral: 'text-[#202A55]',
 };
 
 export const StatCard: React.FC<StatCardProps> = ({
@@ -36,18 +36,18 @@ export const StatCard: React.FC<StatCardProps> = ({
   onClick,
 }) => {
   const content = (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <p className="text-[13px] font-semibold text-[#29445F]">{label}</p>
-        <p className={`text-xl sm:text-2xl font-extrabold tabular-nums mt-1.5 tracking-tight ${VALUE_COLOR[tone]}`}>
+    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+      <div className="min-w-0 order-2 sm:order-1">
+        <p className="text-xs sm:text-[13px] font-medium text-[#525B76] leading-snug">{label}</p>
+        <p className={`text-lg sm:text-2xl font-bold tabular-nums mt-0.5 sm:mt-1 tracking-tight leading-tight ${VALUE_COLOR[tone]}`}>
           {value}
         </p>
         {hint && (
-          <p className="text-xs text-[#29445F]/85 mt-1 tabular-nums">{hint}</p>
+          <p className="text-[11px] sm:text-xs text-[#525B76] mt-1 tabular-nums leading-snug">{hint}</p>
         )}
       </div>
       {icon && (
-        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${ICON_BG[tone]}`}>
+        <div className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 order-1 sm:order-2 ${ICON_BG[tone]}`}>
           {icon}
         </div>
       )}
@@ -59,12 +59,12 @@ export const StatCard: React.FC<StatCardProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className="cs-panel p-4 sm:p-5 text-left w-full hover:border-[#172B46]/30 hover:shadow-md transition-all cursor-pointer"
+        className="cs-panel p-3.5 sm:p-5 text-left w-full hover:border-[#5288EE]/70 hover:bg-[#F5F6F9]/50 transition-colors cursor-pointer"
       >
         {content}
       </button>
     );
   }
 
-  return <div className="cs-panel p-4 sm:p-5">{content}</div>;
+  return <div className="cs-panel p-3.5 sm:p-5">{content}</div>;
 };

@@ -303,7 +303,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Prospects & Relances"
+        title="Prospects"
         subtitle={`${prospects.length} dossier(s) · ${
           prospects.filter(
             (p) =>
@@ -312,7 +312,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               p.stage !== 'converti' &&
               !isAbandonedProspectStage(p.stage)
           ).length
-        } relance(s) due(s)`}
+        } à rappeler`}
         actions={
           <button
             type="button"
@@ -320,10 +320,10 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               setError(null);
               setShowCreate(true);
             }}
-            className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            className="cs-btn-cta min-h-[44px] px-5 text-sm"
           >
             <Plus className="w-4 h-4" />
-            Nouveau prospect
+            Nouveau
           </button>
         }
       />
@@ -386,23 +386,23 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               <div
                 key={p.id}
                 className={`cs-panel p-5 space-y-3 flex flex-col justify-between transition ${
-                  highlightedId === p.id ? 'ring-2 ring-[#F28A45] bg-[#EEF4F8]/40' : ''
+                  highlightedId === p.id ? 'ring-2 ring-[#F47214] bg-[#F0F4FD]/40' : ''
                 }`}
               >
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#F0F4FD] text-[#202A55] flex items-center justify-center text-xs font-extrabold shrink-0">
                         {initials}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="text-base font-extrabold text-[#172B46] truncate">
+                        <h3 className="text-base font-extrabold text-[#202A55] truncate">
                           {p.firstName} {p.lastName}
                         </h3>
-                        <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
+                        <p className="text-xs text-[#525B76] mt-0.5 tabular-nums">
                           {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
                         </p>
-                        <p className="text-[11px] text-[#29445F]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
+                        <p className="text-[11px] text-[#525B76]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
                       </div>
                     </div>
                     <select
@@ -425,7 +425,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                           )
                         );
                       }}
-                      className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#172B46]"
+                      className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#202A55]"
                     >
                       {STAGE_KEYS.map((st) => (
                         <option key={st} value={st}>
@@ -436,8 +436,8 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                   </div>
 
                   {isAbandonedProspectStage(p.stage) && (
-                    <div className="cs-inset px-3 py-2.5 text-xs text-[#29445F]">
-                      <span className="font-semibold text-[#172B46]">Motif d’abandon :</span>{' '}
+                    <div className="cs-inset px-3 py-2.5 text-xs text-[#525B76]">
+                      <span className="font-semibold text-[#202A55]">Motif d’abandon :</span>{' '}
                       {p.lossReason || 'Archive historique sans motif'}
                     </div>
                   )}
@@ -446,32 +446,32 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                     <div
                       className={`rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2 tabular-nums ${
                         isOverdue
-                          ? 'bg-[#F28A45]/14 border border-[#F28A45]/45 text-[#172B46] font-bold'
-                          : 'cs-inset text-[#29445F]'
+                          ? 'bg-[#F47214]/14 border border-[#F47214]/45 text-[#202A55] font-bold'
+                          : 'cs-inset text-[#525B76]'
                       }`}
                     >
                       <span className="flex items-center gap-1.5">
-                        <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#c85e1b]' : 'text-[#29445F]'}`} />
+                        <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#B84A00]' : 'text-[#525B76]'}`} />
                         Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
                       </span>
                       {isOverdue && (
-                        <span className="text-[#c85e1b] font-extrabold">À relancer</span>
+                        <span className="text-[#B84A00] font-extrabold">À relancer</span>
                       )}
                     </div>
                   )}
 
                   {followUps.length > 0 && (
                     <div className="cs-lavender-box p-3 text-xs space-y-1">
-                      <p className="font-semibold text-[#172B46]">
+                      <p className="font-semibold text-[#202A55]">
                         Dernière relance ({formatDateFr(followUps[0].contactDate)}) :
                       </p>
-                      <p className="text-[#29445F]">{followUps[0].summary}</p>
+                      <p className="text-[#525B76]">{followUps[0].summary}</p>
                     </div>
                   )}
                 </div>
 
                 {p.stage !== 'converti' && (
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                  <div className="pt-3 border-t border-[#DFE0E1]/70 flex flex-wrap gap-2">
                     {telHref && (
                       <a
                         href={telHref}
@@ -486,9 +486,9 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                         href={waHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
+                        className="cs-btn min-h-[44px] border border-[#0C7516]/35 bg-[#0C7516]/10 px-3 text-xs text-[#202A55] hover:bg-[#0C7516]/15"
                       >
-                        <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
+                        <MessageCircle className="w-3.5 h-3.5 text-[#0C7516]" />
                         WhatsApp
                       </a>
                     )}
@@ -571,7 +571,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
         <form id="prospect-create-form" onSubmit={handleCreate} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Prénom *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Prénom *</label>
               <input
                 required
                 value={firstName}
@@ -580,7 +580,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Nom *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Nom *</label>
               <input
                 required
                 value={lastName}
@@ -589,7 +589,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Téléphone *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Téléphone *</label>
               <input
                 required
                 type="tel"
@@ -599,7 +599,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Niveau souhaité *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Niveau souhaité *</label>
               <select
                 value={targetLevel}
                 onChange={(e) => setTargetLevel(e.target.value as AcademicLevel)}
@@ -613,7 +613,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Canal</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Canal</label>
               <input
                 value={channel}
                 onChange={(e) => setChannel(e.target.value)}
@@ -621,7 +621,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Prochaine relance</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Prochaine relance</label>
               <input
                 type="date"
                 value={nextFollowUp}
@@ -630,7 +630,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block font-semibold text-[#172B46] mb-1">Quartier</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Quartier</label>
               <input
                 value={neighborhood}
                 onChange={(e) => setNeighborhood(e.target.value)}
@@ -638,7 +638,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block font-semibold text-[#172B46] mb-1">Notes</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Notes</label>
               <textarea
                 rows={2}
                 value={notes}
@@ -689,7 +689,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
       >
         <form id="prospect-followup-form" onSubmit={handleAddFollowUp} className="space-y-3 text-xs">
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Moyen de contact</label>
+            <label className="block font-semibold text-[#202A55] mb-1">Moyen de contact</label>
             <input
               required
               value={fuChannel}
@@ -698,7 +698,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
             />
           </div>
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Résumé de l’échange *</label>
+            <label className="block font-semibold text-[#202A55] mb-1">Résumé de l’échange *</label>
             <textarea
               required
               rows={3}
@@ -708,7 +708,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
             />
           </div>
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Prochaine relance</label>
+            <label className="block font-semibold text-[#202A55] mb-1">Prochaine relance</label>
             <input
               type="date"
               value={fuNextDate}
@@ -770,8 +770,8 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                 onClick={() => setAbandonReason(preset)}
                 className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                   abandonReason === preset
-                    ? 'bg-[#172B46] text-white border-[#172B46]'
-                    : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                    ? 'bg-[#202A55] text-white border-[#202A55]'
+                    : 'bg-slate-50 text-[#202A55] border-[#DFE0E1] hover:bg-slate-100'
                 }`}
               >
                 {preset}
@@ -780,7 +780,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
           </div>
           <form id="prospect-abandon-form" onSubmit={handleConfirmAbandon} className="space-y-3">
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Motif d’abandon *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Motif d’abandon *</label>
               <textarea
                 required
                 minLength={3}
@@ -841,7 +841,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
         {convertTarget && (
           <form id="prospect-convert-form" onSubmit={handleConvert} className="space-y-3 text-xs">
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Groupe d’affectation *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Groupe d’affectation *</label>
               <select
                 required
                 value={convGroupId}
@@ -875,8 +875,8 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               </select>
             </div>
             {(convLevelIncompatible || convCapacityReached) && (
-              <div className="rounded-xl border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 space-y-2 text-xs">
-                <p className="font-bold text-[#172B46]">
+              <div className="rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3 space-y-2 text-xs">
+                <p className="font-bold text-[#202A55]">
                   Contrôle de placement :
                   {convLevelIncompatible
                     ? ` niveau ${convertTarget.targetLevel} incompatible avec ${convGroup?.code}.`
@@ -892,23 +892,23 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                 ) : (
                   <div className="space-y-1.5">
                     {convLevelIncompatible && (
-                      <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                      <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                         <input
                           type="checkbox"
                           checked={convLevelOverride}
                           onChange={(e) => setConvLevelOverride(e.target.checked)}
-                          className="w-4 h-4 accent-[#172B46]"
+                          className="w-4 h-4 accent-[#202A55]"
                         />
                         Dérogation niveau (propriétaire)
                       </label>
                     )}
                     {convCapacityReached && (
-                      <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                      <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                         <input
                           type="checkbox"
                           checked={convCapacityOverride}
                           onChange={(e) => setConvCapacityOverride(e.target.checked)}
-                          className="w-4 h-4 accent-[#172B46]"
+                          className="w-4 h-4 accent-[#202A55]"
                         />
                         Dérogation capacité au-delà de {convGroupCapacity} (propriétaire)
                       </label>
@@ -929,7 +929,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               </div>
             )}
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Date de début des cours *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Date de début des cours *</label>
               <input
                 type="date"
                 required
@@ -939,7 +939,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Nom du tuteur / parent *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Nom du tuteur / parent *</label>
               <input
                 required
                 value={convGuardianName}
@@ -948,7 +948,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Téléphone tuteur *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Téléphone tuteur *</label>
               <input
                 required
                 value={convGuardianPhone}
@@ -960,16 +960,16 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               />
             </div>
             {potentialDuplicate && (
-              <div className="rounded-xl border border-[#F28A45]/55 bg-[#F28A45]/12 p-3 space-y-2 text-xs">
-                <p className="font-bold text-[#172B46]">
+              <div className="rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3 space-y-2 text-xs">
+                <p className="font-bold text-[#202A55]">
                   Doublon potentiel détecté : {potentialDuplicate.firstName} {potentialDuplicate.lastName} ({potentialDuplicate.matricule}) existe déjà avec ce numéro tuteur.
                 </p>
-                <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                   <input
                     type="checkbox"
                     checked={confirmHomonym}
                     onChange={(e) => setConfirmHomonym(e.target.checked)}
-                    className="w-4 h-4 accent-[#172B46]"
+                    className="w-4 h-4 accent-[#202A55]"
                   />
                   Confirmer qu’il s’agit d’un homonyme distinct
                 </label>

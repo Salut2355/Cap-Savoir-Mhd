@@ -88,6 +88,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const {
     user,
+    userRole,
     centerSettings,
     students,
     groups,
@@ -220,6 +221,13 @@ export const AppShell: React.FC<AppShellProps> = ({
   const conflictCount = offlineQueue.filter((o) => o.status === 'conflict').length;
   const pendingCount = offlineQueue.length;
   const activeItem = NAV_ITEMS.find((i) => i.id === activeTab);
+  const userDisplayName = (user?.displayName || '').trim() || (user?.email || 'CAP SAVOIR').split('@')[0];
+  const userRoleLabel = userRole === 'owner' ? 'Propriétaire' : 'Collaborateur';
+  const userInitials = useMemo(() => {
+    const parts = userDisplayName.split(/[\s.@_-]+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return userDisplayName.slice(0, 2).toUpperCase();
+  }, [userDisplayName]);
 
   const handleClickNotification = (n: SmartNotification) => {
     setNotifOpen(false);
@@ -236,45 +244,47 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const renderDesktopNavGroup = (section: 'core' | 'manage', heading: string) => (
     <div className="space-y-1">
-      <p className="px-3 pb-1 text-xs font-semibold text-white/50">
+      <p className="px-3 pb-1 text-[11px] font-semibold text-[#525B76]">
         {heading}
       </p>
       {NAV_ITEMS.filter((i) => i.section === section).map((item) => {
         const Icon = item.icon;
         const active = activeTab === item.id;
+        const navCount =
+          item.id === 'presences'
+            ? unmarkedToday.length
+            : item.id === 'finances'
+              ? approachingCount
+              : 0;
         return (
           <button
             key={item.id}
             type="button"
             onClick={() => onSelectTab(item.id)}
-            className={`relative w-full min-h-[42px] flex items-center gap-3 px-3 rounded-lg text-[13.5px] transition duration-150 cursor-pointer ${
+            className={`relative w-full min-h-[44px] flex items-center gap-3 px-3 rounded-xl text-sm transition-colors cursor-pointer ${
               active
-                ? 'bg-[#29445F] text-white font-semibold'
-                : 'text-white/75 font-medium hover:bg-[#29445F]/55 hover:text-white'
+                ? 'bg-[#FFF3E6] text-[#202A55] font-bold'
+                : 'text-[#525B76] font-medium hover:bg-[#F5F6F9] hover:text-[#202A55]'
             }`}
           >
             {active && (
               <span
                 aria-hidden="true"
-                className="w-1 h-5 rounded-full bg-[#F28A45] shrink-0 -ml-1"
+                className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-[#F47214]"
               />
             )}
-            <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#F28A45]' : 'text-white/60'}`} />
+            <Icon className={`w-[18px] h-[18px] shrink-0 ${active ? 'text-[#F47214]' : 'text-[#525B76]'}`} />
             <span className="flex-1 text-left truncate">{item.label}</span>
-            {item.id === 'finances' && approachingCount > 0 && (
+            {navCount > 0 && (
               <span
-                className="text-[11px] font-bold text-[#F28A45] tabular-nums whitespace-nowrap shrink-0"
-                title={`Échéances à ${leadDays} jour(s) de la fin de cycle à signaler aux parents`}
+                className="text-xs font-bold text-[#B84A00] tabular-nums whitespace-nowrap shrink-0"
+                title={
+                  item.id === 'presences'
+                    ? `${navCount} séance(s) à pointer aujourd’hui`
+                    : `${navCount} échéance(s) à signaler (J-${leadDays})`
+                }
               >
-                J-{leadDays} · {approachingCount}
-              </span>
-            )}
-            {item.id === 'presences' && unmarkedToday.length > 0 && (
-              <span
-                className="text-[11px] font-bold text-[#F28A45] tabular-nums whitespace-nowrap shrink-0"
-                title={`${unmarkedToday.length} séance(s) à pointer aujourd’hui`}
-              >
-                {unmarkedToday.length} à pointer
+                {navCount}
               </span>
             )}
           </button>
@@ -284,10 +294,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] text-[#172B46] flex flex-col lg:flex-row">
-      {/* Desktop Sidebar (248px) — #172B46 Navigation Anchor */}
-      <aside className="no-print hidden lg:flex lg:w-[248px] lg:flex-col lg:fixed lg:inset-y-0 bg-[#172B46] text-white z-30">
-        <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3">
+    <div className="min-h-screen bg-[#F5F6F9] text-[#202A55] flex flex-col lg:flex-row">
+      {/* Desktop Sidebar (240px, clean white v1.0 surface) */}
+      <aside className="no-print hidden lg:flex lg:w-[240px] lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#DFE0E1] text-[#202A55] z-30">
+        <div className="px-4 py-4 border-b border-[#DFE0E1] bg-[#202A55] text-white flex items-center gap-3">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
@@ -298,26 +308,36 @@ export const AppShell: React.FC<AppShellProps> = ({
             <p className="text-sm font-bold text-white tracking-tight truncate">
               {centerSettings?.centerName || 'CAP SAVOIR'}
             </p>
-            <p className="text-[11px] text-white/65 truncate tabular-nums">{clockText}</p>
+            <p className="text-[11px] text-white/75 truncate tabular-nums">{clockText}</p>
+          </div>
+        </div>
+
+        <div className="px-3.5 py-3 border-b border-[#DFE0E1] flex items-center gap-2.5 bg-[#F5F6F9]/70">
+          <div className="w-8 h-8 rounded-full bg-[#063199] text-white text-xs font-bold flex items-center justify-center shrink-0">
+            {userInitials}
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#202A55] truncate">{userDisplayName}</p>
+            <p className="text-[11px] font-semibold text-[#B84A00] truncate">{userRoleLabel}</p>
           </div>
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-5 overflow-y-auto" aria-label="Navigation principale">
           {renderDesktopNavGroup('core', 'Quotidien')}
-          {renderDesktopNavGroup('manage', 'Administration')}
+          {renderDesktopNavGroup('manage', 'Gestion')}
         </nav>
 
-        <div className="p-3.5 border-t border-white/10 space-y-3 bg-[#172B46]">
+        <div className="p-3.5 border-t border-[#DFE0E1] space-y-3 bg-[#F5F6F9]/60">
           <div className="flex items-center justify-between text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-white/85">
+            <span className="flex items-center gap-1.5 font-medium text-[#202A55]">
               {isOnline ? (
                 <>
-                  <Wifi className="w-3.5 h-3.5 text-[#27856F]" />
+                  <Wifi className="w-3.5 h-3.5 text-[#129D20]" />
                   En ligne
                 </>
               ) : (
                 <>
-                  <WifiOff className="w-3.5 h-3.5 text-[#F28A45]" />
+                  <WifiOff className="w-3.5 h-3.5 text-[#F47214]" />
                   Hors ligne
                 </>
               )}
@@ -328,26 +348,25 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={onOpenSyncModal}
                 className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md cursor-pointer tabular-nums ${
                   conflictCount > 0
-                    ? 'bg-rose-500 text-white'
-                    : 'bg-[#F28A45] text-[#172B46]'
+                    ? 'bg-[#E74C3C] text-white'
+                    : 'bg-[#F47214] text-[#202A55]'
                 }`}
               >
                 <RefreshCw className={`w-3 h-3 ${isSyncingQueue ? 'animate-spin' : ''}`} />
                 {pendingCount}
               </button>
-            ) : (
-              <span className="text-[11px] font-semibold text-[#27856F]">Synchronisé</span>
-            )}
+            ) : null}
           </div>
 
-          <p className="text-[11px] text-white/65 truncate">{user?.email}</p>
+          <p className="text-[11px] text-[#525B76] truncate">{user?.email}</p>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             {pinConfig?.enabled && (
               <button
                 type="button"
                 onClick={lockAppNow}
-                className="cs-btn flex-1 min-h-[38px] border border-white/20 bg-[#29445F] text-xs text-white hover:bg-[#29445F]/80"
+                className="cs-btn-secondary flex-1 min-h-[40px] text-xs px-2.5"
+                title="Verrouiller l’application"
               >
                 <Lock className="w-3.5 h-3.5" />
                 Verrouiller
@@ -356,7 +375,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <button
               type="button"
               onClick={signOutUser}
-              className="cs-btn flex-1 min-h-[38px] border border-white/20 bg-transparent text-xs text-white/85 hover:bg-white/10"
+              className="cs-btn-secondary flex-1 min-h-[40px] text-xs px-2.5"
             >
               <LogOut className="w-3.5 h-3.5" />
               Quitter
@@ -366,67 +385,62 @@ export const AppShell: React.FC<AppShellProps> = ({
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-[248px] flex flex-col min-h-screen pb-[64px] lg:pb-0">
-        {/* Compact Top Bar: 44px on mobile (+ 52px bottom bar = 96px <= 15% of 667px) */}
-        <header className="no-print sticky top-0 z-20 h-[44px] lg:h-14 bg-white/95 backdrop-blur-md text-[#172B46] border-b border-slate-200/80 px-3 sm:px-6 flex items-center justify-between gap-2">
+      <div className="flex-1 lg:pl-[240px] flex flex-col min-h-screen pb-[64px] lg:pb-0">
+        {/* Top Bar (Navy #202A55 on mobile per visual mockups, clean white on desktop) */}
+        <header className="no-print sticky top-0 z-20 h-[52px] lg:h-14 bg-[#202A55] text-white lg:bg-white/95 lg:backdrop-blur-md lg:text-[#202A55] border-b border-[#202A55] lg:border-[#DFE0E1] px-3.5 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 lg:hidden min-w-0">
             <img
               src="/assets/aistudio/1001140628_858f34db.jpg"
               alt="CAP SAVOIR"
-              className="h-7 w-7 object-contain rounded-lg border border-slate-200/80 bg-white p-0.5 shrink-0"
+              className="h-8 w-8 object-contain rounded-lg border border-white/20 bg-white p-0.5 shrink-0"
               referrerPolicy="no-referrer"
             />
-            <span className="text-sm font-extrabold text-[#172B46] tracking-tight truncate">
+            <span className="text-[15px] font-bold text-white tracking-tight truncate">
               {activeItem?.label || 'CAP SAVOIR'}
             </span>
           </div>
 
-          <div className="hidden lg:flex items-center gap-2 text-xs text-[#29445F]">
-            <span className="text-[#29445F]/70">{centerSettings?.centerName || 'CAP SAVOIR'}</span>
+          <div className="hidden lg:flex items-center gap-2 text-sm text-[#525B76]">
+            <span>{centerSettings?.centerName || 'CAP SAVOIR'}</span>
             <span aria-hidden="true">/</span>
-            <span className="font-bold text-[#172B46]">{activeItem?.label}</span>
+            <span className="font-semibold text-[#202A55]">{activeItem?.label}</span>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <span className="hidden xl:inline text-xs text-[#29445F]/80 whitespace-nowrap tabular-nums">
-              {clockText} · FCFA
-            </span>
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              aria-label="Recherche globale (Ctrl+K)"
-              title="Recherche globale (Ctrl+K)"
-              className="min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[36px] lg:px-3 rounded-lg border border-transparent lg:border-slate-200/90 lg:bg-slate-50/90 inline-flex items-center justify-center gap-2 text-xs font-semibold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer"
+              aria-label="Rechercher (Ctrl+K)"
+              title="Rechercher (Ctrl+K)"
+              className="min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[38px] lg:px-3 rounded-xl border border-transparent lg:border-[#DFE0E1] lg:bg-[#F5F6F9] inline-flex items-center justify-center gap-2 text-xs font-medium text-white lg:text-[#202A55] hover:bg-white/10 lg:hover:bg-[#F5F6F9] transition-colors cursor-pointer"
             >
-              <Search className="w-4 h-4 text-[#29445F]" />
+              <Search className="w-4 h-4 text-white lg:text-[#525B76]" />
               <span className="hidden lg:inline">Rechercher</span>
-              <kbd className="hidden lg:inline text-[10px] font-mono text-[#29445F]/75">⌘K</kbd>
             </button>
-            <div className="hidden sm:block">
-              <PWAInstallButton variant="compact" />
-            </div>
 
-            {/* Unified Deduplicated Notification Center */}
+            {/* Notifications */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setNotifOpen((v) => !v)}
-                aria-label={`Centre de notifications (${notificationsSummary.totalCount})`}
-                title="Centre de notifications"
-                className="relative min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[36px] lg:px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
+                aria-label={`Alertes (${notificationsSummary.totalCount})`}
+                title="Alertes"
+                className="relative min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[38px] lg:px-2.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white lg:text-[#202A55] hover:bg-white/10 lg:hover:bg-[#F5F6F9] transition-colors cursor-pointer tabular-nums"
               >
                 <Bell
                   className={`w-4 h-4 ${
-                    notificationsSummary.urgentCount > 0 ? 'text-[#c85e1b]' : 'text-[#29445F]'
+                    notificationsSummary.urgentCount > 0
+                      ? 'text-[#F47214] lg:text-[#B84A00]'
+                      : 'text-white lg:text-[#525B76]'
                   }`}
                 />
                 <span className="hidden lg:inline">Alertes</span>
                 {notificationsSummary.totalCount > 0 && (
                   <span
-                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md text-[10px] font-extrabold leading-none ${
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md text-[10px] font-bold leading-none ${
                       notificationsSummary.urgentCount > 0
-                        ? 'bg-[#F28A45] text-[#172B46]'
-                        : 'bg-[#EEF4F8] border border-[#172B46]/20 text-[#172B46]'
+                        ? 'bg-[#F47214] text-[#202A55]'
+                        : 'bg-white/20 text-white lg:bg-[#DFE0E1] lg:text-[#202A55]'
                     }`}
                   >
                     {notificationsSummary.totalCount}
@@ -437,42 +451,36 @@ export const AppShell: React.FC<AppShellProps> = ({
               {notifOpen && (
                 <>
                   <div
-                    className="fixed inset-0 z-30 bg-[#172B46]/25 lg:bg-transparent"
+                    className="fixed inset-0 z-30 bg-[#202A55]/20 lg:bg-transparent"
                     onClick={() => setNotifOpen(false)}
                   />
-                  <div className="fixed inset-x-3 top-[50px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[390px] max-h-[75vh] bg-white rounded-2xl border border-[#172B46]/15 shadow-xl z-40 flex flex-col overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-[#F7F8FA]">
+                  <div className="fixed inset-x-3 top-[58px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[360px] max-h-[75vh] bg-white rounded-2xl border border-[#DFE0E1] shadow-xl z-40 flex flex-col overflow-hidden text-[#202A55]">
+                    <div className="px-4 py-3 border-b border-[#DFE0E1] flex items-center justify-between gap-2 bg-[#F5F6F9]">
                       <div>
-                        <p className="text-sm font-extrabold text-[#172B46]">
-                          Centre de notifications
-                        </p>
-                        <p className="text-[11px] text-[#29445F] tabular-nums">
+                        <p className="text-sm font-bold text-[#202A55]">Alertes</p>
+                        <p className="text-xs text-[#525B76] tabular-nums">
                           {notificationsSummary.totalCount === 0
-                            ? 'Aucune alerte active'
-                            : `${notificationsSummary.totalCount} alerte(s) dédupliquée(s)${
-                                notificationsSummary.urgentCount > 0
-                                  ? ` · ${notificationsSummary.urgentCount} prioritaire(s)`
-                                  : ''
-                              }`}
+                            ? 'Rien à signaler'
+                            : `${notificationsSummary.totalCount} point(s) à voir`}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setNotifOpen(false)}
-                        aria-label="Fermer les notifications"
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#29445F] hover:bg-slate-200/70"
+                        aria-label="Fermer"
+                        className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-[#525B76] hover:bg-white cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <div className="overflow-y-auto divide-y divide-slate-100">
+                    <div className="overflow-y-auto divide-y divide-[#DFE0E1]/70">
                       {notificationsSummary.items.length === 0 ? (
                         <div className="p-6 text-center space-y-1.5">
-                          <CheckCircle2 className="w-6 h-6 text-[#27856F] mx-auto" />
-                          <p className="text-xs font-bold text-[#172B46]">Tout est en ordre</p>
-                          <p className="text-[11px] text-[#29445F]">
-                            Aucune séance non pointée, relance urgente ou anomalie détectée.
+                          <CheckCircle2 className="w-6 h-6 text-[#0C7516] mx-auto" />
+                          <p className="text-sm font-semibold text-[#202A55]">Tout est à jour</p>
+                          <p className="text-xs text-[#525B76]">
+                            Aucune alerte active pour le moment.
                           </p>
                         </div>
                       ) : (
@@ -481,16 +489,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                             key={n.eventKey}
                             type="button"
                             onClick={() => handleClickNotification(n)}
-                            className="w-full text-left px-4 py-3 flex items-start justify-between gap-3 hover:bg-slate-50 transition-colors cursor-pointer"
+                            className="w-full text-left px-4 py-3 flex items-start justify-between gap-3 hover:bg-[#F5F6F9] transition-colors cursor-pointer"
                           >
                             <div className="flex items-start gap-2.5 min-w-0">
                               <div
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
                                   n.priority === 'urgent'
-                                    ? 'bg-[#F28A45]/20 text-[#c85e1b]'
+                                    ? 'bg-[#FFF3E6] text-[#B84A00]'
                                     : n.priority === 'action'
-                                      ? 'bg-[#EEF4F8] text-[#172B46]'
-                                      : 'bg-slate-100 text-[#29445F]'
+                                      ? 'bg-[#F0F4FD] text-[#063199]'
+                                      : 'bg-[#F5F6F9] text-[#525B76]'
                                 }`}
                               >
                                 {n.kind === 'coherence' || n.kind === 'sync_hors_ligne' ? (
@@ -502,15 +510,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <p className="text-xs font-bold text-[#172B46] truncate">
+                                <p className="text-xs font-bold text-[#202A55] truncate">
                                   {n.title}
                                 </p>
-                                <p className="text-[11px] text-[#29445F] mt-0.5 line-clamp-2">
+                                <p className="text-xs text-[#525B76] mt-0.5 line-clamp-2">
                                   {n.description}
                                 </p>
                               </div>
                             </div>
-                            <ChevronRight className="w-4 h-4 text-[#29445F]/70 shrink-0 mt-1" />
+                            <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0 mt-1" />
                           </button>
                         ))
                       )}
@@ -524,41 +532,30 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={onOpenSyncModal}
-                className={`cs-btn min-h-[44px] lg:min-h-[36px] px-2.5 text-xs tabular-nums ${
+                className={`cs-btn min-h-[40px] lg:min-h-[38px] px-2.5 text-xs tabular-nums ${
                   conflictCount > 0
-                    ? 'bg-rose-600 text-white'
-                    : 'bg-[#F28A45] text-[#172B46]'
+                    ? 'bg-[#E74C3C] text-white'
+                    : 'bg-[#F47214] text-[#202A55]'
                 }`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">{pendingCount} en attente</span>
-                <span className="sm:hidden">{pendingCount}</span>
+                <span>{pendingCount}</span>
               </button>
             )}
+
             <span
-              className={`lg:hidden inline-flex items-center justify-center min-h-[44px] px-1.5 text-xs font-semibold ${
-                isOnline ? 'text-[#27856F]' : 'text-[#F28A45]'
+              className={`lg:hidden inline-flex items-center justify-center min-h-[44px] px-1 text-xs ${
+                isOnline ? 'text-[#5CE66B]' : 'text-[#F47214]'
               }`}
-              title={isOnline ? 'En ligne · Synchronisé' : 'Hors ligne'}
+              title={isOnline ? 'En ligne' : 'Hors ligne'}
               aria-label={isOnline ? 'En ligne' : 'Hors ligne'}
             >
               {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
             </span>
-            {pinConfig?.enabled && (
-              <button
-                type="button"
-                onClick={lockAppNow}
-                className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center text-[#172B46] hover:bg-slate-100 rounded-lg"
-                aria-label="Verrouiller"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-            )}
           </div>
         </header>
 
-        <main className="flex-1 px-3.5 py-4 sm:px-6 sm:py-6 max-w-7xl w-full mx-auto space-y-5">
-          {/* Critical System Notices only */}
+        <main className="flex-1 px-4 py-5 sm:px-7 sm:py-7 max-w-6xl w-full mx-auto space-y-6">
           {(deviceEnrollmentError ||
             backupAlertMessage ||
             (lastBillingSignal && lastBillingSignal.count > 0)) && (
@@ -570,7 +567,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <button
                       type="button"
                       onClick={() => enrollCurrentDevice().catch(() => {})}
-                      className="min-h-[36px] px-2 text-xs font-bold text-rose-900 underline hover:no-underline cursor-pointer"
+                      className="min-h-[36px] px-2 text-xs font-bold text-[#B42318] underline hover:no-underline cursor-pointer"
                     >
                       Réessayer
                     </button>
@@ -587,9 +584,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectTab('parametres')}
-                      className="min-h-[36px] text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+                      className="min-h-[36px] text-xs font-bold text-[#202A55] underline hover:no-underline cursor-pointer whitespace-nowrap"
                     >
-                      Gérer les sauvegardes
+                      Sauvegarder
                     </button>
                   }
                 >
@@ -610,15 +607,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                             ? onOpenApproachingSignals()
                             : onSelectTab('finances')
                         }
-                        className="min-h-[36px] text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+                        className="min-h-[36px] text-xs font-bold text-[#063199] underline hover:no-underline cursor-pointer whitespace-nowrap"
                       >
                         Voir ({approachingCount})
                       </button>
                     ) : undefined
                   }
                 >
-                  <strong>Échéances générées :</strong> {lastBillingSignal.count} nouvelle(s)
-                  échéance(s) J-{leadDays} créée(s) aujourd’hui.
+                  {lastBillingSignal.count} nouvelle(s) échéance(s) générée(s) aujourd’hui.
                 </BannerAlert>
               )}
             </div>
@@ -628,12 +624,12 @@ export const AppShell: React.FC<AppShellProps> = ({
         </main>
       </div>
 
-      {/* Mobile Bottom 4-Tab Bar + Plus Sheet (52px + 44px top = 96px <= 15% of 667px) */}
+      {/* Mobile Bottom Navigation (5 tabs: Accueil, Élèves, Présences, Finances, Plus) */}
       <nav
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.12)] z-30 pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-[#DFE0E1] z-30 pb-safe"
         aria-label="Navigation mobile"
       >
-        <div className="grid grid-cols-5 h-[52px]">
+        <div className="grid grid-cols-5 h-[56px]">
           {MOBILE_PRIMARY_TABS.map((tabId) => {
             const item = NAV_ITEMS.find((i) => i.id === tabId)!;
             const Icon = item.icon;
@@ -647,23 +643,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                   setMoreOpen(false);
                 }}
                 className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors cursor-pointer ${
-                  active ? 'text-[#172B46] font-bold' : 'text-slate-500 font-medium'
+                  active ? 'text-[#202A55] font-bold' : 'text-[#525B76] font-medium'
                 }`}
               >
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[#F28A45]"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] rounded-b-full bg-[#F47214]"
                   />
                 )}
-                <div className="relative">
-                  <Icon className={`w-[19px] h-[19px] ${active ? 'text-[#F28A45]' : 'text-slate-500'}`} />
-                  {tabId === 'finances' && approachingCount > 0 && (
-                    <span className="absolute -top-1 -right-2 rounded bg-[#F28A45] text-[#172B46] text-[9px] font-extrabold px-1 leading-tight tabular-nums">
-                      {approachingCount}
-                    </span>
-                  )}
-                </div>
+                <Icon className={`w-[19px] h-[19px] ${active ? 'text-[#F47214]' : 'text-[#525B76]'}`} />
                 <span className="truncate max-w-full px-0.5">{item.label}</span>
               </button>
             );
@@ -673,19 +662,19 @@ export const AppShell: React.FC<AppShellProps> = ({
             onClick={() => setMoreOpen((v) => !v)}
             className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors cursor-pointer ${
               moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)
-                ? 'text-[#172B46] font-bold'
-                : 'text-slate-500 font-medium'
+                ? 'text-[#202A55] font-bold'
+                : 'text-[#525B76] font-medium'
             }`}
           >
             {(moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab)) && (
               <span
                 aria-hidden="true"
-                className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[3px] rounded-b-full bg-[#F28A45]"
+                className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] rounded-b-full bg-[#F47214]"
               />
             )}
             <MoreHorizontal
               className={`w-[19px] h-[19px] ${
-                moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab) ? 'text-[#F28A45]' : 'text-slate-500'
+                moreOpen || !MOBILE_PRIMARY_TABS.includes(activeTab) ? 'text-[#F47214]' : 'text-[#525B76]'
               }`}
             />
             <span>Plus</span>
@@ -693,29 +682,43 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </nav>
 
-      {/* Mobile More Bottom Sheet */}
+      {/* Mobile More Sheet (mockup-inspired navy profile header + clean menu rows) */}
       {moreOpen && (
         <div
-          className="no-print lg:hidden fixed inset-0 z-40 bg-[#172B46]/45 backdrop-blur-xs flex items-end"
+          className="no-print lg:hidden fixed inset-0 z-40 bg-[#202A55]/45 backdrop-blur-[2px] flex items-end"
           onClick={() => setMoreOpen(false)}
         >
           <div
-            className="w-full bg-white rounded-t-2xl px-4 pt-2.5 pb-8 space-y-3.5 border-t border-[#172B46]/15 shadow-xl"
+            className="w-full bg-white rounded-t-2xl overflow-hidden border-t border-[#DFE0E1] shadow-xl pb-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto" />
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <p className="text-sm font-bold text-[#172B46]">Administration & outils</p>
-              <button
-                type="button"
-                onClick={() => setMoreOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#29445F] hover:bg-slate-100 rounded-xl"
-                aria-label="Fermer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+            <div className="bg-gradient-to-br from-[#202A55] to-[#063199] px-4 pt-3 pb-4 text-white">
+              <div className="w-10 h-1 bg-white/30 rounded-full mx-auto mb-3" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-full bg-white text-[#202A55] text-sm font-bold flex items-center justify-center shrink-0">
+                    {userInitials}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">{userDisplayName}</p>
+                    <p className="text-xs text-white/80 truncate">{user?.email}</p>
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-[#F47214] text-[#202A55] text-[10px] font-bold">
+                      {userRoleLabel}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMoreOpen(false)}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-white/85 hover:bg-white/15 rounded-xl cursor-pointer shrink-0"
+                  aria-label="Fermer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+
+            <div className="divide-y divide-[#DFE0E1]/70 px-2 pt-1">
               {NAV_ITEMS.filter((i) => !MOBILE_PRIMARY_TABS.includes(i.id)).map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -727,35 +730,52 @@ export const AppShell: React.FC<AppShellProps> = ({
                       onSelectTab(item.id);
                       setMoreOpen(false);
                     }}
-                    className={`min-h-[82px] flex flex-col items-center justify-center gap-2 p-3 rounded-2xl border text-[13px] font-bold transition cursor-pointer ${
+                    className={`w-full min-h-[52px] px-3 flex items-center justify-between gap-3 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#172B46] text-white border-[#172B46]'
-                        : 'bg-white text-[#172B46] border-slate-200/90 hover:border-[#172B46]/30 hover:bg-slate-50'
+                        ? 'bg-[#FFF3E6] text-[#202A55]'
+                        : 'text-[#202A55] hover:bg-[#F5F6F9]'
                     }`}
                   >
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                        active ? 'bg-[#F28A45] text-[#172B46]' : 'bg-[#EEF4F8] text-[#172B46]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    <span>{item.label}</span>
+                    <span className="flex items-center gap-3">
+                      <span
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                          active ? 'bg-[#F47214]/20 text-[#B84A00]' : 'bg-[#F0F4FD] text-[#063199]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <span>{item.label}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#525B76]" />
                   </button>
                 );
               })}
             </div>
-            <div className="pt-1">
+
+            <div className="px-4 pt-3 mt-2 border-t border-[#DFE0E1] flex flex-col gap-2">
               <PWAInstallButton variant="card" />
+              {pinConfig?.enabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    lockAppNow();
+                  }}
+                  className="cs-btn-secondary w-full min-h-[48px] text-sm"
+                >
+                  <Lock className="w-4 h-4" />
+                  Verrouiller l’application
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={signOutUser}
+                className="cs-btn w-full min-h-[48px] text-sm font-semibold text-[#B42318] bg-[#FEF2F2] border border-[#E74C3C]/30 hover:bg-[#FEE2E2]"
+              >
+                <LogOut className="w-4 h-4" />
+                Déconnexion
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={signOutUser}
-              className="cs-btn-secondary w-full min-h-[44px] mt-1 text-[13px]"
-            >
-              <LogOut className="w-4 h-4" />
-              Déconnexion ({user?.email})
-            </button>
           </div>
         </div>
       )}

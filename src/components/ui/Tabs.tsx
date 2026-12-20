@@ -21,7 +21,7 @@ export function UnderlineTabs<T extends string>({
 }: UnderlineTabsProps<T>) {
   return (
     <div
-      className={`flex items-center gap-6 border-b border-slate-200 overflow-x-auto no-scrollbar ${className}`}
+      className={`flex items-center gap-5 border-b border-[#DFE0E1] overflow-x-auto no-scrollbar ${className}`}
       role="tablist"
     >
       {tabs.map((t) => {
@@ -33,10 +33,10 @@ export function UnderlineTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(t.id)}
-            className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            className={`min-h-[44px] pb-2.5 pt-1 border-b-2 text-[14px] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               active
-                ? 'border-[#F28A45] text-[#172B46]'
-                : 'border-transparent text-[#29445F] hover:text-[#172B46]'
+                ? 'border-[#F47214] text-[#202A55] font-bold'
+                : 'border-transparent text-[#525B76] font-medium hover:text-[#202A55]'
             }`}
           >
             {t.icon}
@@ -65,7 +65,7 @@ export function SegmentedTabs<T extends string>({
 }: SegmentedTabsProps<T>) {
   return (
     <div
-      className={`cs-segmented text-xs ${fullWidth ? 'grid w-full grid-cols-2' : ''} ${className}`}
+      className={`cs-segmented text-xs sm:text-[13px] ${fullWidth ? 'grid w-full grid-cols-2' : ''} ${className}`}
       role="tablist"
     >
       {tabs.map((t) => {
@@ -77,10 +77,10 @@ export function SegmentedTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(t.id)}
-            className={`min-h-[38px] px-3.5 rounded-lg font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
+            className={`min-h-[40px] px-3.5 rounded-lg font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               active
-                ? 'bg-[#172B46] text-white shadow-xs'
-                : 'text-[#29445F] hover:text-[#172B46]'
+                ? 'bg-white text-[#202A55] shadow-[0_1px_2px_rgba(32,42,85,0.08)]'
+                : 'text-[#525B76] hover:text-[#202A55]'
             }`}
           >
             {t.icon}

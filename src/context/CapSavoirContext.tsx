@@ -1021,6 +1021,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const seq = ++authSequenceRef.current;
       setAuthError(null);
       if (!firebaseUser) {
+        initialBootstrapDoneRef.current = false;
         setUser(null);
         setUserRole('staff');
         deviceSessionTokenRef.current = null;
@@ -1127,7 +1128,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   // Réconciliation atomique des compteurs activeStudentCount depuis les données Firestore fraîches (owner uniquement)
   const reconcileGroupCountersFromFirestore = useCallback(
     async (options?: { logAudit?: boolean }): Promise<number> => {
-      if (!user || !deviceId || !auth.currentUser) return 0;
+      if (!user || !deviceId || !auth.currentUser || auth.currentUser.uid !== user.uid) return 0;
+      const expectedUid = user.uid;
+      const expectedSeq = authSequenceRef.current;
+      const isSameSignedInUser = () =>
+        authSequenceRef.current === expectedSeq &&
+        Boolean(auth.currentUser && auth.currentUser.uid === expectedUid);
+
       const isOwnerAccount =
         userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
       if (!isOwnerAccount) return 0;
@@ -1138,8 +1145,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           query(collection(db, 'groups'), where('tenantId', '==', TENANT_ID))
         );
       } catch (err) {
+        if (!isSameSignedInUser()) return 0;
         handleFirestoreError(err, OperationType.LIST, 'groups');
       }
+
+      if (!isSameSignedInUser()) return 0;
 
       let studentsSnap;
       try {
@@ -1147,8 +1157,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           query(collection(db, 'students'), where('tenantId', '==', TENANT_ID))
         );
       } catch (err) {
+        if (!isSameSignedInUser()) return 0;
         handleFirestoreError(err, OperationType.LIST, 'students');
       }
+
+      if (!isSameSignedInUser()) return 0;
 
       const freshGroups = groupsSnap.docs.map((d) => ({ ...(d.data() as Group), id: d.id }));
       const freshStudents = studentsSnap.docs.map((d) => ({ ...(d.data() as Student), id: d.id }));
@@ -1158,6 +1171,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (itemsToUpdate.length === 0) return 0;
 
       for (let i = 0; i < itemsToUpdate.length; i += 400) {
+        if (!isSameSignedInUser()) return 0;
         const chunk = itemsToUpdate.slice(i, i + 400);
         const batch = writeBatch(db);
         for (const item of chunk) {
@@ -1170,6 +1184,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         try {
           await batch.commit();
         } catch (err) {
+          if (!isSameSignedInUser()) return 0;
           handleFirestoreError(
             err,
             OperationType.UPDATE,
@@ -1177,6 +1192,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           );
         }
       }
+
+      if (!isSameSignedInUser()) return 0;
 
       if (options?.logAudit) {
         await writeAuditLog({
@@ -1387,15 +1404,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         return bootstrapInFlightRef.current;
       }
 
+      const expectedUid = user.uid;
+      const expectedSeq = authSequenceRef.current;
+      const isSameSignedInUser = () =>
+        authSequenceRef.current === expectedSeq &&
+        Boolean(auth.currentUser && auth.currentUser.uid === expectedUid);
+
       const email = (user.email || '').toLowerCase();
       if (email !== OWNER_EMAIL) {
         if (userRole === 'owner') {
           try {
             await enrollCurrentDevice();
-            if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+            if (!isSameSignedInUser()) return;
             await reconcileGroupCountersFromFirestore({ logAudit: false });
+            if (!isSameSignedInUser()) return;
             initialBootstrapDoneRef.current = true;
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             console.error('Co-owner bootstrap warning:', err);
           }
         }
@@ -1405,15 +1430,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const task = (async () => {
         // 1. Ensure device doc exists FIRST (required by isActiveDevice() in rules)
         await enrollCurrentDevice();
-        if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+        if (!isSameSignedInUser()) return;
 
         let deviceSnap;
         try {
           deviceSnap = await getDoc(doc(db, 'devices', deviceId));
         } catch (err) {
-          if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+          if (!isSameSignedInUser()) return;
           handleFirestoreError(err, OperationType.GET, `devices/${deviceId}`);
         }
+        if (!isSameSignedInUser()) return;
         if (!deviceSnap.exists()) {
           throw new Error("L'enregistrement de cet appareil dans Firestore n'a pas pu être confirmé.");
         }
@@ -1427,13 +1453,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         const today = getCurrentAbidjanDate();
 
         // 2. Security Policy
+        if (!isSameSignedInUser()) return;
         const secRef = doc(db, 'settings', 'security');
         let secSnap;
         try {
           secSnap = await getDoc(secRef);
         } catch (err) {
+          if (!isSameSignedInUser()) return;
           handleFirestoreError(err, OperationType.GET, 'settings/security');
         }
+        if (!isSameSignedInUser()) return;
         if (!secSnap.exists()) {
           try {
             await setDoc(secRef, {
@@ -1446,18 +1475,22 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               updatedAt: serverTimestamp(),
             });
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.CREATE, 'settings/security');
           }
         }
 
         // 3. Owner AuthorizedUser
+        if (!isSameSignedInUser()) return;
         const ownerRef = doc(db, 'authorizedUsers', OWNER_EMAIL);
         let ownerSnap;
         try {
           ownerSnap = await getDoc(ownerRef);
         } catch (err) {
+          if (!isSameSignedInUser()) return;
           handleFirestoreError(err, OperationType.GET, `authorizedUsers/${OWNER_EMAIL}`);
         }
+        if (!isSameSignedInUser()) return;
         if (!ownerSnap.exists()) {
           const safeDisplayName =
             (user.displayName || 'Propriétaire CAP SAVOIR').trim().slice(0, 120) ||
@@ -1474,20 +1507,24 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               updatedAt: serverTimestamp(),
             });
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.CREATE, `authorizedUsers/${OWNER_EMAIL}`);
           }
         }
 
         // 4. Seed initial 9 TuitionRates if missing
         for (const lvl of ACADEMIC_LEVELS) {
+          if (!isSameSignedInUser()) return;
           const rateId = `rate_${lvl}`;
           const rateRef = doc(db, 'tuitionRates', rateId);
           let rateSnap;
           try {
             rateSnap = await getDoc(rateRef);
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.GET, `tuitionRates/${rateId}`);
           }
+          if (!isSameSignedInUser()) return;
           if (!rateSnap.exists()) {
             try {
               await setDoc(rateRef, {
@@ -1501,6 +1538,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 updatedAt: serverTimestamp(),
               });
             } catch (err) {
+              if (!isSameSignedInUser()) return;
               handleFirestoreError(err, OperationType.CREATE, `tuitionRates/${rateId}`);
             }
           }
@@ -1508,13 +1546,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
         // 5. Seed G1, G2, G3 + initial groupScheduleHistory if missing
         for (const seed of INITIAL_GROUPS_SEED) {
+          if (!isSameSignedInUser()) return;
           const grpRef = doc(db, 'groups', seed.id);
           let grpSnap;
           try {
             grpSnap = await getDoc(grpRef);
           } catch (err) {
+            if (!isSameSignedInUser()) return;
             handleFirestoreError(err, OperationType.GET, `groups/${seed.id}`);
           }
+          if (!isSameSignedInUser()) return;
           if (!grpSnap.exists()) {
             try {
               await setDoc(grpRef, {
@@ -1535,8 +1576,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 updatedAt: serverTimestamp(),
               });
             } catch (err) {
+              if (!isSameSignedInUser()) return;
               handleFirestoreError(err, OperationType.CREATE, `groups/${seed.id}`);
             }
+            if (!isSameSignedInUser()) return;
             try {
               await setDoc(doc(db, 'groupScheduleHistory', `gsh_init_${seed.code}`), {
                 tenantId: TENANT_ID,
@@ -1554,6 +1597,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
                 createdAt: serverTimestamp(),
               });
             } catch (err) {
+              if (!isSameSignedInUser()) return;
               handleFirestoreError(
                 err,
                 OperationType.CREATE,
@@ -1564,8 +1608,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         // 6. Réconcilier automatiquement les éventuels groupes historiques sans activeStudentCount ou désynchronisés
+        if (!isSameSignedInUser()) return;
         await reconcileGroupCountersFromFirestore({ logAudit: false });
 
+        if (!isSameSignedInUser()) return;
         initialBootstrapDoneRef.current = true;
       })();
 
@@ -1574,6 +1620,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         await task;
       } catch (err) {
         initialBootstrapDoneRef.current = false;
+        if (!isSameSignedInUser()) return;
         console.error('Initial bootstrap warning:', err);
         if (options?.throwOnError) {
           throw err;

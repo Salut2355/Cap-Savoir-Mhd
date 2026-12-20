@@ -395,18 +395,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Groupes & Séances"
-        subtitle={`${groups.filter((g) => !g.isArchived).length} groupe(s) actif(s) · Planning 14 jours`}
+        title="Groupes"
+        subtitle={`${groups.filter((g) => !g.isArchived).length} groupe(s) actif(s)`}
         actions={
           <>
             <button
               type="button"
               disabled={generatingPlanning}
               onClick={handleGenerateWeekSessions}
-              className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
+              className="cs-btn-secondary min-h-[44px] px-3.5 text-sm"
             >
               <CalendarPlus className="w-4 h-4" />
-              {generatingPlanning ? 'Génération...' : 'Planning 14 j'}
+              {generatingPlanning ? 'Création...' : 'Créer séances'}
             </button>
             <button
               type="button"
@@ -415,7 +415,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 setClosureError(null);
                 setShowClosureModal(true);
               }}
-              className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
+              className="cs-btn-secondary min-h-[44px] px-3.5 text-sm"
             >
               <CalendarX2 className="w-4 h-4" />
               Fermeture
@@ -423,7 +423,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
             <button
               type="button"
               onClick={openCreate}
-              className="cs-btn-cta min-h-[44px] px-4 text-xs"
+              className="cs-btn-cta min-h-[44px] px-5 text-sm"
             >
               <Plus className="w-4 h-4" />
               Nouveau groupe
@@ -432,23 +432,14 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
         }
       />
 
-      {/* Sous-navigation 4 espaces */}
       <UnderlineTabs
         value={subTab}
         onChange={setSubTab}
         tabs={[
-          { id: 'groupes', label: 'Groupes', icon: <Layers className="w-3.5 h-3.5" /> },
-          { id: 'horaires', label: 'Horaires', icon: <History className="w-3.5 h-3.5" /> },
-          {
-            id: 'planning',
-            label: `Planning (${sessionsInNext14.length})`,
-            icon: <Calendar className="w-3.5 h-3.5" />,
-          },
-          {
-            id: 'fermetures',
-            label: `Fermetures & exceptions (${exceptionAndClosureSessions.length})`,
-            icon: <CalendarX2 className="w-3.5 h-3.5" />,
-          },
+          { id: 'groupes', label: 'Groupes', icon: <Layers className="w-4 h-4" /> },
+          { id: 'planning', label: `Planning (${sessionsInNext14.length})`, icon: <Calendar className="w-4 h-4" /> },
+          { id: 'horaires', label: 'Horaires', icon: <History className="w-4 h-4" /> },
+          { id: 'fermetures', label: `Fermetures (${exceptionAndClosureSessions.length})`, icon: <CalendarX2 className="w-4 h-4" /> },
         ]}
       />
 
@@ -496,18 +487,18 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                   <div
                     key={g.id}
                     className={`cs-panel p-5 flex flex-col justify-between space-y-4 transition-all ${
-                      isHighlighted ? 'ring-2 ring-[#F28A45] border-[#F28A45]' : ''
+                      isHighlighted ? 'ring-2 ring-[#F47214] border-[#F47214]' : ''
                     }`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-11 h-11 rounded-2xl bg-[#172B46] text-white font-mono font-extrabold text-sm flex items-center justify-center shrink-0">
+                          <div className="w-11 h-11 rounded-2xl bg-[#202A55] text-white font-mono font-extrabold text-sm flex items-center justify-center shrink-0">
                             {g.code}
                           </div>
                           <div className="min-w-0">
-                            <h2 className="text-base font-extrabold text-[#172B46] truncate">{g.name}</h2>
-                            <p className="text-[11px] text-[#29445F] tabular-nums">
+                            <h2 className="text-base font-extrabold text-[#202A55] truncate">{g.name}</h2>
+                            <p className="text-[11px] text-[#525B76] tabular-nums">
                               Effet {formatDateFr(g.effectiveFromDate)} · {historyCount} version(s)
                             </p>
                           </div>
@@ -523,28 +514,39 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                       </div>
 
                     <div className="mt-3.5 cs-inset px-3 py-2.5 space-y-1">
-                      <p className="text-xs font-semibold text-[#172B46] flex items-center gap-1.5">
-                        <Clock className="w-3.5 h-3.5 text-[#27856F]" />
+                      <p className="text-xs font-semibold text-[#202A55] flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-[#0C7516]" />
                         {formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}
                       </p>
-                      <p className="text-xs text-[#29445F]">
-                        Niveaux : <strong className="text-[#172B46]">{g.levels.join(', ')}</strong>
+                      <p className="text-xs text-[#525B76]">
+                        Niveaux : <strong className="text-[#202A55]">{g.levels.join(', ')}</strong>
                         {g.room ? ` · ${g.room}` : ''}
                         {g.teacherName ? ` · Intervenant : ${g.teacherName}` : ''}
                       </p>
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#29445F]">Effectif actuel</span>
-                      <strong className="tabular-nums text-[#172B46]">
-                        {count} / {g.capacity} places ({pct}%)
-                      </strong>
+                  <div className="pt-3 border-t border-[#DFE0E1]/70 space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#525B76]">Effectif actuel</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <strong className="tabular-nums text-[#202A55]">
+                          {count} / {g.capacity} places
+                        </strong>
+                        <span
+                          className={`text-[11px] font-bold px-1.5 py-0.5 rounded-md tabular-nums ${
+                            pct >= 90
+                              ? 'bg-[#FFF3E6] text-[#8A3700]'
+                              : 'bg-[#E6F6E8] text-[#0C5E14]'
+                          }`}
+                        >
+                          {pct}%
+                        </span>
+                      </div>
                     </div>
-                    <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-2 rounded-full bg-[#F5F6F9] border border-[#DFE0E1]/60 overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'}`}
+                        className={`h-full rounded-full transition-all ${pct >= 90 ? 'bg-[#F47214]' : 'bg-[#129D20]'}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -583,20 +585,20 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               description="Aucun changement d’horaire enregistré pour cette sélection."
             />
           ) : (
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-[#DFE0E1]/70 text-xs">
               {filteredScheduleHistory.map((h) => (
                 <div key={h.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2 font-bold text-[#172B46]">
-                      <span className="font-mono text-[#27856F]">{h.groupCode}</span>
+                    <div className="flex items-center gap-2 font-bold text-[#202A55]">
+                      <span className="font-mono text-[#0C7516]">{h.groupCode}</span>
                       <span>· {formatGroupScheduleText(h.days, h.startTime, h.endTime)}</span>
-                      <span className="text-[#29445F] font-normal tabular-nums">
+                      <span className="text-[#525B76] font-normal tabular-nums">
                         ({h.capacity} places{h.room ? ` · ${h.room}` : ''})
                       </span>
                     </div>
-                    {h.reason && <p className="text-[#29445F] mt-0.5">{h.reason}</p>}
+                    {h.reason && <p className="text-[#525B76] mt-0.5">{h.reason}</p>}
                   </div>
-                  <div className="text-[#29445F] tabular-nums shrink-0">
+                  <div className="text-[#525B76] tabular-nums shrink-0">
                     Effet {formatDateFr(h.effectiveFromDate)} · {h.changedBy}
                   </div>
                 </div>
@@ -647,16 +649,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               description="Cliquez sur « Planning 14 j » ou ouvrez une séance dans Présences."
             />
           ) : (
-            <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto">
+            <div className="divide-y divide-[#DFE0E1]/70 max-h-[480px] overflow-y-auto">
               {filteredPlanningSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
-                    <p className="font-bold text-[#172B46] tabular-nums">
-                      <span className="font-mono text-[#27856F] mr-1">{s.groupCode}</span> ·{' '}
+                    <p className="font-bold text-[#202A55] tabular-nums">
+                      <span className="font-mono text-[#0C7516] mr-1">{s.groupCode}</span> ·{' '}
                       {formatDateFr(s.date)} ({s.startTime}–{s.endTime})
                       {s.room ? ` · ${s.room}` : ''}
                     </p>
-                    <p className="text-[#29445F] mt-0.5">
+                    <p className="text-[#525B76] mt-0.5">
                       {SESSION_STATUS_LABELS[s.status]}
                       {s.rescheduledToDate ? ` → reportée au ${formatDateFr(s.rescheduledToDate)}` : ''}
                       {s.reason ? ` — ${s.reason}` : ''}
@@ -698,7 +700,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 setClosureError(null);
                 setShowClosureModal(true);
               }}
-              className="cs-btn min-h-[44px] border border-[#F28A45]/60 bg-[#F28A45]/12 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/20"
+              className="cs-btn min-h-[44px] border border-[#F47214]/60 bg-[#F47214]/12 px-3.5 text-xs text-[#202A55] hover:bg-[#F47214]/20"
             >
               <CalendarX2 className="w-4 h-4" />
               Déclarer une fermeture
@@ -712,16 +714,16 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               description="Aucune fermeture ou exception enregistrée pour l’instant."
             />
           ) : (
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-[#DFE0E1]/70 text-xs">
               {exceptionAndClosureSessions.map((s) => (
                 <div key={s.id} className="py-3 flex items-center justify-between gap-3">
                   <div>
-                    <p className="font-bold text-[#172B46] tabular-nums">
-                      <span className="font-mono text-[#27856F] mr-1">{s.groupCode}</span> ·{' '}
+                    <p className="font-bold text-[#202A55] tabular-nums">
+                      <span className="font-mono text-[#0C7516] mr-1">{s.groupCode}</span> ·{' '}
                       {formatDateFr(s.date)} · {SESSION_STATUS_LABELS[s.status]}
                       {s.isCenterClosure ? ' (Fermeture centre)' : ''}
                     </p>
-                    <p className="text-[#29445F] mt-0.5">
+                    <p className="text-[#525B76] mt-0.5">
                       {s.reason || 'Sans motif saisi'}
                       {s.rescheduledToDate ? ` · Report au ${formatDateFr(s.rescheduledToDate)}` : ''}
                     </p>
@@ -778,7 +780,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
           <div className="grid grid-cols-2 gap-3">
             {!editingGroup && (
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Code groupe *</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Code groupe *</label>
                 <input
                   required
                   value={code}
@@ -789,7 +791,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               </div>
             )}
             <div className={editingGroup ? 'col-span-2' : ''}>
-              <label className="block font-semibold text-[#172B46] mb-1">Libellé *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Libellé *</label>
               <input
                 required
                 value={name}
@@ -799,7 +801,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Capacité *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Capacité *</label>
               <input
                 type="number"
                 min={1}
@@ -810,13 +812,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
               />
               {editingGroup && (
-                <p className="mt-1 text-[11px] text-[#29445F] tabular-nums">
+                <p className="mt-1 text-[11px] text-[#525B76] tabular-nums">
                   Effectif actuel : {studentCountByGroup.get(editingGroup.id) || 0} élève(s) occupant une place
                 </p>
               )}
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Salle</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Salle</label>
               <input
                 value={room}
                 onChange={(e) => setRoom(e.target.value)}
@@ -824,7 +826,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               />
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-[#172B46] mb-1">
+              <label className="block font-semibold text-[#202A55] mb-1">
                 Intervenant / Enseignant (optionnel)
               </label>
               <input
@@ -835,7 +837,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Heure début *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Heure début *</label>
               <input
                 type="time"
                 required
@@ -845,7 +847,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Heure fin *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Heure fin *</label>
               <input
                 type="time"
                 required
@@ -855,7 +857,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               />
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-[#172B46] mb-1">
+              <label className="block font-semibold text-[#202A55] mb-1">
                 Date de prise d’effet *
               </label>
               <input
@@ -869,7 +871,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
           </div>
 
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1.5">Jours de cours *</label>
+            <label className="block font-semibold text-[#202A55] mb-1.5">Jours de cours *</label>
             <div className="flex flex-wrap gap-1.5">
               {[1, 2, 3, 4, 5, 6, 0].map((d) => (
                 <button
@@ -878,8 +880,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                   onClick={() => toggleDay(d)}
                   className={`min-h-[40px] px-3 rounded-xl font-semibold border cursor-pointer transition ${
                     activeDays.includes(d)
-                      ? 'bg-[#172B46] text-white border-[#172B46]'
-                      : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                      ? 'bg-[#202A55] text-white border-[#202A55]'
+                      : 'bg-slate-50 text-[#202A55] border-[#DFE0E1] hover:bg-slate-100'
                   }`}
                 >
                   {DAY_LABELS_FR[d]}
@@ -889,7 +891,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
           </div>
 
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1.5">Niveaux admis *</label>
+            <label className="block font-semibold text-[#202A55] mb-1.5">Niveaux admis *</label>
             <div className="flex flex-wrap gap-1.5">
               {ACADEMIC_LEVELS.map((lvl) => (
                 <button
@@ -898,8 +900,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                   onClick={() => toggleLevel(lvl)}
                   className={`min-h-[40px] px-3 rounded-xl font-semibold border cursor-pointer transition ${
                     levels.includes(lvl)
-                      ? 'bg-[#27856F] text-white border-[#27856F]'
-                      : 'bg-slate-50 text-[#172B46] border-slate-200 hover:bg-slate-100'
+                      ? 'bg-[#0C7516] text-white border-[#0C7516]'
+                      : 'bg-slate-50 text-[#202A55] border-[#DFE0E1] hover:bg-slate-100'
                   }`}
                 >
                   {lvl}
@@ -910,7 +912,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
 
           {editingGroup && (
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">
+              <label className="block font-semibold text-[#202A55] mb-1">
                 Motif de modification (historique)
               </label>
               <input
@@ -959,13 +961,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
         }
       >
         <div className="space-y-4">
-          <p className="text-xs text-[#29445F] leading-relaxed">
+          <p className="text-xs text-[#525B76] leading-relaxed">
             Les séances prévues sur la période sélectionnée seront annulées et exclues du calcul de taux de présence.
           </p>
           <form id="closure-form" onSubmit={handleConfirmClosure} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Du *</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Du *</label>
                 <input
                   type="date"
                   required
@@ -975,7 +977,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Au (optionnel)</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Au (optionnel)</label>
                 <input
                   type="date"
                   min={closureDate}
@@ -986,7 +988,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
               </div>
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Motif *</label>
               <input
                 required
                 value={closureReason}
@@ -1038,7 +1040,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
       >
         <form id="session-exception-form" onSubmit={handleSaveSessionException} className="space-y-3 text-xs">
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Statut séance</label>
+            <label className="block font-semibold text-[#202A55] mb-1">Statut séance</label>
             <select
               value={nextSessStatus}
               onChange={(e) => setNextSessStatus(e.target.value as SessionStatus)}
@@ -1053,7 +1055,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
           </div>
           {nextSessStatus === 'reportee' && (
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Nouvelle date de report *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Nouvelle date de report *</label>
               <input
                 type="date"
                 required
@@ -1066,7 +1068,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
           {nextSessStatus === 'deplacee' && (
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Début</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Début</label>
                 <input
                   type="time"
                   value={newStartTime}
@@ -1075,7 +1077,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Fin</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Fin</label>
                 <input
                   type="time"
                   value={newEndTime}
@@ -1086,7 +1088,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
             </div>
           )}
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Motif *</label>
+            <label className="block font-semibold text-[#202A55] mb-1">Motif *</label>
             <input
               required
               value={sessReason}

@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   Percent,
   Clock,
+  ChevronRight,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -76,21 +77,21 @@ const STATUS_LABELS: Record<StudentStatus, string> = {
 };
 
 const STATUS_TEXT_TONE: Record<StudentStatus, string> = {
-  preinscrit: 'text-[#29445F]',
-  inscrit: 'text-[#172B46]',
-  actif: 'text-[#27856F]',
+  preinscrit: 'text-[#525B76]',
+  inscrit: 'text-[#202A55]',
+  actif: 'text-[#0C7516]',
   suspendu: 'text-rose-700',
-  en_pause: 'text-[#c85e1b]',
-  parti: 'text-[#29445F]/75',
-  archive: 'text-[#29445F]/60',
+  en_pause: 'text-[#B84A00]',
+  parti: 'text-[#525B76]/75',
+  archive: 'text-[#525B76]/60',
 };
 
 const ATTENDANCE_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
-  present: { label: 'Présent', cls: 'text-[#27856F]' },
-  en_retard: { label: 'Retard', cls: 'text-[#c85e1b]' },
-  absent_justifie: { label: 'Abs. justifiée', cls: 'text-[#29445F]' },
+  present: { label: 'Présent', cls: 'text-[#0C7516]' },
+  en_retard: { label: 'Retard', cls: 'text-[#B84A00]' },
+  absent_justifie: { label: 'Abs. justifiée', cls: 'text-[#525B76]' },
   absent_non_justifie: { label: 'Abs. non justifiée', cls: 'text-rose-700' },
-  non_pointe: { label: 'Non pointé', cls: 'text-[#29445F]/70' },
+  non_pointe: { label: 'Non pointé', cls: 'text-[#525B76]/70' },
 };
 
 function getInitials(firstName: string, lastName: string): string {
@@ -104,6 +105,7 @@ export interface StudentsPreset {
   search?: string;
   scope?: 'actifs' | 'a_signaler' | 'tous' | 'impayes' | 'archives';
   dossierTab?: 'infos' | 'finances' | 'presences' | 'chronologie';
+  openCreate?: boolean;
   nonce: number;
 }
 
@@ -183,7 +185,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     } else if (preset.dossierTab) {
       setDossierTab(preset.dossierTab);
     }
-    onConsumePreset?.();
+    if (!preset.openCreate) {
+      onConsumePreset?.();
+    }
   }, [preset?.nonce]);
 
   // Form states
@@ -407,6 +411,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     setFormError(null);
     setShowForm(true);
   };
+
+  useEffect(() => {
+    if (preset?.openCreate) {
+      openCreateForm();
+      onConsumePreset?.();
+    }
+  }, [preset?.nonce, preset?.openCreate]);
 
   const openEditForm = (s: Student) => {
     setEditingStudent(s);
@@ -852,29 +863,29 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     <div className="space-y-5">
       <PageHeader
         title="Élèves"
-        subtitle={`${filteredStudents.length} dossier(s) affiché(s) · ${students.length} au total`}
+        subtitle={`${filteredStudents.length} sur ${students.length}`}
         actions={
           <button
             type="button"
             onClick={openCreateForm}
-            className="cs-btn-cta min-h-[44px] px-4 text-xs"
+            className="cs-btn-cta min-h-[44px] px-5 text-sm"
           >
             <Plus className="w-4 h-4" />
-            Inscrire un élève
+            Nouvel élève
           </button>
         }
       />
 
-      {/* Filters & Scope Bar */}
-      <div className="cs-panel px-4 pt-3.5 pb-1 space-y-2">
+      {/* Search & Filters */}
+      <div className="cs-panel px-4 pt-4 pb-1 space-y-2">
         <div className="flex flex-col md:flex-row gap-2.5">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#525B76] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher par nom, matricule, téléphone ou quartier..."
+              placeholder="Nom, matricule ou téléphone..."
               className="cs-input w-full min-h-[44px] pl-10 pr-3 text-sm"
             />
           </div>
@@ -883,9 +894,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <select
               value={filterLevel}
               onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
-              className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#172B46]"
+              className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#202A55]"
             >
-              <option value="ALL">Tous niveaux</option>
+              <option value="ALL">Niveaux</option>
               {ACADEMIC_LEVELS.map((l) => (
                 <option key={l} value={l}>
                   {l}
@@ -896,12 +907,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <select
               value={filterGroupId}
               onChange={(e) => setFilterGroupId(e.target.value)}
-              className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#172B46]"
+              className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#202A55]"
             >
-              <option value="ALL">Tous les groupes</option>
+              <option value="ALL">Groupes</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
-                  {g.code} — {g.name}
+                  {g.name}
                 </option>
               ))}
             </select>
@@ -911,12 +922,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         <UnderlineTabs
           value={filterScope}
           onChange={setFilterScope}
-          className="border-b-0 border-t border-slate-100 pt-1"
+          className="border-b-0 border-t border-[#DFE0E1]/70 pt-1"
           tabs={[
-            { id: 'actifs', label: 'Suivis' },
-            { id: 'a_signaler', label: `À signaler J-${leadDays}` },
-            { id: 'impayes', label: 'Solde dû' },
-            { id: 'archives', label: 'Partis / Archivés' },
+            { id: 'actifs', label: 'Actifs' },
+            { id: 'a_signaler', label: `J-${leadDays}` },
+            { id: 'impayes', label: 'Impayés' },
+            { id: 'archives', label: 'Archivés' },
             { id: 'tous', label: 'Tous' },
           ]}
         />
@@ -964,7 +975,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               }
             />
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#DFE0E1]/70">
               {filteredStudents.map((s) => {
                 const grp = groupById.get(s.groupId);
                 const standing = standingByStudentId.get(s.id);
@@ -979,7 +990,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     onClick={() => setSelectedStudentId(s.id)}
                     className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-3 transition cursor-pointer ${
                       isSelected
-                        ? 'bg-[#EEF4F8] ring-1 ring-inset ring-[#172B46]/20'
+                        ? 'bg-[#F0F4FD] ring-1 ring-inset ring-[#202A55]/20'
                         : 'hover:bg-slate-50'
                     }`}
                   >
@@ -987,28 +998,28 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       <div
                         className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 transition ${
                           isSelected
-                            ? 'bg-[#172B46] text-white'
-                            : 'bg-[#EEF4F8] text-[#172B46]'
+                            ? 'bg-[#202A55] text-white'
+                            : 'bg-[#F0F4FD] text-[#202A55]'
                         }`}
                       >
                         {getInitials(s.firstName, s.lastName)}
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-sm text-[#172B46] truncate">
+                          <span className="font-bold text-sm text-[#202A55] truncate">
                             {s.lastName.toUpperCase()} {s.firstName}
                           </span>
                           <span className={`text-[11px] font-semibold ${STATUS_TEXT_TONE[s.status]}`}>
                             · {STATUS_LABELS[s.status]}
                           </span>
                           {hasApproaching && (
-                            <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
-                              · <BellRing className="w-3 h-3 text-[#F28A45]" /> À signaler J-{leadDays}
+                            <span className="text-[11px] font-bold text-[#B84A00] inline-flex items-center gap-1">
+                              · <BellRing className="w-3 h-3 text-[#F47214]" /> À signaler J-{leadDays}
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-[#29445F] mt-0.5 flex items-center gap-1.5 flex-wrap tabular-nums">
-                          <span className="font-mono text-[#172B46] font-semibold">{s.matricule}</span>
+                        <p className="text-xs text-[#525B76] mt-0.5 flex items-center gap-1.5 flex-wrap tabular-nums">
+                          <span className="font-mono text-[#202A55] font-semibold">{s.matricule}</span>
                           <span>·</span>
                           <span>{s.level}</span>
                           <span>·</span>
@@ -1018,19 +1029,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         </p>
                       </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <p
-                        className={`text-xs font-bold tabular-nums ${
-                          standing && standing.totalBalanceDue > 0 ? 'text-[#c85e1b]' : 'text-[#27856F]'
-                        }`}
-                      >
-                        {standing && standing.totalBalanceDue > 0
-                          ? formatFCFA(standing.totalBalanceDue)
-                          : 'À jour'}
-                      </p>
-                      <p className="text-[11px] text-[#29445F]/75 mt-0.5 tabular-nums">
-                        Début {formatDateFr(s.courseStartDate)}
-                      </p>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="text-right">
+                        <p
+                          className={`text-xs font-bold tabular-nums ${
+                            standing && standing.totalBalanceDue > 0 ? 'text-[#B84A00]' : 'text-[#0C7516]'
+                          }`}
+                        >
+                          {standing && standing.totalBalanceDue > 0
+                            ? formatFCFA(standing.totalBalanceDue)
+                            : 'À jour'}
+                        </p>
+                        <p className="text-[11px] text-[#525B76]/75 mt-0.5 tabular-nums">
+                          Début {formatDateFr(s.courseStartDate)}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#525B76]/70 shrink-0" />
                     </div>
                   </button>
                 );
@@ -1065,17 +1079,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </button>
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  <div className="w-12 h-12 rounded-2xl bg-[#172B46] text-white flex items-center justify-center text-sm font-extrabold shrink-0 shadow-xs">
+                  <div className="w-12 h-12 rounded-2xl bg-[#202A55] text-white flex items-center justify-center text-sm font-extrabold shrink-0 shadow-xs">
                     {getInitials(selectedStudent.firstName, selectedStudent.lastName)}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-mono font-semibold text-[#29445F]">
+                    <p className="text-xs font-mono font-semibold text-[#525B76]">
                       {selectedStudent.matricule}
                     </p>
-                    <h2 className="text-lg font-extrabold text-[#172B46] truncate">
+                    <h2 className="text-lg font-extrabold text-[#202A55] truncate">
                       {selectedStudent.firstName} {selectedStudent.lastName}
                     </h2>
-                    <p className="text-xs text-[#29445F] mt-0.5">
+                    <p className="text-xs text-[#525B76] mt-0.5">
                       Niveau {selectedStudent.level} · Groupe{' '}
                       {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
                       <span className={`font-semibold ${STATUS_TEXT_TONE[selectedStudent.status]}`}>
@@ -1100,10 +1114,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   value={dossierTab}
                   onChange={setDossierTab}
                   tabs={[
-                    { id: 'infos', label: 'Dossier & Groupes' },
-                    { id: 'finances', label: 'Échéances & Reçus' },
+                    { id: 'infos', label: 'Infos' },
+                    { id: 'finances', label: 'Paiements' },
                     { id: 'presences', label: 'Présences' },
-                    { id: 'chronologie', label: 'Chronologie' },
+                    { id: 'chronologie', label: 'Historique' },
                   ]}
                 />
               </div>
@@ -1112,33 +1126,33 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 <div className="space-y-3 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 cs-inset p-3.5">
                     <div>
-                      <span className="text-[11px] font-medium text-[#29445F] block">Date d’inscription</span>
-                      <strong className="tabular-nums text-[#172B46]">
+                      <span className="text-[11px] font-medium text-[#525B76] block">Date d’inscription</span>
+                      <strong className="tabular-nums text-[#202A55]">
                         {formatDateFr(selectedStudent.enrollmentDate)}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[11px] font-medium text-[#29445F] block">Début réel (ancrage)</span>
-                      <strong className="tabular-nums text-[#172B46]">
+                      <span className="text-[11px] font-medium text-[#525B76] block">Début réel (ancrage)</span>
+                      <strong className="tabular-nums text-[#202A55]">
                         {formatDateFr(selectedStudent.courseStartDate)}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[11px] font-medium text-[#29445F] block">Tuteur / Parent</span>
-                      <strong className="text-[#172B46]">
+                      <span className="text-[11px] font-medium text-[#525B76] block">Tuteur / Parent</span>
+                      <strong className="text-[#202A55]">
                         {selectedStudent.guardianName} ({selectedStudent.guardianRelation || 'Parent'})
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[11px] font-medium text-[#29445F] block">Téléphone tuteur</span>
+                      <span className="text-[11px] font-medium text-[#525B76] block">Téléphone tuteur</span>
                       <div className="flex flex-wrap items-center gap-2 mt-1">
-                        <strong className="text-[#172B46] flex items-center gap-1 tabular-nums">
+                        <strong className="text-[#202A55] flex items-center gap-1 tabular-nums">
                           <Phone className="w-3 h-3" /> {selectedStudent.guardianPhone}
                         </strong>
                         {buildTelUrl(selectedStudent.guardianPhone) && (
                           <a
                             href={buildTelUrl(selectedStudent.guardianPhone)!}
-                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-white border border-[#172B46]/15 text-[11px] font-semibold text-[#172B46] hover:bg-[#DCE8F0]/40"
+                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-white border border-[#202A55]/15 text-[11px] font-semibold text-[#202A55] hover:bg-[#DCE8F0]/40"
                           >
                             Appeler
                           </a>
@@ -1156,7 +1170,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             }
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#27856F]/12 border border-[#27856F]/30 text-[11px] font-semibold text-[#27856F] hover:bg-[#27856F]/20"
+                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#0C7516]/12 border border-[#0C7516]/30 text-[11px] font-semibold text-[#0C7516] hover:bg-[#0C7516]/20"
                           >
                             WhatsApp
                           </a>
@@ -1165,20 +1179,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
                     {selectedStudent.neighborhood && (
                       <div className="sm:col-span-2">
-                        <span className="text-[11px] font-medium text-[#29445F] block">Quartier</span>
-                        <strong className="text-[#172B46] flex items-center gap-1">
+                        <span className="text-[11px] font-medium text-[#525B76] block">Quartier</span>
+                        <strong className="text-[#202A55] flex items-center gap-1">
                           <MapPin className="w-3 h-3" /> {selectedStudent.neighborhood}
                         </strong>
                       </div>
                     )}
                     {selectedStudent.familyCode && (
                       <div className="sm:col-span-2">
-                        <span className="text-[11px] font-medium text-[#29445F] block">Code famille / fratrie</span>
-                        <strong className="font-mono text-[#172B46]">{selectedStudent.familyCode}</strong>
+                        <span className="text-[11px] font-medium text-[#525B76] block">Code famille / fratrie</span>
+                        <strong className="font-mono text-[#202A55]">{selectedStudent.familyCode}</strong>
                       </div>
                     )}
                     {selectedStudent.effectiveDepartureDate && (
-                      <div className="sm:col-span-2 pt-2 border-t border-slate-200 text-rose-700 font-medium">
+                      <div className="sm:col-span-2 pt-2 border-t border-[#DFE0E1] text-rose-700 font-medium">
                         Départ effectif le <strong>{formatDateFr(selectedStudent.effectiveDepartureDate)}</strong> ({selectedStudent.departureReason || 'Départ'}) — aucune échéance générée après cette date.
                       </div>
                     )}
@@ -1187,10 +1201,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   {selectedFamilySiblings.length > 0 && (
                     <div className="cs-info-box p-3.5 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#172B46]">
+                        <span className="font-semibold text-[#202A55]">
                           Fratrie détectée ({selectedFamilySiblings.length + 1} élèves)
                         </span>
-                        <span className="font-bold text-[#172B46] tabular-nums">
+                        <span className="font-bold text-[#202A55] tabular-nums">
                           Total foyer :{' '}
                           {formatFCFA(
                             [selectedStudent, ...selectedFamilySiblings].reduce(
@@ -1208,7 +1222,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               key={sib.id}
                               type="button"
                               onClick={() => setSelectedStudentId(sib.id)}
-                              className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#172B46] hover:bg-slate-50 cursor-pointer"
+                              className="min-h-[36px] rounded-lg border border-[#DFE0E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#202A55] hover:bg-slate-50 cursor-pointer"
                             >
                               {sib.firstName} {sib.lastName} ({sib.level})
                               {sibDue > 0 ? ` · ${formatFCFA(sibDue)}` : ' · À jour'}
@@ -1220,7 +1234,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   )}
 
                   <div>
-                    <p className="font-semibold text-[#172B46] mb-1.5">Historique des groupes</p>
+                    <p className="font-semibold text-[#202A55] mb-1.5">Historique des groupes</p>
                     <div className="space-y-1.5">
                       {groupAssignments
                         .filter((a) => a.studentId === selectedStudent.id)
@@ -1231,15 +1245,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             className="flex flex-col gap-1 cs-inset px-3 py-2"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[#172B46]">
+                              <span className="text-[#202A55]">
                                 <strong>{a.groupCode}</strong> · {a.reason || 'Affectation'}
                               </span>
-                              <span className="text-[#29445F] tabular-nums shrink-0">
+                              <span className="text-[#525B76] tabular-nums shrink-0">
                                 {formatDateFr(a.startDate)} → {a.endDate ? formatDateFr(a.endDate) : 'En cours'}
                               </span>
                             </div>
                             {(a.levelOverride || a.capacityOverride) && (
-                              <p className="text-[11px] font-semibold text-[#c85e1b]">
+                              <p className="text-[11px] font-semibold text-[#B84A00]">
                                 Dérogation propriétaire (
                                 {[a.levelOverride ? 'niveau' : null, a.capacityOverride ? 'capacité' : null]
                                   .filter(Boolean)
@@ -1252,7 +1266,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+                  <div className="pt-3 border-t border-[#DFE0E1]/70 flex flex-wrap gap-2">
                     {selectedStudent.status !== 'parti' && selectedStudent.status !== 'archive' && (
                       <button
                         type="button"
@@ -1262,9 +1276,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           setDepartureReason('');
                           setDepartureError(null);
                         }}
-                        className="cs-btn min-h-[44px] border border-[#F28A45]/55 bg-[#F28A45]/12 px-3 text-xs font-semibold text-[#172B46] hover:bg-[#F28A45]/20"
+                        className="cs-btn min-h-[44px] border border-[#F47214]/55 bg-[#F47214]/12 px-3 text-xs font-semibold text-[#202A55] hover:bg-[#F47214]/20"
                       >
-                        <LogOut className="w-3.5 h-3.5 text-[#c85e1b]" />
+                        <LogOut className="w-3.5 h-3.5 text-[#B84A00]" />
                         Déclarer un départ effectif
                       </button>
                     )}
@@ -1279,11 +1293,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       >
                         {selectedStudent.status === 'en_pause' ? (
                           <>
-                            <PlayCircle className="w-3.5 h-3.5 text-[#27856F]" /> Reprendre les cours
+                            <PlayCircle className="w-3.5 h-3.5 text-[#0C7516]" /> Reprendre les cours
                           </>
                         ) : (
                           <>
-                            <PauseCircle className="w-3.5 h-3.5 text-[#F28A45]" /> Mettre en pause
+                            <PauseCircle className="w-3.5 h-3.5 text-[#F47214]" /> Mettre en pause
                           </>
                         )}
                       </button>
@@ -1423,29 +1437,29 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     <div
                       className={`rounded-xl border p-3.5 space-y-2.5 ${
                         (stStanding?.totalBalanceDue || 0) > 0
-                          ? 'bg-[#F28A45]/10 border-[#F28A45]/40'
-                          : 'bg-[#27856F]/10 border-[#27856F]/25'
+                          ? 'bg-[#F47214]/10 border-[#F47214]/40'
+                          : 'bg-[#0C7516]/10 border-[#0C7516]/25'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           {(stStanding?.totalBalanceDue || 0) > 0 ? (
-                            <Wallet className="w-4 h-4 text-[#c85e1b]" />
+                            <Wallet className="w-4 h-4 text-[#B84A00]" />
                           ) : (
-                            <CheckCircle2 className="w-4 h-4 text-[#27856F]" />
+                            <CheckCircle2 className="w-4 h-4 text-[#0C7516]" />
                           )}
                           <div>
-                            <span className="text-[11px] font-medium text-[#29445F] block">
+                            <span className="text-[11px] font-medium text-[#525B76] block">
                               Statut financier
                             </span>
-                            <span className="font-bold text-[#172B46]">
+                            <span className="font-bold text-[#202A55]">
                               {(stStanding?.totalBalanceDue || 0) > 0 ? 'Solde restant dû' : 'Paiement à jour'}
                             </span>
                           </div>
                         </div>
                         <span
                           className={`text-base font-extrabold tabular-nums ${
-                            (stStanding?.totalBalanceDue || 0) > 0 ? 'text-[#c85e1b]' : 'text-[#27856F]'
+                            (stStanding?.totalBalanceDue || 0) > 0 ? 'text-[#B84A00]' : 'text-[#0C7516]'
                           }`}
                         >
                           {formatFCFA(stStanding?.totalBalanceDue || 0)}
@@ -1468,9 +1482,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               href={indivWaHref}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
+                              className="cs-btn min-h-[44px] border border-[#0C7516]/35 bg-[#0C7516]/10 px-3 text-xs text-[#202A55] hover:bg-[#0C7516]/15"
                             >
-                              <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
+                              <MessageCircle className="w-3.5 h-3.5 text-[#0C7516]" />
                               WhatsApp tuteur
                             </a>
                           )}
@@ -1489,9 +1503,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               href={familyWaHref}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="cs-btn min-h-[44px] border border-[#27856F]/35 bg-white px-3 text-xs text-[#172B46] hover:bg-[#27856F]/10"
+                              className="cs-btn min-h-[44px] border border-[#0C7516]/35 bg-white px-3 text-xs text-[#202A55] hover:bg-[#0C7516]/10"
                             >
-                              <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
+                              <MessageCircle className="w-3.5 h-3.5 text-[#0C7516]" />
                               WhatsApp fratrie
                             </a>
                           )}
@@ -1511,18 +1525,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
                     {upcomingCycle && (
                       <div className="cs-info-box p-3 space-y-0.5">
-                        <p className="font-semibold text-[#172B46]">
+                        <p className="font-semibold text-[#202A55]">
                           Prochain signal & création d’échéance (J-{leadDays})
                         </p>
-                        <p className="text-[#29445F] tabular-nums">
+                        <p className="text-[#525B76] tabular-nums">
                           Cycle du {formatDateFr(upcomingCycle.cycleStartDate)} au{' '}
                           {formatDateFr(upcomingCycle.cycleEndDate)} · Création prévue le{' '}
-                          <strong className="text-[#172B46]">{formatDateFr(upcomingCycle.triggerDate)}</strong> (dans{' '}
+                          <strong className="text-[#202A55]">{formatDateFr(upcomingCycle.triggerDate)}</strong> (dans{' '}
                           {upcomingCycle.daysUntilTrigger} j) pour fin de cycle le{' '}
-                          <strong className="text-[#172B46]">{formatDateFr(upcomingCycle.dueDate)}</strong> ·{' '}
+                          <strong className="text-[#202A55]">{formatDateFr(upcomingCycle.dueDate)}</strong> ·{' '}
                           {formatFCFA(upcomingCycle.amountDue)}
                           {nextCycleActiveDiscount && nextCycleBaseRate && nextCycleBaseRate > upcomingCycle.amountDue && (
-                            <span className="text-[#27856F] font-semibold">
+                            <span className="text-[#0C7516] font-semibold">
                               {' '}
                               (tarif {formatFCFA(nextCycleBaseRate)} avec remise)
                             </span>
@@ -1531,10 +1545,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       </div>
                     )}
 
-                    <p className="font-semibold text-[#172B46]">
+                    <p className="font-semibold text-[#202A55]">
                       Échéances créées (J-{leadDays} avant fin de cycle)
                     </p>
-                    <div className="divide-y divide-[#172B46]/10 max-h-48 overflow-y-auto">
+                    <div className="divide-y divide-[#202A55]/10 max-h-48 overflow-y-auto">
                       {[...stuInvoices]
                         .sort((a, b) => b.cycleStartDate.localeCompare(a.cycleStartDate))
                         .map((inv) => {
@@ -1544,30 +1558,30 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             <div
                               key={inv.id}
                               className={`flex items-center justify-between gap-2 py-2.5 px-2 rounded-lg ${
-                                approaching ? 'bg-[#F28A45]/12' : ''
+                                approaching ? 'bg-[#F47214]/12' : ''
                               }`}
                             >
                               <div className="min-w-0">
-                                <p className="font-semibold text-[#172B46] flex items-center gap-1.5 flex-wrap">
+                                <p className="font-semibold text-[#202A55] flex items-center gap-1.5 flex-wrap">
                                   <span>
                                     {inv.invoiceNumber} ({inv.levelAtGeneration})
                                   </span>
                                   {approaching && (
-                                    <span className="text-[11px] font-bold text-[#c85e1b]">
+                                    <span className="text-[11px] font-bold text-[#B84A00]">
                                       · Signal J-{leadDays} ({daysLeft} j)
                                     </span>
                                   )}
                                 </p>
-                                <p className="text-[#29445F] tabular-nums">
+                                <p className="text-[#525B76] tabular-nums">
                                   Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)} · Créée le{' '}
                                   {formatDateFr(inv.generatedDate)}
                                 </p>
                               </div>
                               <div className="text-right tabular-nums shrink-0">
-                                <p className="font-bold text-[#172B46]">{formatFCFA(inv.amountDue)}</p>
+                                <p className="font-bold text-[#202A55]">{formatFCFA(inv.amountDue)}</p>
                                 <p
                                   className={
-                                    inv.remainingAmount > 0 ? 'text-[#c85e1b] font-semibold' : 'text-[#27856F]'
+                                    inv.remainingAmount > 0 ? 'text-[#B84A00] font-semibold' : 'text-[#0C7516]'
                                   }
                                 >
                                   Reste : {formatFCFA(inv.remainingAmount)}
@@ -1578,22 +1592,22 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         })}
                     </div>
 
-                    <p className="font-semibold text-[#172B46] pt-2">Paiements enregistrés</p>
-                    <div className="divide-y divide-[#172B46]/10 max-h-40 overflow-y-auto">
+                    <p className="font-semibold text-[#202A55] pt-2">Paiements enregistrés</p>
+                    <div className="divide-y divide-[#202A55]/10 max-h-40 overflow-y-auto">
                       {payments
                         .filter((p) => p.studentId === selectedStudent.id)
                         .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
                         .map((p) => (
                           <div key={p.id} className="flex items-center justify-between py-2 px-1">
                             <div>
-                              <p className="font-mono font-semibold text-[#172B46]">{p.receiptNumber}</p>
-                              <p className="text-[#29445F]">
+                              <p className="font-mono font-semibold text-[#202A55]">{p.receiptNumber}</p>
+                              <p className="text-[#525B76]">
                                 {formatDateFr(p.paymentDate)} ·{' '}
                                 {p.paymentType === 'complementaire' ? 'Complément' : 'Initial'}
                                 {p.pendingServer ? ' · En attente serveur' : ''}
                               </p>
                             </div>
-                            <span className="font-bold text-[#27856F] tabular-nums">
+                            <span className="font-bold text-[#0C7516] tabular-nums">
                               {formatFCFA(p.amountCashReceived)}
                             </span>
                           </div>
@@ -1601,8 +1615,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
 
                     {/* Promesses de paiement */}
-                    <div className="pt-2 border-t border-[#172B46]/10 space-y-2">
-                      <p className="font-semibold text-[#172B46]">
+                    <div className="pt-2 border-t border-[#202A55]/10 space-y-2">
+                      <p className="font-semibold text-[#202A55]">
                         Promesses de paiement ({studentPromises.length})
                       </p>
                       <form onSubmit={handleSaveStudentPromise} className="grid grid-cols-2 gap-2">
@@ -1643,7 +1657,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       {promFeedback && (
                         <p
                           className={`text-[11px] font-semibold ${
-                            /impossible|erreur/i.test(promFeedback) ? 'text-rose-700' : 'text-[#27856F]'
+                            /impossible|erreur/i.test(promFeedback) ? 'text-rose-700' : 'text-[#0C7516]'
                           }`}
                         >
                           {promFeedback}
@@ -1660,7 +1674,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               <div key={pr.id} className="cs-inset px-3 py-2 space-y-1.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div>
-                                    <span className="font-bold text-[#172B46] tabular-nums">
+                                    <span className="font-bold text-[#202A55] tabular-nums">
                                       {formatDateFr(pr.promisedDate)} · {formatFCFA(pr.promisedAmount)}
                                     </span>
                                     <span
@@ -1668,15 +1682,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                         effStatus === 'echue'
                                           ? 'text-rose-700'
                                           : effStatus === 'respectee'
-                                            ? 'text-[#27856F]'
+                                            ? 'text-[#0C7516]'
                                             : effStatus === 'annulee'
-                                              ? 'text-[#29445F]/70'
-                                              : 'text-[#c85e1b]'
+                                              ? 'text-[#525B76]/70'
+                                              : 'text-[#B84A00]'
                                       }`}
                                     >
                                       {PAYMENT_PROMISE_STATUS_LABELS[effStatus]}
                                     </span>
-                                    {pr.note && <p className="text-[#29445F] mt-0.5">{pr.note}</p>}
+                                    {pr.note && <p className="text-[#525B76] mt-0.5">{pr.note}</p>}
                                   </div>
                                   <div className="flex flex-wrap gap-1">
                                     {(effStatus === 'a_venir' || effStatus === 'echue') && (
@@ -1685,7 +1699,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                           type="button"
                                           disabled={promSaving}
                                           onClick={() => handleUpdateStudentPromiseStatus(pr.id, 'respectee')}
-                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-[#27856F]"
+                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-[#0C7516]"
                                         >
                                           Respectée
                                         </button>
@@ -1727,7 +1741,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                   </div>
                                 </div>
                                 {isEditingThis && (
-                                  <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-200">
+                                  <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-[#DFE0E1]">
                                     <input
                                       type="number"
                                       min={1}
@@ -1758,10 +1772,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                   </div>
                                 )}
                                 {isHistOpen && histList.length > 0 && (
-                                  <div className="pt-1.5 border-t border-slate-200 space-y-1 text-[11px] text-[#29445F]">
+                                  <div className="pt-1.5 border-t border-[#DFE0E1] space-y-1 text-[11px] text-[#525B76]">
                                     {histList.map((h) => (
                                       <div key={h.id}>
-                                        <strong className="text-[#172B46]">{h.action}</strong> ·{' '}
+                                        <strong className="text-[#202A55]">{h.action}</strong> ·{' '}
                                         {PAYMENT_PROMISE_STATUS_LABELS[h.newStatus]} ·{' '}
                                         {formatFCFA(h.newAmount)} le {formatDateFr(h.newDate)}
                                         {h.note ? ` (${h.note})` : ''}
@@ -1777,16 +1791,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
 
                     {/* Remise individuelle (futures échéances uniquement) */}
-                    <div className="pt-2 border-t border-[#172B46]/10 space-y-2">
+                    <div className="pt-2 border-t border-[#202A55]/10 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="font-semibold text-[#172B46] inline-flex items-center gap-1.5">
-                          <Percent className="w-3.5 h-3.5 text-[#27856F]" />
+                        <p className="font-semibold text-[#202A55] inline-flex items-center gap-1.5">
+                          <Percent className="w-3.5 h-3.5 text-[#0C7516]" />
                           Remise individuelle
                         </p>
                         {currentDiscount && (
                           <span
                             className={`text-[11px] font-bold ${
-                              currentDiscount.isActive ? 'text-[#27856F]' : 'text-[#29445F]/70'
+                              currentDiscount.isActive ? 'text-[#0C7516]' : 'text-[#525B76]/70'
                             }`}
                           >
                             {currentDiscount.isActive
@@ -1799,7 +1813,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[#29445F] bg-[#EEF4F8] rounded-lg px-2.5 py-1.5">
+                      <p className="text-[11px] text-[#525B76] bg-[#F0F4FD] rounded-lg px-2.5 py-1.5">
                         S’applique uniquement aux futures échéances non encore générées (aucune modification rétroactive des factures existantes).
                       </p>
 
@@ -1827,7 +1841,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             className="cs-input min-h-[40px] px-2.5 text-xs tabular-nums"
                           />
                           <div className="col-span-2">
-                            <label className="block text-[11px] font-medium text-[#29445F] mb-1">
+                            <label className="block text-[11px] font-medium text-[#525B76] mb-1">
                               Applicable aux cycles démarrant à partir du
                             </label>
                             <input
@@ -1869,13 +1883,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             )}
                           </div>
                           {discReason.trim().length < 3 && (
-                            <p className="col-span-2 text-[11px] text-[#29445F]">
+                            <p className="col-span-2 text-[11px] text-[#525B76]">
                               Saisissez un motif d’au moins 3 caractères pour activer, modifier ou désactiver la remise.
                             </p>
                           )}
                         </form>
                       ) : (
-                        <p className="text-[11px] text-[#29445F]">
+                        <p className="text-[11px] text-[#525B76]">
                           Seul le propriétaire peut créer ou modifier une remise individuelle.
                         </p>
                       )}
@@ -1885,7 +1899,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           className={`text-[11px] font-semibold ${
                             /erreur|invalide|dépasser|propriétaire/i.test(discFeedback)
                               ? 'text-rose-700'
-                              : 'text-[#27856F]'
+                              : 'text-[#0C7516]'
                           }`}
                         >
                           {discFeedback}
@@ -1895,8 +1909,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       {discountHistList.length > 0 && (
                         <div className="space-y-1 max-h-28 overflow-y-auto pt-1">
                           {discountHistList.map((h) => (
-                            <div key={h.id} className="cs-inset px-2.5 py-1.5 text-[11px] text-[#29445F]">
-                              <span className="font-semibold text-[#172B46]">{h.action}</span> ·{' '}
+                            <div key={h.id} className="cs-inset px-2.5 py-1.5 text-[11px] text-[#525B76]">
+                              <span className="font-semibold text-[#202A55]">{h.action}</span> ·{' '}
                               {h.discountType === 'pourcentage'
                                 ? `${h.newValue}%`
                                 : formatFCFA(h.newValue)}{' '}
@@ -1908,8 +1922,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
 
                     {/* Journal des relances parents */}
-                    <div className="pt-2 border-t border-[#172B46]/10 space-y-2">
-                      <p className="font-semibold text-[#172B46]">
+                    <div className="pt-2 border-t border-[#202A55]/10 space-y-2">
+                      <p className="font-semibold text-[#202A55]">
                         Journal des relances parents ({studentReminders.length})
                       </p>
                       <form onSubmit={handleSaveStudentReminder} className="grid grid-cols-2 gap-2">
@@ -1949,18 +1963,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           {remSaving ? 'Enregistrement...' : 'Journaliser la relance'}
                         </button>
                       </form>
-                      {remFeedback && <p className="text-[11px] font-semibold text-[#27856F]">{remFeedback}</p>}
+                      {remFeedback && <p className="text-[11px] font-semibold text-[#0C7516]">{remFeedback}</p>}
                       {studentReminders.length > 0 && (
                         <div className="space-y-1.5 max-h-36 overflow-y-auto">
                           {studentReminders.map((r) => (
                             <div key={r.id} className="cs-lavender-box px-3 py-2">
-                              <div className="flex justify-between font-semibold text-[#172B46]">
+                              <div className="flex justify-between font-semibold text-[#202A55]">
                                 <span className="capitalize">
                                   {r.channel} · {r.kind.replace('_', ' ')}
                                 </span>
-                                <span className="tabular-nums text-[#29445F]">{formatDateFr(r.reminderDate)}</span>
+                                <span className="tabular-nums text-[#525B76]">{formatDateFr(r.reminderDate)}</span>
                               </div>
-                              <p className="text-[#29445F] mt-0.5">{r.summary}</p>
+                              <p className="text-[#525B76] mt-0.5">{r.summary}</p>
                             </div>
                           ))}
                         </div>
@@ -1978,15 +1992,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     .map((a) => {
                       const stMeta = ATTENDANCE_STATUS_LABELS[a.status] || {
                         label: a.status,
-                        cls: 'text-[#172B46]',
+                        cls: 'text-[#202A55]',
                       };
                       return (
                         <div
                           key={a.id}
                           className="flex items-center justify-between cs-inset px-3 py-2.5"
                         >
-                          <span className="flex items-center gap-1.5 tabular-nums text-[#172B46]">
-                            <Calendar className="w-3.5 h-3.5 text-[#29445F]" />
+                          <span className="flex items-center gap-1.5 tabular-nums text-[#202A55]">
+                            <Calendar className="w-3.5 h-3.5 text-[#525B76]" />
                             {formatDateFr(a.date)}
                           </span>
                           <span className={`font-bold ${stMeta.cls}`}>{stMeta.label}</span>
@@ -2023,9 +2037,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     ? allEvents
                     : allEvents.filter((ev) => ev.category === timelineFilter);
                 const categoryToneBorder: Record<string, string> = {
-                  navy: 'border-l-[#172B46]',
-                  teal: 'border-l-[#27856F]',
-                  orange: 'border-l-[#F28A45]',
+                  navy: 'border-l-[#202A55]',
+                  teal: 'border-l-[#0C7516]',
+                  orange: 'border-l-[#F47214]',
                   danger: 'border-l-rose-600',
                   neutral: 'border-l-slate-300',
                 };
@@ -2055,14 +2069,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         {filteredEvents.map((ev) => (
                           <div
                             key={ev.id}
-                            className={`rounded-xl border border-slate-200/85 border-l-4 ${
+                            className={`rounded-xl border border-[#DFE0E1]/85 border-l-4 ${
                               categoryToneBorder[ev.tone] || 'border-l-slate-300'
                             } bg-white px-3 py-2.5 flex items-start justify-between gap-3`}
                           >
                             <div className="min-w-0">
-                              <p className="font-bold text-[#172B46]">{ev.title}</p>
-                              <p className="text-[#29445F] mt-0.5 leading-snug">{ev.subtitle}</p>
-                              <p className="text-[11px] text-[#29445F]/75 mt-1 tabular-nums">
+                              <p className="font-bold text-[#202A55]">{ev.title}</p>
+                              <p className="text-[#525B76] mt-0.5 leading-snug">{ev.subtitle}</p>
+                              <p className="text-[11px] text-[#525B76]/75 mt-1 tabular-nums">
                                 {formatDateFr(ev.date)}
                               </p>
                             </div>
@@ -2070,10 +2084,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               <span
                                 className={`font-bold tabular-nums shrink-0 ${
                                   ev.tone === 'teal'
-                                    ? 'text-[#27856F]'
+                                    ? 'text-[#0C7516]'
                                     : ev.tone === 'danger'
                                       ? 'text-rose-700'
-                                      : 'text-[#172B46]'
+                                      : 'text-[#202A55]'
                                 }`}
                               >
                                 {ev.amountLabel}
@@ -2124,7 +2138,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         <form id="student-form" onSubmit={handleSaveStudent} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Prénom *</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Prénom *</label>
                   <input
                     required
                     value={firstName}
@@ -2133,7 +2147,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Nom *</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Nom *</label>
                   <input
                     required
                     value={lastName}
@@ -2142,7 +2156,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Niveau *</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Niveau *</label>
                   <select
                     value={level}
                     onChange={(e) => {
@@ -2166,7 +2180,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Groupe * (capacité max. 20 par défaut & niveau)
                   </label>
                   <select
@@ -2206,8 +2220,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </select>
                 </div>
                 {(selectedLevelIncompatible || selectedCapacityReached) && (
-                  <div className="sm:col-span-2 rounded-xl border border-[#F28A45]/55 bg-[#F28A45]/12 p-3.5 space-y-2.5 text-xs">
-                    <p className="font-bold text-[#172B46]">
+                  <div className="sm:col-span-2 rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3.5 space-y-2.5 text-xs">
+                    <p className="font-bold text-[#202A55]">
                       Contrôle de placement déclenché :
                       {selectedLevelIncompatible ? ` le niveau ${level} ne correspond pas au groupe ${selectedFormGroup?.code}.` : ''}
                       {selectedCapacityReached
@@ -2221,30 +2235,30 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     ) : (
                       <div className="space-y-2">
                         {selectedLevelIncompatible && (
-                          <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                             <input
                               type="checkbox"
                               checked={allowLevelOverride}
                               onChange={(e) => setAllowLevelOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#172B46]"
+                              className="w-4 h-4 accent-[#202A55]"
                             />
                             Dérogation niveau (propriétaire) — autoriser {level} dans {selectedFormGroup?.code}
                           </label>
                         )}
                         {selectedCapacityReached && (
-                          <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                             <input
                               type="checkbox"
                               checked={allowCapacityOverride}
                               onChange={(e) => setAllowCapacityOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#172B46]"
+                              className="w-4 h-4 accent-[#202A55]"
                             />
                             Dérogation capacité (propriétaire) — autoriser au-delà de {selectedGroupCapacity} élèves
                           </label>
                         )}
                         {(allowLevelOverride || allowCapacityOverride) && (
                           <div>
-                            <label className="block font-semibold text-[#172B46] mb-1">
+                            <label className="block font-semibold text-[#202A55] mb-1">
                               Motif obligatoire de la dérogation (journalisé) *
                             </label>
                             <input
@@ -2254,7 +2268,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               value={overrideReason}
                               onChange={(e) => setOverrideReason(e.target.value)}
                               placeholder="Ex. Rattrapage ponctuel autorisé par la direction"
-                              className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#172B46]"
+                              className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#202A55]"
                             />
                           </div>
                         )}
@@ -2263,7 +2277,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </div>
                 )}
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Statut</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Statut</label>
                   <select
                     value={status}
                     onChange={(e) => setStatus(e.target.value as StudentStatus)}
@@ -2276,7 +2290,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Date de début des cours (ancrage cycle) *
                   </label>
                   <input
@@ -2288,7 +2302,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Date d’inscription
                   </label>
                   <input
@@ -2300,7 +2314,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Quartier</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Quartier</label>
                   <input
                     value={neighborhood}
                     onChange={(e) => setNeighborhood(e.target.value)}
@@ -2309,7 +2323,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Nom du tuteur / parent *
                   </label>
                   <input
@@ -2320,7 +2334,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Téléphone tuteur *
                   </label>
                   <input
@@ -2332,7 +2346,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Lien tuteur</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Lien tuteur</label>
                   <input
                     value={guardianRelation}
                     onChange={(e) => setGuardianRelation(e.target.value)}
@@ -2340,7 +2354,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Téléphone élève</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Téléphone élève</label>
                   <input
                     type="tel"
                     value={phone}
@@ -2349,7 +2363,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Code famille / fratrie (optionnel — détection automatique aussi par téléphone tuteur)
                   </label>
                   <input
@@ -2361,7 +2375,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
                 {editingStudent && groupId !== editingStudent.groupId && (
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                    <label className="block text-xs font-semibold text-[#202A55] mb-1">
                       Motif du changement de groupe
                     </label>
                     <input
@@ -2373,7 +2387,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </div>
                 )}
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Notes</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Notes</label>
                   <textarea
                     rows={2}
                     value={notes}
@@ -2418,12 +2432,12 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         }
       >
         <div className="space-y-4">
-          <p className="text-xs text-[#29445F] leading-relaxed">
-            Conformément à la règle du centre, le départ arrête la génération de toute nouvelle échéance à la date effective indiquée, <strong className="text-[#172B46]">sans prorata</strong>. Les échéances antérieures impayées et l’historique sont intégralement conservés.
+          <p className="text-xs text-[#525B76] leading-relaxed">
+            Conformément à la règle du centre, le départ arrête la génération de toute nouvelle échéance à la date effective indiquée, <strong className="text-[#202A55]">sans prorata</strong>. Les échéances antérieures impayées et l’historique sont intégralement conservés.
           </p>
           <form id="departure-form" onSubmit={handleConfirmDeparture} className="space-y-3">
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 Date effective de départ *
               </label>
               <input
@@ -2435,7 +2449,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">Motif *</label>
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">Motif *</label>
               <input
                 required
                 value={departureReason}
@@ -2514,7 +2528,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             {reactivateModalStudent && (
               <form id="reactivate-form" onSubmit={handleConfirmReactivation} className="space-y-3 text-xs">
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
+                  <label className="block font-semibold text-[#202A55] mb-1">
                     Groupe de réaffectation *
                   </label>
                   <select
@@ -2555,8 +2569,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                 </div>
 
                 {(levelIncompatible || capacityReached) && (
-                  <div className="rounded-xl border border-[#F28A45]/55 bg-[#F28A45]/12 p-3.5 space-y-2.5">
-                    <p className="font-bold text-[#172B46]">
+                  <div className="rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3.5 space-y-2.5">
+                    <p className="font-bold text-[#202A55]">
                       Contrôle de placement déclenché :
                       {levelIncompatible
                         ? ` le niveau ${reactivateModalStudent.level} ne correspond pas au groupe ${selectedTargetGroup?.code}.`
@@ -2572,24 +2586,24 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     ) : (
                       <div className="space-y-2">
                         {levelIncompatible && (
-                          <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                             <input
                               type="checkbox"
                               checked={reactivateLevelOverride}
                               onChange={(e) => setReactivateLevelOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#172B46]"
+                              className="w-4 h-4 accent-[#202A55]"
                             />
                             Dérogation niveau (propriétaire) — autoriser {reactivateModalStudent.level}{' '}
                             dans {selectedTargetGroup?.code}
                           </label>
                         )}
                         {capacityReached && (
-                          <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
                             <input
                               type="checkbox"
                               checked={reactivateCapacityOverride}
                               onChange={(e) => setReactivateCapacityOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#172B46]"
+                              className="w-4 h-4 accent-[#202A55]"
                             />
                             Dérogation capacité (propriétaire) — autoriser au-delà de {targetCap}{' '}
                             élèves
@@ -2597,7 +2611,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         )}
                         {(reactivateLevelOverride || reactivateCapacityOverride) && (
                           <div>
-                            <label className="block font-semibold text-[#172B46] mb-1">
+                            <label className="block font-semibold text-[#202A55] mb-1">
                               Motif obligatoire de la dérogation (journalisé) *
                             </label>
                             <input
@@ -2607,7 +2621,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               value={reactivateOverrideReason}
                               onChange={(e) => setReactivateOverrideReason(e.target.value)}
                               placeholder="Ex. Réinscription exceptionnelle approuvée par la direction"
-                              className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#172B46]"
+                              className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#202A55]"
                             />
                           </div>
                         )}

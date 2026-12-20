@@ -1217,7 +1217,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     <div className="space-y-5">
       <PageHeader
         title="Finances"
-        subtitle={`${allUnpaidStudents.length} élève(s) avec solde dû · FCFA`}
+        subtitle={`${allUnpaidStudents.length} élève(s) avec solde dû`}
         actions={
           <button
             type="button"
@@ -1227,18 +1227,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 const count = await runBillingGenerationForAll();
                 setBillingSyncMsg(
                   count > 0
-                    ? `${count} nouvelle(s) échéance(s) générée(s).`
-                    : 'Toutes les échéances à date sont déjà à jour.'
+                    ? `${count} nouvelle(s) échéance(s) créée(s).`
+                    : 'Toutes les échéances sont à jour.'
                 );
               } catch (err) {
                 setBillingSyncMsg(
-                  err instanceof Error ? err.message : 'Erreur d’actualisation des échéances.'
+                  err instanceof Error ? err.message : 'Erreur lors de la mise à jour.'
                 );
               }
             }}
-            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+            className="cs-btn-secondary min-h-[44px] px-4 text-sm"
           >
-            Actualiser les échéances
+            Actualiser
           </button>
         }
       />
@@ -1256,17 +1256,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'encaissements', label: 'Encaissements' },
+          { id: 'encaissements', label: 'Encaisser' },
           { id: 'echeances', label: `Impayés (${allUnpaidStudents.length})` },
           { id: 'depenses', label: 'Dépenses' },
-          { id: 'caisse', label: 'Trésorerie & Clôtures' },
+          { id: 'caisse', label: 'Trésorerie' },
           { id: 'synthese', label: 'Synthèse' },
           {
             id: 'coherence',
             label:
               consistencyBadgeCount > 0
-                ? `Cohérence (${consistencyBadgeCount})`
-                : 'Cohérence',
+                ? `Contrôle (${consistencyBadgeCount})`
+                : 'Contrôle',
           },
         ]}
       />
@@ -1276,7 +1276,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleSubmitPayment} className="lg:col-span-6 cs-panel p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#172B46]">Enregistrer un encaissement</h2>
+              <h2 className="text-base font-bold text-[#202A55]">Enregistrer un encaissement</h2>
               {multiStudentFamilies.length > 0 && (
                 <SegmentedTabs
                   value={payMode}
@@ -1300,7 +1300,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             {payMode === 'fratrie' ? (
               <div className="space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
                     Famille / Fratrie *
                   </label>
                   <select
@@ -1321,10 +1321,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 {selectedFamily && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#172B46]">
+                      <span className="font-semibold text-[#202A55]">
                         Ventilation par enfant ({selectedFamily.students.length})
                       </span>
-                      <span className="font-bold text-[#27856F] tabular-nums">
+                      <span className="font-bold text-[#0C7516] tabular-nums">
                         Total fratrie : {formatFCFA(familyTotalCash)}
                       </span>
                     </div>
@@ -1344,12 +1344,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             key={stu.id}
                             className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
                               cfg.included
-                                ? 'border-[#172B46]/30 bg-[#EEF4F8]'
-                                : 'border-slate-200/90 bg-white'
+                                ? 'border-[#202A55]/30 bg-[#F0F4FD]'
+                                : 'border-[#DFE0E1] bg-white'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer">
+                              <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer">
                                 <input
                                   type="checkbox"
                                   checked={cfg.included}
@@ -1365,19 +1365,19 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                       },
                                     }))
                                   }
-                                  className="w-4 h-4 accent-[#172B46]"
+                                  className="w-4 h-4 accent-[#202A55]"
                                 />
                                 <span>
                                   {stu.firstName} {stu.lastName} ({stu.level})
                                 </span>
                               </label>
-                              <span className="tabular-nums font-semibold text-[#29445F]">
+                              <span className="tabular-nums font-semibold text-[#525B76]">
                                 Dû : {formatFCFA(stuDue)}
                               </span>
                             </div>
                             {cfg.included && (
                               <div className="flex items-center justify-between gap-2 pl-6">
-                                <span className="text-[11px] text-[#29445F]">
+                                <span className="text-[11px] text-[#525B76]">
                                   {stuInvs.length > 0
                                     ? `${stuInvs.length} échéance(s) ouverte(s)`
                                     : 'Avance (crédit élève)'}
@@ -1409,7 +1409,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             ) : (
               <>
                 <div>
-                  <label className="block text-xs font-semibold text-[#172B46] mb-1">Élève *</label>
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Élève *</label>
                   <select
                     required
                     value={selectedStudentId}
@@ -1431,23 +1431,23 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 {selectedStudentId && (
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#172B46]">
+                      <span className="font-semibold text-[#202A55]">
                         Choisissez les échéances à régler ({studentUnpaidInvoices.length})
                       </span>
                       {studentAvailableCredit > 0 && (
-                        <span className="font-semibold text-[#27856F] tabular-nums">
+                        <span className="font-semibold text-[#0C7516] tabular-nums">
                           Crédit disponible : {formatFCFA(studentAvailableCredit)}
                         </span>
                       )}
                     </div>
 
                     {studentUnpaidInvoices.length === 0 ? (
-                      <p className="text-xs text-[#29445F] cs-inset p-3">
+                      <p className="text-xs text-[#525B76] cs-inset p-3">
                         Aucune échéance impayée. Tout versement générera un crédit élève disponible pour ses prochains cycles.
                       </p>
                     ) : (
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[11px] text-[#29445F]">
+                        <div className="flex items-center justify-between text-[11px] text-[#525B76]">
                           <span>
                             {manualAllocMode
                               ? 'Répartition manuelle activée'
@@ -1457,7 +1457,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setManualAllocMode(false)}
-                              className="font-semibold text-[#172B46] underline cursor-pointer"
+                              className="font-semibold text-[#202A55] underline cursor-pointer"
                             >
                               Répartir auto (FIFO)
                             </button>
@@ -1474,30 +1474,30 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                 key={inv.id}
                                 className={`rounded-xl border p-3 text-xs space-y-2 transition-colors ${
                                   isChecked
-                                    ? 'border-[#172B46]/30 bg-[#EEF4F8]'
-                                    : 'border-slate-200/90 bg-white'
+                                    ? 'border-[#202A55]/30 bg-[#F0F4FD]'
+                                    : 'border-[#DFE0E1] bg-white'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <label className="flex items-center gap-2 font-semibold text-[#172B46] cursor-pointer">
+                                  <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer">
                                     <input
                                       type="checkbox"
                                       checked={isChecked}
                                       onChange={() => toggleInvoiceAllocation(inv.id)}
-                                      className="w-4 h-4 accent-[#172B46]"
+                                      className="w-4 h-4 accent-[#202A55]"
                                     />
                                     <span>
                                       {inv.invoiceNumber} · Créée {formatDateFr(inv.generatedDate)} ({formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)})
                                       {inv.amountPaid > 0 ? ' (complément)' : ''}
                                     </span>
                                   </label>
-                                  <span className="tabular-nums font-bold text-[#c85e1b] shrink-0">
+                                  <span className="tabular-nums font-bold text-[#B84A00] shrink-0">
                                     Reste : {formatFCFA(inv.remainingAmount)}
                                   </span>
                                 </div>
 
                                 <div className="flex items-center justify-between gap-3 pl-6">
-                                  <span className={approaching ? 'font-semibold text-[#c85e1b]' : 'text-[#29445F]'}>
+                                  <span className={approaching ? 'font-semibold text-[#B84A00]' : 'text-[#525B76]'}>
                                     {delinq.isSuspensionTrigger
                                       ? `Suspension J+${delinq.daysSinceGeneration}`
                                       : delinq.isLate
@@ -1537,7 +1537,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {payMode === 'individuel' && (
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
+                  <label className="block font-semibold text-[#202A55] mb-1">
                     Montant réellement encaissé (FCFA) *
                   </label>
                   <input
@@ -1551,7 +1551,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               )}
               {payMode === 'individuel' && studentAvailableCredit > 0 && (
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
+                  <label className="block font-semibold text-[#202A55] mb-1">
                     Crédit élève appliqué (max {formatFCFA(studentAvailableCredit)})
                   </label>
                   <input
@@ -1567,7 +1567,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </div>
               )}
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Mode de paiement *</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Mode de paiement *</label>
                 <select
                   value={payMethod}
                   onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
@@ -1581,7 +1581,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Date de paiement</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Date de paiement</label>
                 <input
                   type="date"
                   required
@@ -1596,7 +1596,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 )}
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">
+                <label className="block font-semibold text-[#202A55] mb-1">
                   Référence externe (Wave / OM / Moov / Chèque)
                 </label>
                 <input
@@ -1607,7 +1607,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">
+                <label className="block font-semibold text-[#202A55] mb-1">
                   N° reçu cahier physique (optionnel)
                 </label>
                 <input
@@ -1619,7 +1619,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               </div>
               <div className={payMode === 'individuel' && studentAvailableCredit > 0 ? '' : 'sm:col-span-2'}>
-                <label className="block font-semibold text-[#172B46] mb-1">Notes</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Notes</label>
                 <input
                   value={payNotes}
                   onChange={(e) => setPayNotes(e.target.value)}
@@ -1630,12 +1630,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             {payMode === 'individuel' && selectedStudentId && indivPreview.totalEntered > 0 && (
               <div className="cs-info-box px-3.5 py-2.5 text-xs space-y-1">
-                <div className="flex items-center justify-between text-[#172B46]">
+                <div className="flex items-center justify-between text-[#202A55]">
                   <span>Ventilation sur {indivPreview.selectedCount} échéance(s)</span>
-                  <strong className="tabular-nums text-[#172B46]">{formatFCFA(indivPreview.allocatedTotal)}</strong>
+                  <strong className="tabular-nums text-[#202A55]">{formatFCFA(indivPreview.allocatedTotal)}</strong>
                 </div>
                 {indivPreview.surplusToCredit > 0 && (
-                  <div className="flex items-center justify-between text-[#27856F]">
+                  <div className="flex items-center justify-between text-[#0C7516]">
                     <span>Trop-perçu / avance crédit élève</span>
                     <strong className="tabular-nums">+{formatFCFA(indivPreview.surplusToCredit)}</strong>
                   </div>
@@ -1688,7 +1688,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             {payments.length > 0 && (
               <div className="flex flex-col sm:flex-row gap-2 mb-4">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-[#525B76]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="search"
                     value={paymentSearch}
@@ -1722,7 +1722,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 }
               />
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[560px] overflow-y-auto">
+              <div className="divide-y divide-[#DFE0E1]/70 max-h-[560px] overflow-y-auto">
                 {filteredPayments.map((p) => {
                   const stu = studentById.get(p.studentId);
                   const maxRef = getMaxRefundableAmount(p, refunds);
@@ -1731,15 +1731,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-[#172B46]">
+                            <span className="font-mono font-bold text-[#202A55]">
                               {p.receiptNumber}
                             </span>
-                            <span className="text-[#29445F]">
+                            <span className="text-[#525B76]">
                               · {p.paymentType === 'complementaire' ? 'Complément' : 'Initial'}
                             </span>
                             {p.pendingServer && (
-                              <span className="inline-flex items-center gap-1 text-[#c85e1b] font-semibold">
-                                · <Clock className="w-3 h-3 text-[#F28A45]" /> En attente serveur
+                              <span className="inline-flex items-center gap-1 text-[#B84A00] font-semibold">
+                                · <Clock className="w-3 h-3 text-[#F47214]" /> En attente serveur
                               </span>
                             )}
                             {p.status === 'annule' && (
@@ -1748,16 +1748,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <p className="text-[#172B46] font-semibold mt-0.5">
+                          <p className="text-[#202A55] font-semibold mt-0.5">
                             {stu ? `${stu.firstName} ${stu.lastName} (${stu.matricule})` : p.studentId}
                           </p>
-                          <p className="text-[#29445F] tabular-nums">
+                          <p className="text-[#525B76] tabular-nums">
                             {formatDateFr(p.paymentDate)} · {PAYMENT_METHOD_LABELS[p.method]}
                             {p.paperReceipt ? ` · Cahier ${p.paperReceipt}` : ''}
                             {p.refundedAmount > 0 ? ` · Remboursé : ${formatFCFA(p.refundedAmount)}` : ''}
                           </p>
                         </div>
-                        <span className="text-sm font-bold text-[#27856F] tabular-nums shrink-0">
+                        <span className="text-sm font-bold text-[#0C7516] tabular-nums shrink-0">
                           {formatFCFA(p.amountCashReceived)}
                         </span>
                       </div>
@@ -1786,9 +1786,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               setRefundReason('');
                               setRefundError(null);
                             }}
-                            className="cs-btn min-h-[40px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
+                            className="cs-btn min-h-[40px] border border-[#F47214]/45 bg-[#F47214]/10 px-3 text-xs text-[#202A55] hover:bg-[#F47214]/18"
                           >
-                            <RotateCcw className="w-3.5 h-3.5 text-[#c85e1b]" /> Rembourser
+                            <RotateCcw className="w-3.5 h-3.5 text-[#B84A00]" /> Rembourser
                           </button>
                         )}
 
@@ -1866,9 +1866,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <button
                   type="button"
                   onClick={handleCopyBatchApproaching}
-                  className="cs-btn min-h-[44px] border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 text-xs text-[#172B46] hover:bg-[#F28A45]/18"
+                  className="cs-btn min-h-[44px] border border-[#F47214]/45 bg-[#F47214]/10 px-3.5 text-xs text-[#202A55] hover:bg-[#F47214]/18"
                 >
-                  <BellRing className="w-3.5 h-3.5 text-[#c85e1b]" />
+                  <BellRing className="w-3.5 h-3.5 text-[#B84A00]" />
                   {copiedBatchList
                     ? 'Liste à signaler copiée !'
                     : `Copier la liste à signaler (${approachingStudents.length})`}
@@ -1880,8 +1880,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         >
           {familiesWithDebt.length > 0 && (
             <div className="cs-info-box p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#172B46]">
-                <Users className="w-4 h-4 text-[#172B46]" />
+              <div className="flex items-center gap-2 text-xs font-bold text-[#202A55]">
+                <Users className="w-4 h-4 text-[#202A55]" />
                 Fratries / familles avec solde dû ({familiesWithDebt.length})
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1890,18 +1890,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   return (
                     <div
                       key={item.family.familyKey}
-                      className="rounded-xl border border-slate-200/90 bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      className="rounded-xl border border-[#DFE0E1] bg-white px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <p className="font-bold text-[#172B46] truncate">
+                        <p className="font-bold text-[#202A55] truncate">
                           {item.family.guardianName || item.family.label} · {item.members.length} enfants
                         </p>
-                        <p className="text-[11px] text-[#29445F] truncate">
+                        <p className="text-[11px] text-[#525B76] truncate">
                           {item.members.map((m) => m.student.firstName).join(', ')}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <span className="font-bold text-[#c85e1b] tabular-nums mr-1">
+                        <span className="font-bold text-[#B84A00] tabular-nums mr-1">
                           {formatFCFA(item.totalDue)}
                         </span>
                         {famWaHref && (
@@ -1909,9 +1909,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             href={famWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="cs-btn min-h-[40px] px-2.5 border border-[#27856F]/30 bg-[#27856F]/10 text-[11px] text-[#172B46] hover:bg-[#27856F]/15"
+                            className="cs-btn min-h-[40px] px-2.5 border border-[#0C7516]/30 bg-[#0C7516]/10 text-[11px] text-[#202A55] hover:bg-[#0C7516]/15"
                           >
-                            <MessageCircle className="w-3 h-3 text-[#27856F]" />
+                            <MessageCircle className="w-3 h-3 text-[#0C7516]" />
                             WhatsApp
                           </a>
                         )}
@@ -1962,7 +1962,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
 
             <div className="relative sm:w-64">
-              <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[#525B76]/60 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="search"
                 value={unpaidSearch}
@@ -1974,14 +1974,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           </div>
 
           {focusedStudentId && (
-            <div className="rounded-xl border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[#172B46]">
+            <div className="rounded-xl border border-[#F47214]/45 bg-[#F47214]/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#202A55]">
                 Échéance ciblée mise en avant ci-dessous.
               </span>
               <button
                 type="button"
                 onClick={() => setFocusedStudentId(null)}
-                className="font-bold text-[#c85e1b] hover:underline cursor-pointer"
+                className="font-bold text-[#B84A00] hover:underline cursor-pointer"
               >
                 Effacer la sélection
               </button>
@@ -1989,7 +1989,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           )}
 
           {dueOrOverduePromisesCount > 0 && (
-            <div className="mb-3 rounded-xl border border-[#F28A45]/40 bg-[#F28A45]/10 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#c85e1b]">
+            <div className="mb-3 rounded-xl border border-[#F47214]/40 bg-[#F47214]/10 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#B84A00]">
               <CalendarClock className="w-4 h-4 shrink-0" />
               <span>
                 {dueOrOverduePromisesCount} promesse(s) de paiement attendue(s) aujourd’hui ou échue(s) à vérifier ci-dessous.
@@ -2022,7 +2022,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               }
             />
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#DFE0E1]/70">
               {filteredUnpaidStudents.map(({ student, standing, approachingInvoices }) => {
                 const lastRem = latestReminderByStudentId.get(student.id);
                 const isRemOpen = remFormStudentId === student.id;
@@ -2048,38 +2048,38 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   <div
                     key={student.id}
                     className={`py-4 first:pt-0 last:pb-0 space-y-3 ${
-                      isFocused ? 'rounded-xl bg-[#F28A45]/8 ring-2 ring-[#F28A45]/55 px-3 -mx-3' : ''
+                      isFocused ? 'rounded-xl bg-[#F47214]/8 ring-2 ring-[#F47214]/55 px-3 -mx-3' : ''
                     }`}
                   >
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
+                        <div className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#202A55] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
                           {initials}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-sm text-[#172B46]">
+                            <span className="font-bold text-sm text-[#202A55]">
                               {student.firstName} {student.lastName}
                             </span>
-                            <span className="text-xs font-mono text-[#29445F]">{student.matricule}</span>
+                            <span className="text-xs font-mono text-[#525B76]">{student.matricule}</span>
                             {standing.shouldBeSuspended && (
                               <span className="text-[11px] font-semibold text-rose-700">
                                 · Suspension déclenchée ({standing.suspensionTriggerInvoices.length} échéance(s))
                               </span>
                             )}
                             {!standing.shouldBeSuspended && standing.isLate && (
-                              <span className="text-[11px] font-semibold text-[#c85e1b]">
+                              <span className="text-[11px] font-semibold text-[#B84A00]">
                                 · En retard
                               </span>
                             )}
                             {approachingInvoices.length > 0 && (
-                              <span className="text-[11px] font-bold text-[#c85e1b] inline-flex items-center gap-1">
-                                · <BellRing className="w-3 h-3 text-[#F28A45]" />
+                              <span className="text-[11px] font-bold text-[#B84A00] inline-flex items-center gap-1">
+                                · <BellRing className="w-3 h-3 text-[#F47214]" />
                                 Signal J-{leadDays}
                               </span>
                             )}
                             {lastRem && (
-                              <span className="text-[11px] font-medium text-[#27856F]">
+                              <span className="text-[11px] font-medium text-[#0C7516]">
                                 · Relancé le {formatDateFr(lastRem.reminderDate)} ({lastRem.channel})
                               </span>
                             )}
@@ -2089,10 +2089,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                   activePromiseEffStatus === 'echue'
                                     ? 'text-rose-700'
                                     : activePromiseEffStatus === 'respectee'
-                                      ? 'text-[#27856F]'
+                                      ? 'text-[#0C7516]'
                                       : activePromiseEffStatus === 'annulee'
-                                        ? 'text-[#29445F]/70'
-                                        : 'text-[#172B46]'
+                                        ? 'text-[#525B76]/70'
+                                        : 'text-[#202A55]'
                                 }`}
                               >
                                 · <CalendarClock className="w-3 h-3" />
@@ -2100,7 +2100,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-[#29445F] mt-0.5">
+                          <p className="text-[11px] text-[#525B76] mt-0.5">
                             Tuteur : {student.guardianName} ({student.guardianPhone})
                           </p>
                           <div className="mt-2 space-y-1 text-xs">
@@ -2115,8 +2115,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                     d.isSuspensionTrigger
                                       ? 'text-rose-700 font-medium'
                                       : d.isLate || approaching
-                                        ? 'text-[#c85e1b] font-medium'
-                                        : 'text-[#29445F]'
+                                        ? 'text-[#B84A00] font-medium'
+                                        : 'text-[#525B76]'
                                   }`}
                                 >
                                   <span className="font-mono font-semibold">{inv.invoiceNumber}</span>
@@ -2136,7 +2136,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <span className="text-base font-bold text-[#c85e1b] tabular-nums mr-1">
+                        <span className="text-base font-bold text-[#B84A00] tabular-nums mr-1">
                           {formatFCFA(standing.totalBalanceDue)}
                         </span>
                         {stuWaHref && (
@@ -2144,9 +2144,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                             href={stuWaHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#172B46] hover:bg-[#27856F]/15"
+                            className="cs-btn min-h-[44px] border border-[#0C7516]/30 bg-[#0C7516]/10 px-3 text-xs text-[#202A55] hover:bg-[#0C7516]/15"
                           >
-                            <MessageCircle className="w-3.5 h-3.5 text-[#27856F]" />
+                            <MessageCircle className="w-3.5 h-3.5 text-[#0C7516]" />
                             WhatsApp
                           </a>
                         )}
@@ -2254,8 +2254,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         </div>
 
                         {studentPromises.length > 0 && (
-                          <div className="space-y-2 pt-2 border-t border-slate-200/80">
-                            <p className="font-semibold text-[#172B46]">
+                          <div className="space-y-2 pt-2 border-t border-[#DFE0E1]">
+                            <p className="font-semibold text-[#202A55]">
                               Promesses enregistrées ({studentPromises.length})
                             </p>
                             {studentPromises.map((pr) => {
@@ -2264,10 +2264,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               const isEditingThis = editingPromiseId === pr.id;
                               const isHistOpen = openPromHistoryId === pr.id;
                               return (
-                                <div key={pr.id} className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2">
+                                <div key={pr.id} className="rounded-xl bg-white border border-[#DFE0E1] p-2.5 space-y-2">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div>
-                                      <span className="font-bold text-[#172B46] tabular-nums">
+                                      <span className="font-bold text-[#202A55] tabular-nums">
                                         {formatDateFr(pr.promisedDate)} · {formatFCFA(pr.promisedAmount)}
                                       </span>
                                       <span
@@ -2275,15 +2275,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                           effStatus === 'echue'
                                             ? 'text-rose-700'
                                             : effStatus === 'respectee'
-                                              ? 'text-[#27856F]'
+                                              ? 'text-[#0C7516]'
                                               : effStatus === 'annulee'
-                                                ? 'text-[#29445F]/70'
-                                                : 'text-[#c85e1b]'
+                                                ? 'text-[#525B76]/70'
+                                                : 'text-[#B84A00]'
                                         }`}
                                       >
                                         {PAYMENT_PROMISE_STATUS_LABELS[effStatus]}
                                       </span>
-                                      {pr.note && <p className="text-[#29445F] mt-0.5">{pr.note}</p>}
+                                      {pr.note && <p className="text-[#525B76] mt-0.5">{pr.note}</p>}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       {(effStatus === 'a_venir' || effStatus === 'echue') && (
@@ -2292,7 +2292,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                             type="button"
                                             disabled={editPromSaving}
                                             onClick={() => handleUpdatePromiseStatus(pr.id, 'respectee')}
-                                            className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px] text-[#27856F]"
+                                            className="cs-btn-secondary min-h-[34px] px-2.5 text-[11px] text-[#0C7516]"
                                           >
                                             Respectée
                                           </button>
@@ -2334,7 +2334,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                     </div>
                                   </div>
                                   {isEditingThis && (
-                                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
+                                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#DFE0E1]/70">
                                       <input
                                         type="number"
                                         min={1}
@@ -2365,11 +2365,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                     </div>
                                   )}
                                   {isHistOpen && histList.length > 0 && (
-                                    <div className="pt-2 border-t border-slate-100 space-y-1 text-[11px] text-[#29445F]">
+                                    <div className="pt-2 border-t border-[#DFE0E1]/70 space-y-1 text-[11px] text-[#525B76]">
                                       {histList.map((h) => (
                                         <div key={h.id} className="flex flex-wrap justify-between gap-2">
                                           <span>
-                                            <strong className="text-[#172B46]">{h.action}</strong> ·{' '}
+                                            <strong className="text-[#202A55]">{h.action}</strong> ·{' '}
                                             {PAYMENT_PROMISE_STATUS_LABELS[h.newStatus]} ·{' '}
                                             {formatFCFA(h.newAmount)} le {formatDateFr(h.newDate)}
                                             {h.note ? ` (${h.note})` : ''}
@@ -2438,7 +2438,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {tab === 'depenses' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form onSubmit={handleSubmitEntry} className="lg:col-span-5 cs-panel p-5 space-y-4 text-xs">
-            <h2 className="text-base font-bold text-[#172B46]">Saisir une dépense ou autre recette</h2>
+            <h2 className="text-base font-bold text-[#202A55]">Saisir une dépense ou autre recette</h2>
 
             <SegmentedTabs
               fullWidth
@@ -2451,7 +2451,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             />
 
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Catégorie *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Catégorie *</label>
               <input
                 required
                 value={entryCategory}
@@ -2462,7 +2462,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
 
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Description *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Description *</label>
               <input
                 required
                 value={entryDesc}
@@ -2473,7 +2473,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Montant (FCFA) *</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Montant (FCFA) *</label>
                 <input
                   type="number"
                   min={1}
@@ -2484,7 +2484,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Canal</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Canal</label>
                 <select
                   value={entryMethod}
                   onChange={(e) => setEntryMethod(e.target.value as PaymentMethod)}
@@ -2501,7 +2501,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Date</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Date</label>
                 <input
                   type="date"
                   required
@@ -2516,7 +2516,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 )}
               </div>
               <div>
-                <label className="block font-semibold text-[#172B46] mb-1">
+                <label className="block font-semibold text-[#202A55] mb-1">
                   Référence externe (optionnel)
                 </label>
                 <input
@@ -2553,7 +2553,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             {(expenses.length > 0 || otherRevenues.length > 0) && (
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-[#525B76]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="search"
                     value={expenseSearch}
@@ -2602,17 +2602,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               }
 
               return (
-                <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto text-xs">
+                <div className="divide-y divide-[#DFE0E1]/70 max-h-[480px] overflow-y-auto text-xs">
                   {combinedRows.map((row) => (
                     <div
                       key={row.id}
                       className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3"
                     >
                       <div className="min-w-0">
-                        <p className="font-semibold text-[#172B46]">
-                          <span className="font-mono text-[#29445F]">{row.reference}</span> · {row.category} — {row.description}
+                        <p className="font-semibold text-[#202A55]">
+                          <span className="font-mono text-[#525B76]">{row.reference}</span> · {row.category} — {row.description}
                         </p>
-                        <p className="text-[#29445F] mt-0.5 tabular-nums">
+                        <p className="text-[#525B76] mt-0.5 tabular-nums">
                           {formatDateFr(row.date)} · {PAYMENT_METHOD_LABELS[row.method]}
                           {row.externalRef ? ` · Réf. ${row.externalRef}` : ''}
                           {row.status === 'annulee' ? ' · ANNULÉE' : ''}
@@ -2622,10 +2622,10 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <span
                           className={`font-bold tabular-nums ${
                             row.status === 'annulee'
-                              ? 'line-through text-[#29445F]/50'
+                              ? 'line-through text-[#525B76]/50'
                               : row.kind === 'depense'
                                 ? 'text-rose-700'
-                                : 'text-[#27856F]'
+                                : 'text-[#0C7516]'
                           }`}
                         >
                           {row.kind === 'depense' ? '-' : '+'}
@@ -2698,7 +2698,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 }}
                 className="cs-btn-secondary min-h-[44px] px-3.5 text-xs shrink-0"
               >
-                <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Exporter la période (CSV)
+                <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" /> Exporter la période (CSV)
               </button>
             )}
           </div>
@@ -2711,14 +2711,14 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Wallet className="w-4 h-4 text-[#172B46]" />
-                    <h2 className="text-base font-bold text-[#172B46]">
+                    <Wallet className="w-4 h-4 text-[#202A55]" />
+                    <h2 className="text-base font-bold text-[#202A55]">
                       Trésorerie globale périodique
                     </h2>
                   </div>
                   <span
                     className={`text-xs font-bold ${
-                      periodicSummary.closedRecord ? 'text-[#27856F]' : 'text-[#c85e1b]'
+                      periodicSummary.closedRecord ? 'text-[#0C7516]' : 'text-[#B84A00]'
                     }`}
                   >
                     {periodicSummary.closedRecord
@@ -2730,13 +2730,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
+                  <label className="block font-semibold text-[#202A55] mb-1">
                     Période fixe (déterminée automatiquement : 1er–20 sept. 2026 puis du 21 au 20)
                   </label>
                   <select
                     value={selectedTreasuryPeriod.key}
                     onChange={(e) => setSelectedTreasuryPeriodKey(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#172B46]"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#202A55]"
                   >
                     {treasuryPeriods.map((p) => {
                       const isClosed = cashClosings.some(
@@ -2754,11 +2754,47 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   </select>
                 </div>
 
+                {/* Hero Treasury Balance Card (matching reference mockups) */}
+                <div className="rounded-2xl bg-gradient-to-br from-[#202A55] via-[#202A55] to-[#063199] text-white p-4 sm:p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-medium text-white/75">Solde théorique final</p>
+                      <p className="text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight mt-0.5 text-white">
+                        {formatFCFA(
+                          periodicSummary.closedRecord?.theoreticalCashBalance ??
+                            periodicSummary.theoreticalClosingBalance
+                        )}
+                      </p>
+                    </div>
+                    <span className="px-2 py-1 rounded-lg bg-[#F47214] text-[#202A55] text-[10px] font-bold shrink-0">
+                      20 → 20
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/15">
+                    <div>
+                      <p className="text-[11px] text-white/70">Entrées encaissées</p>
+                      <p className="text-sm font-bold tabular-nums text-[#7AE884]">
+                        +{formatFCFA(
+                          periodicSummary.closedRecord?.totalInflows ?? periodicSummary.totalInflows
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-white/70">Sorties payées</p>
+                      <p className="text-sm font-bold tabular-nums text-[#FFC291]">
+                        −{formatFCFA(
+                          periodicSummary.closedRecord?.totalOutflows ?? periodicSummary.totalOutflows
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="cs-info-box p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#172B46]">Solde d’ouverture</span>
+                    <span className="text-[#202A55]">Solde d’ouverture</span>
                     {periodicSummary.closedRecord ? (
-                      <strong className="tabular-nums text-[#172B46]">
+                      <strong className="tabular-nums text-[#202A55]">
                         {formatFCFA(periodicSummary.openingBalance)}
                       </strong>
                     ) : (
@@ -2777,7 +2813,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       />
                     )}
                   </div>
-                  <div className="flex justify-between text-[#27856F]">
+                  <div className="flex justify-between text-[#0C7516]">
                     <span>+ Total des entrées réellement encaissées</span>
                     <strong className="tabular-nums">
                       +{formatFCFA(
@@ -2785,15 +2821,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       )}
                     </strong>
                   </div>
-                  <div className="flex justify-between text-rose-700">
+                  <div className="flex justify-between text-[#B42318]">
                     <span>− Total des sorties réellement payées</span>
                     <strong className="tabular-nums">
-                      -{formatFCFA(
+                      −{formatFCFA(
                         periodicSummary.closedRecord?.totalOutflows ?? periodicSummary.totalOutflows
                       )}
                     </strong>
                   </div>
-                  <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
+                  <div className="flex justify-between pt-2 border-t border-[#DFE0E1] text-sm font-bold text-[#202A55]">
                     <span>Solde théorique final</span>
                     <span className="tabular-nums">
                       {formatFCFA(
@@ -2808,17 +2844,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   <div className="space-y-3">
                     <div className="cs-inset p-4 space-y-2">
                       <div className="flex justify-between">
-                        <span className="text-[#29445F]">Montant réellement disponible déclaré à la clôture</span>
-                        <strong className="tabular-nums text-[#172B46]">
+                        <span className="text-[#525B76]">Montant réellement disponible déclaré à la clôture</span>
+                        <strong className="tabular-nums text-[#202A55]">
                           {formatFCFA(periodicSummary.closedRecord.countedCashBalance)}
                         </strong>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-[#29445F]">Écart constaté</span>
+                        <span className="text-[#525B76]">Écart constaté</span>
                         <strong
                           className={`tabular-nums ${
                             periodicSummary.closedRecord.variance === 0
-                              ? 'text-[#27856F]'
+                              ? 'text-[#0C7516]'
                               : 'text-rose-700'
                           }`}
                         >
@@ -2826,7 +2862,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         </strong>
                       </div>
                       {periodicSummary.closedRecord.varianceJustification && (
-                        <p className="text-rose-800 pt-1 border-t border-slate-200/80">
+                        <p className="text-rose-800 pt-1 border-t border-[#DFE0E1]">
                           <strong>Justification :</strong>{' '}
                           {periodicSummary.closedRecord.varianceJustification}
                         </p>
@@ -2859,7 +2895,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 ) : (
                   <>
                     <div>
-                      <label className="block font-semibold text-[#172B46] mb-1">
+                      <label className="block font-semibold text-[#202A55] mb-1">
                         Montant réellement disponible déclaré à la clôture (FCFA) *
                       </label>
                       <input
@@ -2876,11 +2912,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     </div>
 
                     <div className="cs-inset flex items-center justify-between px-4 py-3">
-                      <span className="font-semibold text-[#172B46]">Écart constaté</span>
+                      <span className="font-semibold text-[#202A55]">Écart constaté</span>
                       <span
                         className={`text-sm font-bold tabular-nums ${
                           treasuryDeclaredBalance - periodicSummary.theoreticalClosingBalance === 0
-                            ? 'text-[#27856F]'
+                            ? 'text-[#0C7516]'
                             : 'text-rose-700'
                         }`}
                       >
@@ -2956,39 +2992,39 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 )}
 
                 {/* Journal détaillé des mouvements de la période */}
-                <div className="pt-3 border-t border-slate-200/80 space-y-2">
+                <div className="pt-3 border-t border-[#DFE0E1] space-y-2">
                   <div className="flex items-center justify-between">
-                    <p className="font-bold text-[#172B46]">
+                    <p className="font-bold text-[#202A55]">
                       Mouvements de la période ({periodicSummary.entries.length})
                     </p>
-                    <span className="text-[11px] text-[#29445F] tabular-nums">
+                    <span className="text-[11px] text-[#525B76] tabular-nums">
                       {formatDateFr(selectedTreasuryPeriod.startDate)} →{' '}
                       {formatDateFr(selectedTreasuryPeriod.endDate)}
                     </span>
                   </div>
                   {periodicSummary.entries.length === 0 ? (
-                    <p className="text-[#29445F] cs-inset p-3">
+                    <p className="text-[#525B76] cs-inset p-3">
                       Aucune entrée ni sortie validée sur cette période.
                     </p>
                   ) : (
-                    <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                    <div className="divide-y divide-[#DFE0E1]/70 max-h-60 overflow-y-auto">
                       {periodicSummary.entries.map((entry) => (
                         <div
                           key={entry.id}
                           className="py-2 flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0">
-                            <p className="font-semibold text-[#172B46] truncate">
-                              <span className="font-mono text-[#29445F]">{entry.reference}</span> ·{' '}
+                            <p className="font-semibold text-[#202A55] truncate">
+                              <span className="font-mono text-[#525B76]">{entry.reference}</span> ·{' '}
                               {entry.label}
                             </p>
-                            <p className="text-[11px] text-[#29445F] tabular-nums">
+                            <p className="text-[11px] text-[#525B76] tabular-nums">
                               {formatDateFr(entry.date)} · {PAYMENT_METHOD_LABELS[entry.method]}
                             </p>
                           </div>
                           <span
                             className={`font-bold tabular-nums shrink-0 ${
-                              entry.direction === 'entree' ? 'text-[#27856F]' : 'text-rose-700'
+                              entry.direction === 'entree' ? 'text-[#0C7516]' : 'text-rose-700'
                             }`}
                           >
                             {entry.direction === 'entree' ? '+' : '-'}
@@ -3003,15 +3039,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             ) : (
               <form onSubmit={handleConfirmCashClosing} className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs">
                 <div className="flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-[#172B46]" />
-                  <h2 className="text-base font-bold text-[#172B46]">
+                  <Lock className="w-4 h-4 text-[#202A55]" />
+                  <h2 className="text-base font-bold text-[#202A55]">
                     Rapprochement et clôture de caisse espèces (immuable)
                   </h2>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-semibold text-[#172B46] mb-1">Du</label>
+                    <label className="block font-semibold text-[#202A55] mb-1">Du</label>
                     <input
                       type="date"
                       value={closingStartDate}
@@ -3023,7 +3059,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-[#172B46] mb-1">Au (date clôture)</label>
+                    <label className="block font-semibold text-[#202A55] mb-1">Au (date clôture)</label>
                     <input
                       type="date"
                       value={closingEndDate}
@@ -3034,9 +3070,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </div>
 
                 <div className="cs-info-box p-4 space-y-2">
-                  <p className="font-bold text-[#172B46]">Caisse Espèces physique</p>
+                  <p className="font-bold text-[#202A55]">Caisse Espèces physique</p>
                   <div className="flex justify-between items-center gap-2">
-                    <span className="text-[#172B46]">Solde d’ouverture espèces</span>
+                    <span className="text-[#202A55]">Solde d’ouverture espèces</span>
                     <input
                       type="number"
                       value={openingCash}
@@ -3047,7 +3083,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       className="cs-input w-32 min-h-[40px] px-2 text-right font-semibold tabular-nums"
                     />
                   </div>
-                  <div className="flex justify-between text-[#27856F]">
+                  <div className="flex justify-between text-[#0C7516]">
                     <span>+ Entrées espèces</span>
                     <strong className="tabular-nums">{formatFCFA(cashSummary.cashInflows)}</strong>
                   </div>
@@ -3055,33 +3091,33 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     <span>- Sorties espèces (dépenses & remboursements)</span>
                     <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
                   </div>
-                  <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
+                  <div className="flex justify-between pt-2 border-t border-[#DFE0E1] text-sm font-bold text-[#202A55]">
                     <span>Solde théorique espèces</span>
                     <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
                   </div>
                 </div>
 
                 <div className="cs-lavender-box p-4 space-y-1.5">
-                  <p className="font-bold text-[#172B46] mb-1">
+                  <p className="font-bold text-[#202A55] mb-1">
                     Canaux électroniques & bancaires (hors caisse espèces)
                   </p>
-                  <div className="flex justify-between text-[#172B46]">
+                  <div className="flex justify-between text-[#202A55]">
                     <span>Wave</span>
                     <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.waveTotal)}</span>
                   </div>
-                  <div className="flex justify-between text-[#172B46]">
+                  <div className="flex justify-between text-[#202A55]">
                     <span>Orange Money</span>
                     <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.orangeTotal)}</span>
                   </div>
-                  <div className="flex justify-between text-[#172B46]">
+                  <div className="flex justify-between text-[#202A55]">
                     <span>MTN Mobile Money</span>
                     <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.mtnTotal)}</span>
                   </div>
-                  <div className="flex justify-between text-[#172B46]">
+                  <div className="flex justify-between text-[#202A55]">
                     <span>Moov Money</span>
                     <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.moovTotal)}</span>
                   </div>
-                  <div className="flex justify-between text-[#172B46]">
+                  <div className="flex justify-between text-[#202A55]">
                     <span>Virement / Chèque</span>
                     <span className="tabular-nums font-semibold">
                       {formatFCFA(cashSummary.transferTotal + cashSummary.checkTotal)}
@@ -3090,7 +3126,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">
+                  <label className="block font-semibold text-[#202A55] mb-1">
                     Montant réel compté en caisse espèces (FCFA) *
                   </label>
                   <input
@@ -3103,18 +3139,31 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   />
                 </div>
 
-                <div className="cs-inset flex items-center justify-between px-4 py-3">
-                  <span className="font-semibold text-[#172B46]">Écart constaté</span>
-                  <span
-                    className={`text-sm font-bold tabular-nums ${
-                      countedCash - cashSummary.theoreticalCashBalance === 0
-                        ? 'text-[#27856F]'
-                        : 'text-rose-700'
-                    }`}
-                  >
-                    {formatFCFA(countedCash - cashSummary.theoreticalCashBalance)}
-                  </span>
-                </div>
+                {(() => {
+                  const cashDiff = countedCash - cashSummary.theoreticalCashBalance;
+                  const balanced = cashDiff === 0;
+                  return (
+                    <div
+                      className={`rounded-xl border px-4 py-3.5 flex items-center justify-between gap-3 ${
+                        balanced
+                          ? 'bg-[#E6F6E8] border-[#129D20]/35 text-[#0C5E14]'
+                          : 'bg-[#FEF2F2] border-[#E74C3C]/40 text-[#B42318]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold">
+                          {balanced ? 'Caisse équilibrée' : 'Écart de caisse constaté'}
+                        </p>
+                        <p className="text-[11px] opacity-85 mt-0.5 tabular-nums">
+                          Théorique : {formatFCFA(cashSummary.theoreticalCashBalance)} · Compté : {formatFCFA(countedCash)}
+                        </p>
+                      </div>
+                      <span className="text-sm font-extrabold tabular-nums shrink-0">
+                        {balanced ? '0 FCFA' : formatFCFA(cashDiff)}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {countedCash - cashSummary.theoreticalCashBalance !== 0 && (
                   <div>
@@ -3187,17 +3236,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               {cashClosings.length === 0 ? (
                 <EmptyState icon={<Lock className="w-5 h-5" />} title="Aucune clôture enregistrée" />
               ) : (
-                <div className="divide-y divide-slate-100 max-h-[580px] overflow-y-auto text-xs">
+                <div className="divide-y divide-[#DFE0E1]/70 max-h-[580px] overflow-y-auto text-xs">
                   {[...cashClosings]
                     .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
                     .map((c) => {
                       const isGlobal = c.closingScope === 'tresorerie_globale';
                       return (
                         <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
-                          <div className="flex flex-wrap justify-between items-center gap-2 font-bold text-[#172B46]">
-                            <span className="font-mono text-[#172B46]">
+                          <div className="flex flex-wrap justify-between items-center gap-2 font-bold text-[#202A55]">
+                            <span className="font-mono text-[#202A55]">
                               {c.reference}{' '}
-                              <span className="font-sans text-[11px] font-semibold text-[#29445F]">
+                              <span className="font-sans text-[11px] font-semibold text-[#525B76]">
                                 · {isGlobal ? 'Trésorerie globale (période fixe)' : 'Caisse espèces'}
                               </span>
                             </span>
@@ -3207,7 +3256,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                                 : formatDateFr(c.closingDate)}
                             </span>
                           </div>
-                          <div className="flex justify-between text-[#29445F] tabular-nums">
+                          <div className="flex justify-between text-[#525B76] tabular-nums">
                             <span>Théorique : {formatFCFA(c.theoreticalCashBalance)}</span>
                             <span>
                               {isGlobal ? 'Disponible déclaré' : 'Compté'} : {formatFCFA(c.countedCashBalance)}
@@ -3216,19 +3265,19 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           <div className="flex justify-between tabular-nums">
                             <span
                               className={
-                                c.variance === 0 ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'
+                                c.variance === 0 ? 'text-[#0C7516] font-semibold' : 'text-rose-700 font-semibold'
                               }
                             >
                               Écart : {formatFCFA(c.variance)}
                             </span>
-                            <span className="text-[#29445F]">
+                            <span className="text-[#525B76]">
                               {isGlobal
                                 ? `Entrées +${formatFCFA(c.totalInflows ?? c.cashInflows)} · Sorties -${formatFCFA(c.totalOutflows ?? c.cashOutflows)}`
                                 : `Électronique : ${formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + (c.moovTotal ?? 0) + c.transferTotal + c.checkTotal)}`}
                             </span>
                           </div>
                           {c.varianceJustification && (
-                            <p className="text-[#29445F] pt-0.5">
+                            <p className="text-[#525B76] pt-0.5">
                               Justification : {c.varianceJustification}
                             </p>
                           )}
@@ -3264,8 +3313,8 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         <div className="space-y-5">
           <div className="cs-panel p-4 sm:p-5 flex flex-wrap items-end justify-between gap-3 text-xs">
             <div>
-              <h2 className="text-base font-bold text-[#172B46]">Synthèse financière consolidée</h2>
-              <p className="text-[#29445F] mt-0.5">
+              <h2 className="text-base font-bold text-[#202A55]">Synthèse financière consolidée</h2>
+              <p className="text-[#525B76] mt-0.5">
                 Situation financière consolidée sur la période.
               </p>
             </div>
@@ -3296,7 +3345,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 onChange={(e) => setSummaryStartDate(e.target.value)}
                 className="cs-input min-h-[44px] px-2.5 tabular-nums"
               />
-              <span className="text-[#29445F]">→</span>
+              <span className="text-[#525B76]">→</span>
               <input
                 type="date"
                 value={summaryEndDate}
@@ -3351,7 +3400,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     <th className="py-3 px-5 font-bold text-right">Part</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[#DFE0E1]/70">
                   {(() => {
                     const methodKeys = Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[];
                     const grandTotal = methodKeys.reduce(
@@ -3365,21 +3414,21 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           const pct = grandTotal > 0 ? Math.round((val / grandTotal) * 100) : 0;
                           return (
                             <tr key={m} className="hover:bg-slate-50 transition-colors">
-                              <td className="py-3 px-5 font-semibold text-[#172B46]">
+                              <td className="py-3 px-5 font-semibold text-[#202A55]">
                                 {PAYMENT_METHOD_LABELS[m]}
                               </td>
-                              <td className="py-3 px-5 text-right font-bold text-[#172B46] tabular-nums">
+                              <td className="py-3 px-5 text-right font-bold text-[#202A55] tabular-nums">
                                 {formatFCFA(val)}
                               </td>
-                              <td className="py-3 px-5 text-right text-[#29445F] tabular-nums">
+                              <td className="py-3 px-5 text-right text-[#525B76] tabular-nums">
                                 {pct}%
                               </td>
                             </tr>
                           );
                         })}
-                        <tr className="bg-slate-50/90 font-extrabold text-[#172B46]">
+                        <tr className="bg-slate-50/90 font-extrabold text-[#202A55]">
                           <td className="py-3 px-5">Total encaissements bruts</td>
-                          <td className="py-3 px-5 text-right tabular-nums text-[#27856F]">
+                          <td className="py-3 px-5 text-right tabular-nums text-[#0C7516]">
                             {formatFCFA(grandTotal)}
                           </td>
                           <td className="py-3 px-5 text-right tabular-nums">
@@ -3465,7 +3514,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               }
 
               return (
-                <div className="divide-y divide-slate-100 text-xs">
+                <div className="divide-y divide-[#DFE0E1]/70 text-xs">
                   {items.map((a) => (
                     <div
                       key={a.id}
@@ -3478,16 +3527,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                               a.severity === 'critique'
                                 ? 'text-rose-700'
                                 : a.severity === 'avertissement'
-                                  ? 'text-[#c85e1b]'
-                                  : 'text-[#29445F]'
+                                  ? 'text-[#B84A00]'
+                                  : 'text-[#525B76]'
                             }`}
                           >
                             {a.severity}
                           </span>
-                          <span className="text-[#29445F]/75">·</span>
-                          <span className="font-bold text-sm text-[#172B46]">{a.title}</span>
+                          <span className="text-[#525B76]/75">·</span>
+                          <span className="font-bold text-sm text-[#202A55]">{a.title}</span>
                         </div>
-                        <p className="text-[#29445F] leading-relaxed">{a.description}</p>
+                        <p className="text-[#525B76] leading-relaxed">{a.description}</p>
                       </div>
                       {a.targetTab === 'finances' && (
                         <button
@@ -3554,7 +3603,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         {refundTargetPayment && (
           <form id="refund-form" onSubmit={handleConfirmRefund} className="space-y-3 text-xs">
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">
+              <label className="block font-semibold text-[#202A55] mb-1">
                 Montant remboursé (max {formatFCFA(getMaxRefundableAmount(refundTargetPayment, refunds))}) *
               </label>
               <input
@@ -3568,7 +3617,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               />
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Mode de restitution</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Mode de restitution</label>
               <select
                 value={refundMethod}
                 onChange={(e) => setRefundMethod(e.target.value as PaymentMethod)}
@@ -3582,7 +3631,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-[#172B46] mb-1">Motif du remboursement *</label>
+              <label className="block font-semibold text-[#202A55] mb-1">Motif du remboursement *</label>
               <input
                 required
                 value={refundReason}
@@ -3651,7 +3700,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </BannerAlert>
           )}
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">
+            <label className="block font-semibold text-[#202A55] mb-1">
               {adjustClosedPeriod
                 ? 'Justification détaillée obligatoire (min. 10 caractères) *'
                 : 'Motif obligatoire *'}
@@ -3666,12 +3715,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             />
           </div>
           {adjustClosedPeriod && isOwnerAccount && (
-            <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[#172B46] cursor-pointer">
+            <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[#202A55] cursor-pointer">
               <input
                 type="checkbox"
                 checked={adjustPostClosingConfirmed}
                 onChange={(e) => setAdjustPostClosingConfirmed(e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-[#172B46]"
+                className="mt-0.5 h-4 w-4 accent-[#202A55]"
               />
               <span>
                 Je confirme cette correction exceptionnelle post-clôture en sachant que la clôture{' '}

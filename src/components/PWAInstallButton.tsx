@@ -67,7 +67,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
 
   if (isInstalled) {
     return variant === 'card' ? (
-      <div className="text-[13px] text-[#27856F] font-semibold">
+      <div className="text-[13px] text-[#0C7516] font-semibold">
         Application installée sur cet appareil (mode autonome actif).
       </div>
     ) : null;
@@ -121,7 +121,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
             </button>
           }
         >
-          <ol className="text-sm text-[#29445F] space-y-2.5 list-decimal pl-5 leading-relaxed">
+          <ol className="text-sm text-[#202A55] space-y-2.5 list-decimal pl-5 leading-relaxed">
             <li>Touchez le bouton <strong>Partager</strong> dans la barre Safari.</li>
             <li>Faites défiler vers le bas puis touchez <strong>Sur l’écran d’accueil</strong>.</li>
             <li>Confirmez en touchant <strong>Ajouter</strong>.</li>
@@ -132,8 +132,8 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
   }
 
   return variant === 'card' ? (
-    <p className="text-xs text-[#29445F] leading-relaxed">
-      Utilisez le menu de votre navigateur (« Installer l’application » ou « Ajouter à l’écran d’accueil ») pour installer CAP SAVOIR MANAGER hors ligne.
+    <p className="text-xs text-[#525B76] leading-relaxed">
+      Utilisez le menu de votre navigateur (« Installer l’application » ou « Ajouter à l’écran d’accueil ») pour installer CAP SAVOIR Manager hors ligne.
     </p>
   ) : null;
 };

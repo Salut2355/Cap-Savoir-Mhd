@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
 import {
-  ShieldAlert,
   Lock,
   LogIn,
-  Smartphone,
   AlertTriangle,
   LogOut,
   KeyRound,
   ShieldCheck,
-  Check,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -35,79 +34,58 @@ export const AuthGate: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-4xl cs-panel overflow-hidden grid grid-cols-1 md:grid-cols-12 shadow-sm">
-        {/* Left Institutional Column — #172B46 */}
-        <div className="md:col-span-5 bg-[#172B46] text-white p-6 sm:p-8 flex flex-col justify-between gap-6">
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <img
-                src="/assets/aistudio/1001140628_858f34db.jpg"
-                alt="CAP SAVOIR"
-                className="h-12 w-12 object-contain rounded-xl bg-white p-1 shrink-0"
-                referrerPolicy="no-referrer"
-              />
-              <div>
-                <p className="text-base font-bold text-white">CAP SAVOIR</p>
-                <p className="text-xs text-[#DCE8F0]/80">Gestion du centre · Abidjan</p>
-              </div>
-            </div>
-
-            <div className="space-y-2.5 pt-1">
-              <h1 className="text-xl sm:text-2xl font-bold text-white leading-tight">
-                Pilotage administratif, pédagogique et financier
-              </h1>
-              <p className="text-xs sm:text-sm text-[#DCE8F0]/85 leading-relaxed">
-                Un espace unifié pour suivre les inscriptions, les séances, les présences et la trésorerie en FCFA, même sans connexion internet.
-              </p>
-            </div>
+    <div className="min-h-screen bg-[#F5F6F9] flex flex-col items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-[420px] cs-panel overflow-hidden">
+        {/* Curved navy & orange brand wave header (from reference mockups) */}
+        <div className="relative bg-gradient-to-br from-[#202A55] via-[#063199] to-[#202A55] pt-7 pb-10 px-6 text-center overflow-hidden">
+          <div className="inline-flex items-center justify-center rounded-2xl bg-white p-2 shadow-md border border-white/60">
+            <img
+              src="/assets/aistudio/1001140628_858f34db.jpg"
+              alt="CAP SAVOIR Manager"
+              className="h-14 w-14 object-contain"
+              referrerPolicy="no-referrer"
+            />
           </div>
-
-          <ul className="space-y-2.5 text-xs text-white/90 pt-4 border-t border-white/15">
-            <li className="flex items-center gap-2.5">
-              <Check className="w-4 h-4 text-[#F28A45] shrink-0" />
-              <span>Cycles mensuels automatiques & alertes J-5</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <Check className="w-4 h-4 text-[#F28A45] shrink-0" />
-              <span>Caisse multicanal, reçus & sauvegardes SHA-256</span>
-            </li>
-            <li className="flex items-center gap-2.5">
-              <Check className="w-4 h-4 text-[#F28A45] shrink-0" />
-              <span>Synchronisation sécurisée multi-appareils</span>
-            </li>
-          </ul>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 420 38"
+            className="absolute inset-x-0 bottom-0 w-full h-[30px]"
+            preserveAspectRatio="none"
+          >
+            <path d="M0,18 Q210,44 420,10 L420,38 L0,38 Z" fill="#F47214" />
+            <path d="M0,24 Q210,48 420,18 L420,38 L0,38 Z" fill="#FFFFFF" />
+          </svg>
         </div>
 
-        {/* Right Sign-In Column */}
-        <div className="md:col-span-7 p-6 sm:p-9 flex flex-col justify-between gap-6 bg-white">
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-lg font-bold text-[#172B46]">Connexion à l’espace de gestion</h2>
-              <p className="text-xs text-[#29445F] mt-1">
-                Identifiez-vous avec votre compte Google autorisé pour accéder aux données du centre.
+        <div className="px-7 pb-8 pt-2 sm:px-9 space-y-6">
+          <div className="text-center space-y-1">
+            <h1 className="text-[24px] font-bold text-[#202A55] tracking-tight leading-tight">
+              CAP SAVOIR <span className="text-[#B84A00]">Manager</span>
+            </h1>
+            <p className="text-xs italic font-medium text-[#525B76]">
+              On apprend, on comprend, on progresse !
+            </p>
+          </div>
+
+          {deviceRevoked && (
+            <BannerAlert tone="danger">
+              <p className="font-semibold">Appareil bloqué</p>
+              <p className="mt-0.5 text-xs text-[#B42318]">
+                Cet appareil a été révoqué par le propriétaire. Contactez l’administrateur ou changez d’appareil.
               </p>
-            </div>
+            </BannerAlert>
+          )}
 
-            {deviceRevoked && (
-              <BannerAlert tone="danger">
-                <p className="font-semibold">Appareil révoqué par le propriétaire</p>
-                <p className="mt-1 text-xs leading-relaxed text-rose-800">
-                  L’accès de ce navigateur a été révoqué et le coffre hors ligne local a été effacé.
-                  Utilisez un autre appareil ou reconnectez-vous après autorisation du propriétaire.
-                </p>
-              </BannerAlert>
-            )}
+          {(accessDeniedReason || authError) && (
+            <BannerAlert tone="warning">
+              <p className="font-semibold">Connexion impossible</p>
+              <p className="mt-0.5 text-xs text-[#202A55]">
+                {accessDeniedReason || authError}
+              </p>
+            </BannerAlert>
+          )}
 
-            {(accessDeniedReason || authError) && (
-              <BannerAlert tone="warning">
-                <p className="font-bold">Accès bloqué</p>
-                <p className="mt-1 text-xs leading-relaxed text-[#29445F]">
-                  {accessDeniedReason || authError}
-                </p>
-              </BannerAlert>
-            )}
-
+          <div className="space-y-2.5">
             <button
               type="button"
               onClick={handleLogin}
@@ -115,19 +93,19 @@ export const AuthGate: React.FC = () => {
               className="cs-btn-cta w-full min-h-[48px] px-5 py-3 text-sm"
             >
               <LogIn className="w-4 h-4 shrink-0" />
-              {busy ? 'Connexion en cours...' : 'Se connecter avec Google'}
+              {busy ? 'Connexion...' : 'Se connecter avec Google'}
             </button>
-
-            <div className="cs-info-box p-3.5 text-xs flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-[#172B46] shrink-0 mt-0.5" />
-              <p className="leading-relaxed">
-                Accès réservé au compte propriétaire (<strong className="text-[#172B46]">mb853724@gmail.com</strong>) et aux collaborateurs explicitement autorisés.
-              </p>
-            </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-[#29445F]">
-            <span>Africa/Abidjan (GMT) · FCFA</span>
+          <div className="flex items-start gap-2.5 text-xs text-[#525B76] pt-4 border-t border-[#DFE0E1]">
+            <ShieldCheck className="w-4 h-4 text-[#0C7516] shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Accès réservé à l’équipe autorisée de CAP SAVOIR (propriétaire et collaborateurs validés).
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-xs text-[#525B76]">
+            <span>Abidjan · FCFA</span>
             <PWAInstallButton variant="compact" />
           </div>
         </div>
@@ -139,13 +117,14 @@ export const AuthGate: React.FC = () => {
 export const PinLockScreen: React.FC = () => {
   const { user, unlockWithPin, signOutUser } = useCapSavoir();
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pin.length < 4) {
-      setError('Saisissez votre code PIN à 4 chiffres minimum.');
+      setError('Entrez votre code PIN (4 chiffres minimum).');
       return;
     }
     setChecking(true);
@@ -159,42 +138,50 @@ export const PinLockScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm cs-panel p-6 sm:p-7">
-        <div className="flex flex-col items-center text-center mb-5">
-          <div className="w-12 h-12 rounded-2xl bg-[#EEF4F8] flex items-center justify-center text-[#172B46] mb-3">
+    <div className="min-h-screen bg-[#F5F6F9] flex items-center justify-center p-4">
+      <div className="w-full max-w-sm cs-panel p-7 space-y-5">
+        <div className="flex flex-col items-center text-center">
+          <div className="w-12 h-12 rounded-2xl bg-[#F0F4FD] flex items-center justify-center text-[#063199] mb-3">
             <Lock className="w-5 h-5" />
           </div>
-          <h2 className="text-lg font-bold text-[#172B46]">Session verrouillée</h2>
-          <p className="text-xs text-[#29445F] mt-1 truncate max-w-full">
-            {user?.email || 'CAP SAVOIR MANAGER'}
+          <h2 className="text-[18px] font-bold text-[#202A55]">Application verrouillée</h2>
+          <p className="text-xs text-[#525B76] mt-1 truncate max-w-full">
+            {user?.email || 'CAP SAVOIR'}
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="pin-unlock-input" className="block text-xs font-semibold text-[#172B46] mb-1.5">
-              Code PIN local
+            <label htmlFor="pin-unlock-input" className="block text-xs font-semibold text-[#202A55] mb-1.5">
+              Code PIN
             </label>
             <div className="relative">
-              <KeyRound className="w-4 h-4 text-[#29445F]/60 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <KeyRound className="w-4 h-4 text-[#525B76] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 id="pin-unlock-input"
-                type="password"
+                type={showPin ? 'text' : 'password'}
                 inputMode="numeric"
                 autoComplete="off"
                 value={pin}
                 onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
                 placeholder="••••"
                 autoFocus
-                className="cs-input w-full min-h-[48px] pl-10 pr-4 text-center text-lg tracking-[0.4em] font-mono"
+                className="cs-input w-full min-h-[48px] pl-10 pr-12 text-center text-lg tracking-[0.4em] font-mono"
               />
+              <button
+                type="button"
+                onClick={() => setShowPin((v) => !v)}
+                aria-label={showPin ? 'Masquer le code PIN' : 'Afficher le code PIN'}
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[#525B76] hover:text-[#202A55] hover:bg-[#F5F6F9] cursor-pointer"
+              >
+                {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="flex items-center gap-2 text-xs text-[#B42318] bg-[#FEF2F2] border border-[#E74C3C]/40 rounded-xl px-3 py-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-[#E74C3C]" />
               <span>{error}</span>
             </div>
           )}
@@ -204,17 +191,17 @@ export const PinLockScreen: React.FC = () => {
             disabled={checking}
             className="cs-btn-primary w-full min-h-[48px] text-sm"
           >
-            {checking ? 'Déchiffrement...' : 'Déverrouiller'}
+            {checking ? 'Vérification...' : 'Déverrouiller'}
           </button>
         </form>
 
         <button
           type="button"
           onClick={signOutUser}
-          className="cs-btn mt-4 w-full min-h-[44px] text-xs font-semibold text-[#29445F] hover:text-[#172B46]"
+          className="cs-btn w-full min-h-[44px] text-xs font-semibold text-[#525B76] hover:text-[#202A55] hover:bg-[#F5F6F9]"
         >
           <LogOut className="w-3.5 h-3.5" />
-          Fermer la session Google
+          Changer de compte
         </button>
       </div>
     </div>

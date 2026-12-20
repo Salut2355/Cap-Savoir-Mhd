@@ -8,13 +8,13 @@ interface PageHeaderProps {
 
 export const PageHeader: React.FC<PageHeaderProps> = ({ title, subtitle, actions }) => {
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1">
       <div className="min-w-0">
-        <h1 className="text-xl sm:text-2xl font-extrabold text-[#172B46] tracking-tight">
+        <h1 className="text-[22px] sm:text-[26px] font-bold text-[#202A55] tracking-tight leading-tight">
           {title}
         </h1>
         {subtitle && (
-          <p className="text-[13px] text-[#29445F] mt-0.5 tabular-nums">{subtitle}</p>
+          <p className="text-[13px] text-[#525B76] mt-1 tabular-nums">{subtitle}</p>
         )}
       </div>
       {actions && (

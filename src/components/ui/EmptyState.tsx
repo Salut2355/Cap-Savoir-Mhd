@@ -22,15 +22,15 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       <div
         className={`inline-flex items-center justify-center w-12 h-12 rounded-2xl ${
           tone === 'success'
-            ? 'bg-[#27856F]/12 text-[#27856F]'
-            : 'bg-[#EEF4F8] text-[#172B46]'
+            ? 'bg-[#E6F6E8] text-[#0C7516]'
+            : 'bg-[#F0F4FD] text-[#063199]'
         }`}
       >
         {icon}
       </div>
-      <p className="text-sm font-bold text-[#172B46]">{title}</p>
+      <p className="text-[15px] font-bold text-[#202A55]">{title}</p>
       {description && (
-        <p className="text-[13px] text-[#29445F] max-w-md mx-auto leading-relaxed">
+        <p className="text-[13px] text-[#525B76] max-w-md mx-auto leading-relaxed">
           {description}
         </p>
       )}

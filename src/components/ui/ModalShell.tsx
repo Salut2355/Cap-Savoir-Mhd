@@ -34,27 +34,27 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#172B46]/55 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#202A55]/40 backdrop-blur-[2px] p-0 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
     >
       <div
-        className={`w-full ${SIZE_CLASSES[size]} bg-white border border-slate-200/90 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]`}
+        className={`w-full ${SIZE_CLASSES[size]} bg-white border border-[#DFE0E1] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh]`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="no-print flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-100 bg-white shrink-0">
+        <div className="no-print flex items-start justify-between gap-3 px-5 py-4 border-b border-[#DFE0E1] bg-white shrink-0">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-[#172B46] truncate">{title}</h3>
+            <h3 className="text-[17px] font-bold text-[#202A55] truncate">{title}</h3>
             {subtitle && (
-              <p className="text-xs text-[#29445F] mt-0.5 leading-relaxed">{subtitle}</p>
+              <p className="text-xs text-[#525B76] mt-0.5 leading-relaxed">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="min-h-[44px] min-w-[44px] -mr-2 -mt-1.5 inline-flex items-center justify-center rounded-xl text-[#29445F] hover:text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            className="min-h-[44px] min-w-[44px] -mr-2 -mt-1.5 inline-flex items-center justify-center rounded-xl text-[#525B76] hover:text-[#202A55] hover:bg-[#F5F6F9] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -63,7 +63,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         <div className="p-5 overflow-y-auto flex-1">{children}</div>
 
         {footer && (
-          <div className="no-print px-5 py-3.5 border-t border-slate-100 bg-slate-50/85 flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <div className="no-print px-5 py-3.5 border-t border-[#DFE0E1] bg-[#F5F6F9] flex flex-wrap items-center justify-end gap-2 shrink-0">
             {footer}
           </div>
         )}

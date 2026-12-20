@@ -286,14 +286,61 @@ export const SettingsView: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Paramètres & Sauvegardes"
-        subtitle="Centre, tarifs par niveau, sécurité et sauvegardes."
+        title="Paramètres"
+        subtitle="Centre, tarifs, sécurité et sauvegardes."
       />
 
-      {/* SECTION 1: Local SHA-256 Backup & Restore + Optional Google Drive */}
+      {/* Profile Summary Card (matches mockup #8/#9/#10) */}
+      <div className="cs-panel p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#202A55] to-[#063199] text-white flex items-center justify-center text-sm font-extrabold shrink-0">
+            {(user?.displayName || user?.email || 'CS')
+              .split(/[\s.@]+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((p) => p[0]?.toUpperCase() || '')
+              .join('') || 'CS'}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-base font-extrabold text-[#202A55] truncate">
+                {user?.displayName || 'Utilisateur'}
+              </p>
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                  isOwner
+                    ? 'bg-[#FFF3E6] text-[#8A3700]'
+                    : 'bg-[#F0F4FD] text-[#063199]'
+                }`}
+              >
+                {isOwner ? 'Propriétaire' : 'Collaborateur'}
+              </span>
+            </div>
+            <p className="text-xs text-[#525B76] truncate mt-0.5">{user?.email || ''}</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F5F6F9] border border-[#DFE0E1] px-2.5 py-1.5 font-semibold text-[#202A55]">
+            <Smartphone className="w-3.5 h-3.5 text-[#063199]" />
+            {devices.filter((d) => d.status === 'active').length} appareil(s) actif(s)
+          </span>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold ${
+              pinConfig?.enabled
+                ? 'bg-[#E6F6E8] border-[#129D20]/30 text-[#0C5E14]'
+                : 'bg-[#FFF8EB] border-[#F79A25]/40 text-[#8A3700]'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5" />
+            PIN {pinConfig?.enabled ? 'actif' : 'inactif'}
+          </span>
+        </div>
+      </div>
+
+      {/* SECTION 1: Backup & Restore */}
       <SectionCard
-        title="Sauvegarde & Restauration (SHA-256)"
-        subtitle={`Dernière sauvegarde : ${centerSettings?.lastSuccessfulBackupAt || 'Aucune pour le moment'}`}
+        title="Sauvegardes"
+        subtitle={`Dernière : ${centerSettings?.lastSuccessfulBackupAt || 'Aucune'}`}
         icon={<HardDrive className="w-4 h-4" />}
         bodyClassName="space-y-4"
         action={
@@ -301,18 +348,18 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={handleDownloadJsonBackup}
-              className="cs-btn-cta min-h-[44px] px-4 text-xs"
+              className="cs-btn-cta min-h-[44px] px-4 text-sm"
             >
-              <Download className="w-4 h-4" /> Export JSON complet (Recommandé)
+              <Download className="w-4 h-4" /> Télécharger
             </button>
 
             {!driveTokenActive ? (
               <button
                 type="button"
                 onClick={() => connectDriveAndRefresh().catch((e) => setBackupErr(e.message))}
-                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+                className="cs-btn-secondary min-h-[44px] px-4 text-sm"
               >
-                <RefreshCw className="w-4 h-4" /> Google Drive (Optionnel)
+                <RefreshCw className="w-4 h-4" /> Google Drive
               </button>
             ) : (
               <button
@@ -323,22 +370,22 @@ export const SettingsView: React.FC = () => {
                   setBackupMsg(null);
                   try {
                     const r = await runManualDriveBackup();
-                    setBackupMsg(`Sauvegarde Drive réussie : ${r.fileName} (${r.recordCount} enregistrements).`);
+                    setBackupMsg(`Sauvegarde Drive réussie : ${r.fileName} (${r.recordCount} éléments).`);
                   } catch (e) {
                     setBackupErr(e instanceof Error ? e.message : 'Erreur Drive.');
                   }
                 }}
-                className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+                className="cs-btn-secondary min-h-[44px] px-4 text-sm"
               >
                 <HardDrive className="w-4 h-4" />
-                {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder sur Drive'}
+                {backupInProgress ? 'Sauvegarde...' : 'Envoyer sur Drive'}
               </button>
             )}
           </div>
         }
       >
-        <p className="text-xs text-[#172B46] cs-info-box p-3.5 leading-relaxed">
-          Le cache hors ligne local et la synchronisation ne remplacent pas une archive externe. Utilisez <strong>Export JSON complet</strong> pour conserver une copie vérifiable sur clé USB ou disque externe. La sauvegarde Google Drive reste optionnelle.
+        <p className="text-xs text-[#525B76] cs-info-box p-3.5 leading-relaxed">
+          Conservez régulièrement une copie JSON sur un autre support. La connexion Google Drive reste facultative.
         </p>
 
         {backupMsg && (
@@ -356,8 +403,8 @@ export const SettingsView: React.FC = () => {
         {isOwner ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div className="cs-inset p-4 space-y-2.5">
-              <p className="font-bold text-[#172B46]">Restaurer depuis un fichier JSON local</p>
-              <p className="text-[#29445F]">
+              <p className="font-bold text-[#202A55]">Restaurer depuis un fichier JSON local</p>
+              <p className="text-[#525B76]">
                 Vérification SHA-256 obligatoire et sauvegarde automatique de sécurité avant restauration.
               </p>
               <label className="cs-btn-secondary min-h-[44px] px-4 text-xs">
@@ -368,9 +415,9 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="cs-inset p-4 space-y-2.5">
-              <p className="font-bold text-[#172B46]">Google Drive (Optionnel)</p>
+              <p className="font-bold text-[#202A55]">Google Drive (Optionnel)</p>
               {driveBackups.length === 0 ? (
-                <p className="text-[#29445F]">
+                <p className="text-[#525B76]">
                   {driveTokenActive
                     ? 'Aucune sauvegarde trouvée dans CAP_SAVOIR_BACKUPS.'
                     : 'Option facultative : utilisez l’export JSON local ci-contre sans aucune configuration Drive.'}
@@ -380,13 +427,13 @@ export const SettingsView: React.FC = () => {
                   {driveBackups.map((f) => (
                     <div
                       key={f.id}
-                      className="flex items-center justify-between gap-2 bg-white border border-slate-200/85 rounded-lg px-2.5 py-1.5"
+                      className="flex items-center justify-between gap-2 bg-white border border-[#DFE0E1]/85 rounded-lg px-2.5 py-1.5"
                     >
-                      <span className="truncate font-mono text-[11px] text-[#172B46]">{f.name}</span>
+                      <span className="truncate font-mono text-[11px] text-[#202A55]">{f.name}</span>
                       <button
                         type="button"
                         onClick={() => handleDriveFilePreview(f.id)}
-                        className="min-h-[36px] px-2 text-[11px] font-semibold text-[#172B46] underline shrink-0 cursor-pointer"
+                        className="min-h-[36px] px-2 text-[11px] font-semibold text-[#202A55] underline shrink-0 cursor-pointer"
                       >
                         Vérifier & Restaurer
                       </button>
@@ -397,8 +444,8 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="cs-inset p-4 text-xs text-[#29445F] flex items-center gap-2">
-            <Lock className="w-4 h-4 text-[#29445F] shrink-0" />
+          <div className="cs-inset p-4 text-xs text-[#525B76] flex items-center gap-2">
+            <Lock className="w-4 h-4 text-[#525B76] shrink-0" />
             <span>
               La restauration d’une sauvegarde complète est réservée au propriétaire du centre.
             </span>
@@ -407,13 +454,13 @@ export const SettingsView: React.FC = () => {
 
         {/* Pending Restore Confirmation (Owner-only) */}
         {isOwner && pendingRestoreEnv && (
-          <div className="cs-info-box border-2 border-[#172B46] p-4 space-y-3 text-xs">
-            <p className="font-bold text-[#172B46]">
+          <div className="cs-info-box border-2 border-[#202A55] p-4 space-y-3 text-xs">
+            <p className="font-bold text-[#202A55]">
               Sauvegarde vérifiée (empreinte SHA-256 valide)
             </p>
-            <p className="text-[#29445F]">
-              Date export : <strong className="text-[#172B46]">{pendingRestoreEnv.exportedAtAbidjan}</strong> ·{' '}
-              <strong className="text-[#172B46]">{pendingRestoreEnv.recordCount}</strong> enregistrements. Une sauvegarde de sécurité de l’état actuel sera créée avant la restauration.
+            <p className="text-[#525B76]">
+              Date export : <strong className="text-[#202A55]">{pendingRestoreEnv.exportedAtAbidjan}</strong> ·{' '}
+              <strong className="text-[#202A55]">{pendingRestoreEnv.recordCount}</strong> enregistrements. Une sauvegarde de sécurité de l’état actuel sera créée avant la restauration.
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-1">
               {[
@@ -424,9 +471,9 @@ export const SettingsView: React.FC = () => {
                 ['Groupes', pendingRestoreEnv.data.groups?.length || 0],
                 ['Prospects', pendingRestoreEnv.data.prospects?.length || 0],
               ].map(([label, count]) => (
-                <div key={String(label)} className="rounded-lg border border-slate-200/85 bg-white px-2.5 py-2 text-center">
-                  <span className="block text-[11px] text-[#29445F]">{label}</span>
-                  <strong className="text-sm text-[#172B46] tabular-nums">{count}</strong>
+                <div key={String(label)} className="rounded-lg border border-[#DFE0E1]/85 bg-white px-2.5 py-2 text-center">
+                  <span className="block text-[11px] text-[#525B76]">{label}</span>
+                  <strong className="text-sm text-[#202A55] tabular-nums">{count}</strong>
                 </div>
               ))}
             </div>
@@ -454,7 +501,7 @@ export const SettingsView: React.FC = () => {
         {restoreResult && (
           <BannerAlert tone="success" onClose={() => setRestoreResult(null)}>
             <div>
-              <p className="font-bold text-[#27856F] flex items-center gap-1.5">
+              <p className="font-bold text-[#0C7516] flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" /> Restauration vérifiée terminée
               </p>
               <p className="tabular-nums mt-0.5">
@@ -467,7 +514,7 @@ export const SettingsView: React.FC = () => {
         {/* Recent backup logs */}
         {backupRecords.length > 0 && (
           <div className="text-xs">
-            <p className="font-semibold text-[#172B46] mb-1.5">Journal des sauvegardes</p>
+            <p className="font-semibold text-[#202A55] mb-1.5">Journal des sauvegardes</p>
             <div className="space-y-1 max-h-32 overflow-y-auto">
               {[...backupRecords]
                 .sort((a, b) => b.timestampAbidjan.localeCompare(a.timestampAbidjan))
@@ -475,12 +522,12 @@ export const SettingsView: React.FC = () => {
                 .map((b) => (
                   <div
                     key={b.id}
-                    className="flex items-center justify-between bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2 text-[#172B46]"
+                    className="flex items-center justify-between bg-slate-50/90 border border-[#DFE0E1] rounded-xl px-3 py-2 text-[#202A55]"
                   >
                     <span className="tabular-nums">
                       {b.timestampAbidjan} · {b.destination === 'google_drive' ? 'Google Drive' : 'Export JSON'} ({b.recordCount} enr.)
                     </span>
-                    <span className={b.status === 'success' ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'}>
+                    <span className={b.status === 'success' ? 'text-[#0C7516] font-semibold' : 'text-rose-700 font-semibold'}>
                       {b.status === 'success' ? 'Succès' : `Échec (${b.errorMessage || ''})`}
                     </span>
                   </div>
@@ -498,17 +545,17 @@ export const SettingsView: React.FC = () => {
           bodyClassName="space-y-4 text-xs"
         >
 
-          <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+          <div className="divide-y divide-[#DFE0E1]/70 max-h-56 overflow-y-auto">
             {devices.map((d) => (
               <div key={d.id} className="flex items-center justify-between gap-2 py-2.5">
                 <div className="min-w-0">
-                  <p className="font-semibold text-[#172B46] flex items-center gap-1.5">
-                    <Smartphone className="w-3.5 h-3.5 text-[#29445F] shrink-0" />
+                  <p className="font-semibold text-[#202A55] flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-[#525B76] shrink-0" />
                     <span className="truncate">
                       {d.label} {d.deviceId === deviceId ? '(Cet appareil)' : ''}
                     </span>
                   </p>
-                  <p className="text-[#29445F] truncate">
+                  <p className="text-[#525B76] truncate">
                     {d.ownerEmail} · {d.status === 'active' ? 'Actif' : `Révoqué (${d.revokedAt || ''})`}
                   </p>
                 </div>
@@ -535,13 +582,13 @@ export const SettingsView: React.FC = () => {
           </div>
 
           {isOwner && (
-            <div className="rounded-xl border border-[#F28A45]/50 bg-[#F28A45]/10 p-3.5 space-y-2.5">
-              <p className="font-bold text-[#172B46] flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-[#c85e1b]" /> Procédure en cas de perte ou vol d’appareil
+            <div className="rounded-xl border border-[#F47214]/50 bg-[#F47214]/10 p-3.5 space-y-2.5">
+              <p className="font-bold text-[#202A55] flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-[#B84A00]" /> Procédure en cas de perte ou vol d’appareil
               </p>
-              <p className="text-[#29445F] leading-relaxed">
+              <p className="text-[#525B76] leading-relaxed">
                 1) Révoquez l’appareil ci-dessus et coupez toutes les sessions globales ; 2) Retirez l’appareil depuis myaccount.google.com/device-activity.
-                <strong className="text-[#172B46]"> Limite explicite :</strong> si l’appareil volé est hors ligne, ses données locales restent protégées par le PIN et sont purgées automatiquement dès sa reconnexion.
+                <strong className="text-[#202A55]"> Limite explicite :</strong> si l’appareil volé est hors ligne, ses données locales restent protégées par le PIN et sont purgées automatiquement dès sa reconnexion.
               </p>
               {isPrimaryOwner && (
                 !confirmCutSessions ? (
@@ -585,14 +632,14 @@ export const SettingsView: React.FC = () => {
           )}
 
           {/* Authorized Users */}
-          <div className="pt-2 border-t border-slate-100 space-y-2.5">
-            <p className="font-bold text-[#172B46]">
+          <div className="pt-2 border-t border-[#DFE0E1]/70 space-y-2.5">
+            <p className="font-bold text-[#202A55]">
               {isOwner ? 'Comptes Google autorisés' : 'Votre accès autorisé'}
             </p>
             {authorizedUsers.map((au) => (
               <div
                 key={au.id}
-                className="flex items-center justify-between gap-2 bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2 text-[#172B46]"
+                className="flex items-center justify-between gap-2 bg-slate-50/90 border border-[#DFE0E1] rounded-xl px-3 py-2 text-[#202A55]"
               >
                 <span className="min-w-0 truncate">
                   <strong>{au.email}</strong> ({au.role === 'owner' ? 'Propriétaire' : 'Collaborateur'}) · {au.status === 'active' ? 'Actif' : 'Révoqué'}
@@ -610,7 +657,7 @@ export const SettingsView: React.FC = () => {
                         setSecErr(err instanceof Error ? err.message : 'Erreur mise à jour collaborateur.');
                       }
                     }}
-                    className="min-h-[36px] px-2 font-semibold text-[#172B46] underline cursor-pointer shrink-0"
+                    className="min-h-[36px] px-2 font-semibold text-[#202A55] underline cursor-pointer shrink-0"
                   >
                     {au.status === 'active' ? 'Révoquer' : 'Réactiver'}
                   </button>
@@ -670,7 +717,7 @@ export const SettingsView: React.FC = () => {
                 </button>
               </form>
             )}
-            {secMsg && <p className="text-[#27856F] font-semibold">{secMsg}</p>}
+            {secMsg && <p className="text-[#0C7516] font-semibold">{secMsg}</p>}
             {secErr && <p className="text-rose-700 font-semibold">{secErr}</p>}
           </div>
         </SectionCard>
@@ -714,26 +761,26 @@ export const SettingsView: React.FC = () => {
                 Désactiver le verrouillage PIN sur cet appareil
               </button>
             )}
-            {pinMsg && <p className="text-[#27856F] font-semibold">{pinMsg}</p>}
+            {pinMsg && <p className="text-[#0C7516] font-semibold">{pinMsg}</p>}
             {pinErr && <p className="text-rose-700 font-semibold">{pinErr}</p>}
-            <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div className="pt-3 border-t border-[#DFE0E1]/70 space-y-3">
               <PWAInstallButton variant="card" />
 
               <div className="cs-lavender-box p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-[#172B46]" />
-                    <span className="font-bold text-[#172B46]">
+                    <Bell className="w-4 h-4 text-[#202A55]" />
+                    <span className="font-bold text-[#202A55]">
                       Notifications locales (Signaux J-{preBillingLeadDays})
                     </span>
                   </div>
                   <span
                     className={`text-[11px] font-bold ${
                       notifPerm === 'granted' && notifEnabled
-                        ? 'text-[#27856F]'
+                        ? 'text-[#0C7516]'
                         : notifPerm === 'denied'
                           ? 'text-rose-700'
-                          : 'text-[#29445F]'
+                          : 'text-[#525B76]'
                     }`}
                   >
                     {notifPerm === 'unsupported'
@@ -745,7 +792,7 @@ export const SettingsView: React.FC = () => {
                           : '· Désactivées'}
                   </span>
                 </div>
-                <p className="text-[#29445F] leading-relaxed">
+                <p className="text-[#525B76] leading-relaxed">
                   Affiche une alerte locale sur cet appareil dès qu’une échéance passe en fenêtre J-{preBillingLeadDays}.
                 </p>
                 {notifPerm !== 'unsupported' && notifPerm !== 'denied' && (
@@ -804,7 +851,7 @@ export const SettingsView: React.FC = () => {
                     )}
                   </div>
                 )}
-                {notifMsg && <p className="text-[11px] font-semibold text-[#172B46]">{notifMsg}</p>}
+                {notifMsg && <p className="text-[11px] font-semibold text-[#202A55]">{notifMsg}</p>}
               </div>
             </div>
           </SectionCard>
@@ -816,7 +863,7 @@ export const SettingsView: React.FC = () => {
             <form onSubmit={handleSaveCenter} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold text-[#172B46] mb-1">Nom du centre</label>
+                  <label className="block font-semibold text-[#202A55] mb-1">Nom du centre</label>
                   <input
                     value={centerName}
                     onChange={(e) => setCenterName(e.target.value)}
@@ -825,7 +872,7 @@ export const SettingsView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Téléphone</label>
+                  <label className="block font-semibold text-[#202A55] mb-1">Téléphone</label>
                   <input
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
@@ -834,7 +881,7 @@ export const SettingsView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Adresse</label>
+                  <label className="block font-semibold text-[#202A55] mb-1">Adresse</label>
                   <input
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
@@ -845,10 +892,10 @@ export const SettingsView: React.FC = () => {
                 <div className="sm:col-span-2 cs-info-box p-3.5 space-y-2">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <label className="block font-semibold text-[#172B46]">
+                      <label className="block font-semibold text-[#202A55]">
                         Pré-alerte avant fin de cycle (J-{preBillingLeadDays})
                       </label>
-                      <p className="text-[11px] text-[#29445F]">
+                      <p className="text-[11px] text-[#525B76]">
                         Nombre de jours avant la fin du cycle mensuel pour créer l’échéance et signaler les parents (1 à 15 j).
                       </p>
                     </div>
@@ -861,8 +908,8 @@ export const SettingsView: React.FC = () => {
                           onClick={() => setPreBillingLeadDays(presetDays)}
                           className={`min-h-[44px] px-3 rounded-xl border font-semibold tabular-nums cursor-pointer disabled:opacity-50 transition ${
                             preBillingLeadDays === presetDays
-                              ? 'bg-[#172B46] text-white border-[#172B46]'
-                              : 'bg-white text-[#172B46] border-slate-200 hover:bg-slate-50'
+                              ? 'bg-[#202A55] text-white border-[#202A55]'
+                              : 'bg-white text-[#202A55] border-[#DFE0E1] hover:bg-slate-50'
                           }`}
                         >
                           J-{presetDays}
@@ -881,7 +928,7 @@ export const SettingsView: React.FC = () => {
                   </div>
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Retard (J+)</label>
+                  <label className="block font-semibold text-[#202A55] mb-1">Retard (J+)</label>
                   <input
                     type="number"
                     min={1}
@@ -893,7 +940,7 @@ export const SettingsView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-[#172B46] mb-1">Suspension (J+)</label>
+                  <label className="block font-semibold text-[#202A55] mb-1">Suspension (J+)</label>
                   <input
                     type="number"
                     min={lateDays}
@@ -905,14 +952,14 @@ export const SettingsView: React.FC = () => {
                   />
                 </div>
               </div>
-              {centerMsg && <p className="text-[#27856F] font-semibold">{centerMsg}</p>}
+              {centerMsg && <p className="text-[#0C7516] font-semibold">{centerMsg}</p>}
               {centerErr && <p className="text-rose-700 font-semibold">{centerErr}</p>}
               {isOwner ? (
                 <button type="submit" disabled={savingCenter} className="cs-btn-primary min-h-[44px] px-4">
                   {savingCenter ? 'Enregistrement...' : 'Enregistrer les paramètres'}
                 </button>
               ) : (
-                <p className="text-[#29445F]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
+                <p className="text-[#525B76]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
               )}
             </form>
           </SectionCard>
@@ -931,8 +978,8 @@ export const SettingsView: React.FC = () => {
             const current = tuitionRates.find((r) => r.level === lvl)?.monthlyAmount ?? INITIAL_TUITION_RATES[lvl];
             return (
               <div key={lvl} className="cs-inset p-2.5 text-center">
-                <p className="font-bold text-[#172B46]">{lvl}</p>
-                <p className="font-semibold text-[#27856F] tabular-nums mt-0.5">{formatFCFA(current)}</p>
+                <p className="font-bold text-[#202A55]">{lvl}</p>
+                <p className="font-semibold text-[#0C7516] tabular-nums mt-0.5">{formatFCFA(current)}</p>
               </div>
             );
           })}
@@ -979,12 +1026,12 @@ export const SettingsView: React.FC = () => {
             {savingRate ? 'Mise à jour...' : 'Mettre à jour'}
           </button>
         </form>
-        {rateMsg && <p className="text-[#27856F] font-semibold">{rateMsg}</p>}
+        {rateMsg && <p className="text-[#0C7516] font-semibold">{rateMsg}</p>}
         {rateErr && <p className="text-rose-700 font-semibold">{rateErr}</p>}
         {rateHistory.length > 0 && (
-          <div className="space-y-1 max-h-28 overflow-y-auto pt-2 border-t border-slate-100">
+          <div className="space-y-1 max-h-28 overflow-y-auto pt-2 border-t border-[#DFE0E1]/70">
             {rateHistory.slice(0, 6).map((h) => (
-              <p key={h.id} className="text-[#29445F] tabular-nums">
+              <p key={h.id} className="text-[#525B76] tabular-nums">
                 {h.level} : {formatFCFA(h.previousAmount)} → {formatFCFA(h.newAmount)} (effet {formatDateFr(h.effectiveFromDate)})
               </p>
             ))}
@@ -1067,7 +1114,7 @@ export const SettingsView: React.FC = () => {
           className="border-rose-200"
           bodyClassName="space-y-3 text-xs"
         >
-          <p className="text-[#29445F] leading-relaxed">
+          <p className="text-[#525B76] leading-relaxed">
             Supprime uniquement les <strong>données opérationnelles mutables non liées à la comptabilité</strong> et le cache hors ligne local. Par sécurité, les écritures financières immuables (paiements, ventilations, remboursements, dépenses, autres recettes, clôtures, écritures correctives), les historiques, le registre d’opérations, le journal d’audit et les fiches liées ne sont <strong>jamais</strong> supprimés par l’application. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus.
           </p>
 
@@ -1107,7 +1154,7 @@ export const SettingsView: React.FC = () => {
                   value={purgeWord}
                   onChange={(e) => setPurgeWord(e.target.value)}
                   placeholder="Tapez NETTOYER"
-                  className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-3 font-mono text-xs text-[#172B46]"
+                  className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-3 font-mono text-xs text-[#202A55]"
                 />
                 <button
                   type="button"

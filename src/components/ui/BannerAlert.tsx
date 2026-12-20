@@ -12,17 +12,17 @@ interface BannerAlertProps {
 }
 
 const TONE_CLASSES: Record<AlertTone, string> = {
-  info: 'bg-[#EEF4F8] border-slate-200/90 text-[#172B46]',
-  warning: 'bg-[#F28A45]/10 border-[#F28A45]/40 text-[#172B46]',
-  success: 'bg-[#27856F]/10 border-[#27856F]/25 text-[#172B46]',
-  danger: 'bg-rose-50 border-rose-200 text-rose-900',
+  info: 'bg-[#F0F4FD] border-[#5288EE]/30 text-[#202A55]',
+  warning: 'bg-[#FFF8EB] border-[#F79A25]/50 text-[#202A55]',
+  success: 'bg-[#E6F6E8] border-[#129D20]/30 text-[#0C5E14]',
+  danger: 'bg-[#FEF2F2] border-[#E74C3C]/35 text-[#B42318]',
 };
 
 const TONE_ICON: Record<AlertTone, ReactNode> = {
-  info: <Info className="w-4 h-4 text-[#172B46] shrink-0 mt-0.5" />,
-  warning: <AlertTriangle className="w-4 h-4 text-[#c85e1b] shrink-0 mt-0.5" />,
-  success: <CheckCircle2 className="w-4 h-4 text-[#27856F] shrink-0 mt-0.5" />,
-  danger: <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />,
+  info: <Info className="w-4 h-4 text-[#063199] shrink-0 mt-0.5" />,
+  warning: <AlertTriangle className="w-4 h-4 text-[#B86E00] shrink-0 mt-0.5" />,
+  success: <CheckCircle2 className="w-4 h-4 text-[#0C7516] shrink-0 mt-0.5" />,
+  danger: <AlertTriangle className="w-4 h-4 text-[#E74C3C] shrink-0 mt-0.5" />,
 };
 
 export const BannerAlert: React.FC<BannerAlertProps> = ({
@@ -34,7 +34,7 @@ export const BannerAlert: React.FC<BannerAlertProps> = ({
 }) => {
   return (
     <div
-      className={`rounded-xl border px-4 py-3 text-[13px] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 leading-relaxed ${TONE_CLASSES[tone]} ${className}`}
+      className={`rounded-xl border px-4 py-3 text-[14px] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 leading-relaxed ${TONE_CLASSES[tone]} ${className}`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
         {TONE_ICON[tone]}
@@ -47,7 +47,7 @@ export const BannerAlert: React.FC<BannerAlertProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[36px] px-1.5 text-xs font-bold text-[#172B46] hover:underline cursor-pointer"
+              className="min-h-[36px] px-1.5 text-xs font-semibold text-[#202A55] hover:underline cursor-pointer"
             >
               Fermer
             </button>

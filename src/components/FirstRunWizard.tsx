@@ -57,20 +57,20 @@ export const FirstRunWizard: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] py-8 px-4 flex items-center justify-center">
+    <div className="min-h-screen bg-[#F5F6F9] py-8 px-4 flex items-center justify-center">
       <div className="w-full max-w-2xl cs-panel p-6 sm:p-8">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-100">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-[#DFE0E1]/70">
           <img
             src="/assets/aistudio/1001140628_858f34db.jpg"
             alt="CAP SAVOIR"
-            className="h-14 w-auto object-contain rounded-xl self-start border border-slate-200/80 bg-white p-1"
+            className="h-14 w-auto object-contain rounded-xl self-start border border-[#DFE0E1] bg-white p-1"
             referrerPolicy="no-referrer"
           />
           <div>
-            <h1 className="text-xl font-bold text-[#172B46]">
+            <h1 className="text-xl font-bold text-[#202A55]">
               Mise en service initiale de CAP SAVOIR MANAGER
             </h1>
-            <p className="text-sm text-[#29445F] mt-1">
+            <p className="text-sm text-[#525B76] mt-1">
               Base propre détectée. Validez les paramètres de démarrage du centre (modifiables à tout moment dans Paramètres).
             </p>
           </div>
@@ -79,7 +79,7 @@ export const FirstRunWizard: React.FC = () => {
         <form onSubmit={handleSubmit} className="mt-6 space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 Nom officiel du centre
               </label>
               <input
@@ -91,7 +91,7 @@ export const FirstRunWizard: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 Mention / Devise
               </label>
               <input
@@ -102,7 +102,7 @@ export const FirstRunWizard: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 Téléphone du centre
               </label>
               <input
@@ -114,7 +114,7 @@ export const FirstRunWizard: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 Adresse / Commune
               </label>
               <input
@@ -125,7 +125,7 @@ export const FirstRunWizard: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#172B46] mb-1">
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
                 E-mail de contact (reçus)
               </label>
               <input
@@ -137,7 +137,7 @@ export const FirstRunWizard: React.FC = () => {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
                   Retard (jours)
                 </label>
                 <input
@@ -150,7 +150,7 @@ export const FirstRunWizard: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#172B46] mb-1">
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
                   Suspension (jours)
                 </label>
                 <input
@@ -166,29 +166,29 @@ export const FirstRunWizard: React.FC = () => {
           </div>
 
           <div className="cs-info-box p-4 space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#172B46]">
-              <Clock className="w-4 h-4 text-[#172B46]" />
+            <div className="flex items-center gap-2 text-xs font-bold text-[#202A55]">
+              <Clock className="w-4 h-4 text-[#202A55]" />
               Configuration automatique créée à l’initialisation
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#29445F]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#525B76]">
               <div className="space-y-1">
-                <p className="font-bold text-[#172B46]">Groupes et horaires initiaux :</p>
+                <p className="font-bold text-[#202A55]">Groupes et horaires initiaux :</p>
                 {INITIAL_GROUPS_SEED.map((g) => (
                   <p key={g.code}>
-                    <strong className="text-[#172B46]">{g.code}</strong> :{' '}
+                    <strong className="text-[#202A55]">{g.code}</strong> :{' '}
                     {formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}
                   </p>
                 ))}
               </div>
               <div className="space-y-1">
-                <p className="font-bold text-[#172B46]">Tarifs mensuels de départ :</p>
+                <p className="font-bold text-[#202A55]">Tarifs mensuels de départ :</p>
                 <p>
-                  Primaire (CP1 à CM2) : <strong className="tabular-nums text-[#172B46]">5 000 FCFA</strong>
+                  Primaire (CP1 à CM2) : <strong className="tabular-nums text-[#202A55]">5 000 FCFA</strong>
                 </p>
                 <p>
-                  Collège (6e, 5e, 4e) : <strong className="tabular-nums text-[#172B46]">10 000 FCFA</strong>
+                  Collège (6e, 5e, 4e) : <strong className="tabular-nums text-[#202A55]">10 000 FCFA</strong>
                 </p>
-                <p className="text-[#29445F]/85 pt-1 tabular-nums">
+                <p className="text-[#525B76]/85 pt-1 tabular-nums">
                   Bascule à 00h00 Africa/Abidjan à J+{lateDays} (En retard) et J+{suspensionDays} (Suspendu).
                 </p>
               </div>
@@ -202,8 +202,8 @@ export const FirstRunWizard: React.FC = () => {
           )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-            <div className="flex items-center gap-2 text-xs text-[#29445F]">
-              <ShieldCheck className="w-4 h-4 text-[#27856F] shrink-0" />
+            <div className="flex items-center gap-2 text-xs text-[#525B76]">
+              <ShieldCheck className="w-4 h-4 text-[#0C7516] shrink-0" />
               <span>Base prête pour vos données réelles.</span>
             </div>
             <button

@@ -37,8 +37,8 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
       size="xl"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs text-[#29445F]">
-            État réseau : <strong className="text-[#172B46]">{isOnline ? 'Connecté' : 'Hors ligne'}</strong>
+          <span className="text-xs text-[#525B76]">
+            État réseau : <strong className="text-[#202A55]">{isOnline ? 'Connecté' : 'Hors ligne'}</strong>
           </span>
           <div className="flex items-center gap-2">
             {isOnline && offlineQueue.length > 0 && (
@@ -81,20 +81,20 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
                   isConflict
                     ? 'border-rose-200 bg-rose-50'
                     : op.status === 'failed'
-                      ? 'border-[#F28A45]/45 bg-[#F28A45]/10'
-                      : 'border-slate-200/90 bg-slate-50/90'
+                      ? 'border-[#F47214]/45 bg-[#F47214]/10'
+                      : 'border-[#DFE0E1] bg-slate-50/90'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-sm font-bold text-[#172B46]">
+                    <p className="text-sm font-bold text-[#202A55]">
                       {KIND_LABELS[op.kind] || op.kind}
                     </p>
-                    <p className="text-xs text-[#29445F] mt-0.5 font-mono tabular-nums">
+                    <p className="text-xs text-[#525B76] mt-0.5 font-mono tabular-nums">
                       {op.createdAtAbidjan}
                     </p>
                   </div>
-                  <span className="text-xs font-bold text-[#172B46] shrink-0 flex items-center gap-1">
+                  <span className="text-xs font-bold text-[#202A55] shrink-0 flex items-center gap-1">
                     {isConflict ? (
                       <>
                         <AlertTriangle className="w-3.5 h-3.5 text-rose-700" />
@@ -102,7 +102,7 @@ export const SyncConflictModal: React.FC<SyncConflictModalProps> = ({ open, onCl
                       </>
                     ) : (
                       <>
-                        <Clock className="w-3.5 h-3.5 text-[#172B46]" />
+                        <Clock className="w-3.5 h-3.5 text-[#202A55]" />
                         En attente
                       </>
                     )}

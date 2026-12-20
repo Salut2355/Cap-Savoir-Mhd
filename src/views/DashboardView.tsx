@@ -1,20 +1,23 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Wallet,
-  HardDrive,
   Users,
   CalendarCheck,
   CalendarClock,
   PhoneCall,
-  ArrowUpRight,
-  BellRing,
+  ArrowRight,
   MessageCircle,
   CheckCircle2,
   ChevronRight,
   AlertTriangle,
   UserX,
+  HardDrive,
+  RefreshCw,
+  UserPlus,
   Clock,
   Receipt,
+  BarChart3,
+  Layers,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import {
@@ -25,7 +28,6 @@ import {
   getCurrentAbidjanDate,
 } from '../engine/abidjanDate';
 import {
-  computeUpcomingCycleForStudent,
   evaluateStudentDebtStanding,
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
@@ -35,7 +37,6 @@ import {
   computeCollectionRatePercent,
   computeFinancialReport,
   getEffectivePromiseStatus,
-  PAYMENT_METHOD_LABELS,
 } from '../engine/financeEngine';
 import {
   computeAttendanceStats,
@@ -46,10 +47,9 @@ import {
 } from '../engine/groupEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import type { WorkspaceTab } from '../components/AppShell';
-import { ACADEMIC_LEVELS } from '../types/domain';
 import { BannerAlert } from '../components/ui/BannerAlert';
 import { SectionCard } from '../components/ui/SectionCard';
-import { EmptyState } from '../components/ui/EmptyState';
+import { StatCard } from '../components/ui/StatCard';
 
 interface DashboardViewProps {
   onNavigate: (tab: WorkspaceTab) => void;
@@ -63,6 +63,8 @@ interface DashboardViewProps {
   ) => void;
   onOpenConsistencyControl?: () => void;
   onOpenExpensesTab?: () => void;
+  onOpenNewStudent?: () => void;
+  onOpenUnpaid?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -74,8 +76,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenStudentDossier,
   onOpenConsistencyControl,
   onOpenExpensesTab,
+  onOpenNewStudent,
+  onOpenUnpaid,
 }) => {
   const {
+    user,
+    userRole,
     students,
     groups,
     groupSeats,
@@ -92,9 +98,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     expenses,
     otherRevenues,
     prospects,
-    tuitionRates,
-    rateHistory,
-    studentDiscounts,
     centerSettings,
     offlineQueue,
     driveTokenActive,
@@ -102,6 +105,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     runManualDriveBackup,
     runBillingGenerationForAll,
   } = useCapSavoir();
+
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const today = getCurrentAbidjanDate();
   const tomorrow = addDaysToIsoDate(today, 1);
@@ -117,8 +122,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ),
     [students]
   );
-  const suspendedStudents = useMemo(
-    () => students.filter((s) => s.status === 'suspendu'),
+
+  const suspendedCount = useMemo(
+    () => students.filter((s) => s.status === 'suspendu').length,
     [students]
   );
 
@@ -137,17 +143,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return map;
   }, [invoices]);
 
-  const lateStudents = useMemo(
+  const lateCount = useMemo(
     () =>
-      activeStudents.filter((s) => {
-        const standing = evaluateStudentDebtStanding(
-          invoicesByStudentId.get(s.id) || [],
-          today,
-          lateDays,
-          suspensionDays
-        );
-        return standing.isLate;
-      }),
+      activeStudents.filter(
+        (s) =>
+          evaluateStudentDebtStanding(
+            invoicesByStudentId.get(s.id) || [],
+            today,
+            lateDays,
+            suspensionDays
+          ).isLate
+      ).length,
     [activeStudents, invoicesByStudentId, today, lateDays, suspensionDays]
   );
 
@@ -169,11 +175,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const monthSessions = sessions.filter((s) => s.date >= monthStart && s.date <= today);
     return computeAttendanceStats(monthSessions, attendances);
   }, [sessions, attendances, monthStart, today]);
-
-  const todayAttendancesCount = useMemo(
-    () => attendances.filter((a) => a.date === today && a.status !== 'non_pointe').length,
-    [attendances, today]
-  );
 
   const unmarkedSessionsToday = useMemo(
     () =>
@@ -213,15 +214,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [today, tomorrow, groups, groupScheduleHistory, sessions]
   );
 
-  const recentExpenses = useMemo(
-    () =>
-      [...expenses]
-        .filter((e) => e.status === 'validee')
-        .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate))
-        .slice(0, 3),
-    [expenses]
-  );
-
   const consistencyReport = useMemo(
     () =>
       runConsistencyChecks({
@@ -232,6 +224,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         payments,
         paymentAllocations,
         refunds,
+        expenses,
+        otherRevenues,
         cashClosings,
         paymentPromises,
         financialAdjustments,
@@ -245,6 +239,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       payments,
       paymentAllocations,
       refunds,
+      expenses,
+      otherRevenues,
       cashClosings,
       paymentPromises,
       financialAdjustments,
@@ -264,10 +260,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [prospects, today]
   );
 
-  const activeGroups = useMemo(
-    () => groups.filter((g) => !g.isArchived),
-    [groups]
-  );
+  const activeGroups = useMemo(() => groups.filter((g) => !g.isArchived), [groups]);
 
   const groupStudentCount = useMemo(() => {
     const counts = new Map<string, number>();
@@ -276,44 +269,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
     return counts;
   }, [activeStudents]);
-
-  const activeLevelCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const s of activeStudents) {
-      counts.set(s.level, (counts.get(s.level) || 0) + 1);
-    }
-    return ACADEMIC_LEVELS.map((lvl) => ({ level: lvl, count: counts.get(lvl) || 0 })).filter(
-      (x) => x.count > 0
-    );
-  }, [activeStudents]);
-
-  const upcoming7Days = useMemo(
-    () =>
-      activeStudents
-        .map((s) => ({
-          student: s,
-          nextCycle: computeUpcomingCycleForStudent(
-            s,
-            invoicesByStudentId.get(s.id) || [],
-            tuitionRates,
-            rateHistory,
-            today,
-            leadDays,
-            studentDiscounts
-          ),
-        }))
-        .filter(
-          (x): x is { student: (typeof activeStudents)[number]; nextCycle: NonNullable<typeof x.nextCycle> } =>
-            Boolean(x.nextCycle && x.nextCycle.daysUntilTrigger <= 7)
-        )
-        .sort((a, b) => a.nextCycle.triggerDate.localeCompare(b.nextCycle.triggerDate)),
-    [activeStudents, invoicesByStudentId, tuitionRates, rateHistory, studentDiscounts, today, leadDays]
-  );
-
-  const upcoming7DaysTotal = useMemo(
-    () => upcoming7Days.reduce((acc, item) => acc + item.nextCycle.amountDue, 0),
-    [upcoming7Days]
-  );
 
   const approachingRows = useMemo(
     () =>
@@ -325,39 +280,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           daysLeft: diffDaysIso(today, inv.cycleEndDate),
         }))
         .filter(
-          (x): x is { invoice: (typeof invoices)[number]; student: NonNullable<typeof x.student>; daysLeft: number } =>
-            Boolean(x.student)
+          (
+            x
+          ): x is {
+            invoice: (typeof invoices)[number];
+            student: NonNullable<typeof x.student>;
+            daysLeft: number;
+          } => Boolean(x.student)
         )
         .sort((a, b) => a.invoice.cycleEndDate.localeCompare(b.invoice.cycleEndDate)),
     [invoices, studentById, today]
   );
-
-  const [actionMsg, setActionMsg] = React.useState<string | null>(null);
-
-  const buildPreDueMessage = (row: (typeof approachingRows)[number]) =>
-    `Bonjour ${row.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : le cycle mensuel de ${row.student.firstName} ${row.student.lastName} (${row.student.matricule}) du ${formatDateFr(row.invoice.cycleStartDate)} au ${formatDateFr(row.invoice.cycleEndDate)} arrive à terme dans ${row.daysLeft} jour(s) (le ${formatDateFr(row.invoice.cycleEndDate)}).\nMontant à prévoir (${row.invoice.invoiceNumber}) : ${formatFCFA(row.invoice.remainingAmount)}.\nMerci par avance.`;
-
-  const handleSyncBilling = async () => {
-    try {
-      const n = await runBillingGenerationForAll();
-      setActionMsg(
-        n > 0
-          ? `${n} nouvelle(s) échéance(s) mensuelle(s) générée(s).`
-          : 'Toutes les échéances à date sont déjà à jour.'
-      );
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Erreur lors de la vérification des échéances.');
-    }
-  };
-
-  const handleQuickBackup = async () => {
-    try {
-      const rec = await runManualDriveBackup();
-      setActionMsg(`Sauvegarde réussie : ${rec.fileName} (${rec.recordCount} enregistrements).`);
-    } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Échec de la sauvegarde.');
-    }
-  };
 
   const promisesDueOrOverdue = useMemo(
     () =>
@@ -370,69 +303,195 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [paymentPromises, today]
   );
 
+  const buildPreDueMessage = (row: (typeof approachingRows)[number]) =>
+    `Bonjour ${row.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : le cycle de ${row.student.firstName} ${row.student.lastName} se termine dans ${row.daysLeft} jour(s) (le ${formatDateFr(row.invoice.cycleEndDate)}).\nMontant à prévoir : ${formatFCFA(row.invoice.remainingAmount)}.\nMerci.`;
+
+  const handleSyncBilling = async () => {
+    try {
+      const n = await runBillingGenerationForAll();
+      setActionMsg(
+        n > 0
+          ? `${n} nouvelle(s) échéance(s) ajoutée(s).`
+          : 'Toutes les échéances sont déjà à jour.'
+      );
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Erreur lors de la mise à jour.');
+    }
+  };
+
+  const handleQuickBackup = async () => {
+    try {
+      const rec = await runManualDriveBackup();
+      setActionMsg(`Sauvegarde effectuée (${rec.recordCount} éléments).`);
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Échec de la sauvegarde.');
+    }
+  };
+
   const collectionRatePct = computeCollectionRatePercent(monthReport);
-  const nonOfflineAnomaliesCount = consistencyReport.anomalies.filter(
+  const anomaliesCount = consistencyReport.anomalies.filter(
     (a) => a.category !== 'hors_ligne' && a.severity !== 'info'
   ).length;
-  const hasPriorities =
+
+  const hasTasks =
     unmarkedSessionsToday.length > 0 ||
-    recentAbsences.length > 0 ||
     approachingRows.length > 0 ||
+    recentAbsences.length > 0 ||
     promisesDueOrOverdue.length > 0 ||
-    lateStudents.length > 0 ||
-    suspendedStudents.length > 0 ||
-    followUpsDue.length > 0 ||
-    upcoming7Days.length > 0;
+    lateCount > 0 ||
+    suspendedCount > 0 ||
+    followUpsDue.length > 0;
+
+  const greetingName = useMemo(() => {
+    const raw = (user?.displayName || '').trim();
+    if (raw) return raw.split(/\s+/)[0];
+    const email = (user?.email || '').trim();
+    return email ? email.split('@')[0] : '';
+  }, [user?.displayName, user?.email]);
+
+  const greetingInitials = useMemo(() => {
+    const raw = (user?.displayName || user?.email || 'CS').trim();
+    const parts = raw.split(/[\s.@_-]+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return raw.slice(0, 2).toUpperCase();
+  }, [user?.displayName, user?.email]);
+
+  const roleLabel = userRole === 'owner' ? 'Propriétaire' : 'Collaborateur';
 
   return (
-    <div className="space-y-5">
-      {/* Executive Balance & Center Card */}
-      <section className="cs-hero px-5 py-5 sm:px-7 sm:py-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-[#DCE8F0]/85 tabular-nums">
-            {formatDateFr(today)} · Abidjan
-          </p>
-          <h1 className="text-2xl sm:text-[26px] font-extrabold text-white tracking-tight">
-            {centerSettings?.centerName || 'CAP SAVOIR'}
-          </h1>
-          <p className="text-xs text-[#DCE8F0]/90 tabular-nums">
-            {activeStudents.length} élève(s) suivi(s) · {activeGroups.length} groupe(s) ·{' '}
-            {todayAttendancesCount} pointage(s) aujourd’hui
-          </p>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4 pt-3 md:pt-0 border-t md:border-t-0 border-white/15">
-          <div className="sm:text-right">
-            <p className="text-xs font-medium text-[#DCE8F0]/85">Encaissé net (mois)</p>
-            <p className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight tabular-nums mt-0.5">
-              {formatFCFA(monthReport.netTuitionCashIn)}
-            </p>
-            <p className="text-xs text-[#DCE8F0]/80 tabular-nums mt-0.5">
-              Facturé : {formatFCFA(monthReport.totalBilled)}
-              {collectionRatePct !== null ? ` · ${collectionRatePct}%` : ''}
-            </p>
+    <div className="space-y-5 sm:space-y-6">
+      {/* Navy Hero Greeting Card (aligned with reference mockups) */}
+      <div className="rounded-2xl bg-gradient-to-br from-[#202A55] via-[#202A55] to-[#063199] text-white p-4 sm:p-5 flex items-center justify-between gap-4 border border-[#202A55]">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div
+            aria-hidden="true"
+            className="w-12 h-12 rounded-full bg-white text-[#202A55] font-bold text-sm flex items-center justify-center shrink-0 ring-2 ring-[#F47214]/80"
+          >
+            {greetingInitials}
           </div>
+          <div className="min-w-0">
+            <h1 className="text-[19px] sm:text-[24px] font-bold text-white tracking-tight leading-tight truncate">
+              {greetingName ? `Bonjour, ${greetingName} !` : 'Tableau de bord'}
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <span className="inline-block px-2 py-0.5 rounded-md bg-[#F47214] text-[#202A55] text-[10px] font-bold">
+                {roleLabel}
+              </span>
+              <span className="text-xs text-white/80 tabular-nums truncate">
+                {formatDateFr(today)} · {centerSettings?.centerName || 'CAP SAVOIR'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4 Essential Metrics — 2x2 Grid on Mobile, 4 Columns on Desktop */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <StatCard
+          label="Encaissé ce mois"
+          value={formatFCFA(monthReport.netTuitionCashIn)}
+          hint={
+            collectionRatePct !== null
+              ? `${collectionRatePct}% du facturé`
+              : `Facturé : ${formatFCFA(monthReport.totalBilled)}`
+          }
+          icon={<Wallet className="w-4 h-4" />}
+          tone="teal"
+          onClick={() => onNavigate('finances')}
+        />
+        <StatCard
+          label="Reste à encaisser"
+          value={formatFCFA(monthReport.totalOutstandingReceivables)}
+          hint={
+            lateCount > 0
+              ? `${lateCount} élève(s) en retard`
+              : 'Aucun retard critique'
+          }
+          icon={<CalendarClock className="w-4 h-4" />}
+          tone={monthReport.totalOutstandingReceivables > 0 ? 'orange' : 'teal'}
+          onClick={() => onNavigate('finances')}
+        />
+        <StatCard
+          label="Élèves suivis"
+          value={activeStudents.length}
+          hint={`${activeGroups.length} groupe(s) actif(s)`}
+          icon={<Users className="w-4 h-4" />}
+          tone="navy"
+          onClick={() => onNavigate('eleves')}
+        />
+        <StatCard
+          label="Présence du mois"
+          value={`${monthAttendance.attendanceRatePercent}%`}
+          hint={
+            unmarkedSessionsToday.length > 0
+              ? `${unmarkedSessionsToday.length} appel(s) à faire`
+              : 'Appels à jour'
+          }
+          icon={<CalendarCheck className="w-4 h-4" />}
+          tone={unmarkedSessionsToday.length > 0 ? 'orange' : 'teal'}
+          onClick={() => onNavigate('presences')}
+        />
+      </section>
+
+      {/* 4 Essential Quick Actions — Clean Mockup Grid */}
+      <section aria-label="Actions rapides" className="space-y-2.5">
+        <h2 className="text-[16px] sm:text-[18px] font-bold text-[#202A55] tracking-tight">
+          Actions rapides
+        </h2>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => (onOpenNewStudent ? onOpenNewStudent() : onNavigate('eleves'))}
+            className="cs-panel min-h-[56px] px-3.5 py-3 flex items-center gap-3 text-left text-sm font-semibold text-[#202A55] hover:border-[#5288EE]/70 hover:bg-[#F5F6F9]/60 transition-colors cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#063199] inline-flex items-center justify-center shrink-0">
+              <UserPlus className="w-4 h-4" />
+            </span>
+            <span className="leading-snug">Ajouter un élève</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('presences')}
+            className="cs-panel min-h-[56px] px-3.5 py-3 flex items-center gap-3 text-left text-sm font-semibold text-[#202A55] hover:border-[#129D20]/60 hover:bg-[#E6F6E8]/30 transition-colors cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-xl bg-[#E6F6E8] text-[#0C7516] inline-flex items-center justify-center shrink-0">
+              <CalendarCheck className="w-4 h-4" />
+            </span>
+            <span className="leading-snug">Faire l’appel</span>
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('finances')}
-            className="cs-btn-cta min-h-[46px] px-5 text-sm"
+            className="min-h-[56px] px-3.5 py-3 rounded-2xl bg-[#F47214] hover:bg-[#E0640A] text-[#202A55] flex items-center gap-3 text-left text-sm font-bold transition-colors cursor-pointer border border-[#F47214]"
           >
-            <Wallet className="w-4 h-4" />
-            Encaisser
+            <span className="w-9 h-9 rounded-xl bg-[#202A55]/12 text-[#202A55] inline-flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </span>
+            <span className="leading-snug">Enregistrer un paiement</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => (onOpenUnpaid ? onOpenUnpaid() : onNavigate('finances'))}
+            className="cs-panel min-h-[56px] px-3.5 py-3 flex items-center gap-3 text-left text-sm font-semibold text-[#202A55] hover:border-[#F79A25]/80 hover:bg-[#FFF8EB] transition-colors cursor-pointer"
+          >
+            <span className="w-9 h-9 rounded-xl bg-[#FFF3E6] text-[#B84A00] inline-flex items-center justify-center shrink-0">
+              <CalendarClock className="w-4 h-4" />
+            </span>
+            <span className="leading-snug">Consulter les impayés</span>
           </button>
         </div>
       </section>
 
       {actionMsg && (
         <BannerAlert
-          tone={/erreur|échec/i.test(actionMsg) ? 'danger' : 'info'}
+          tone={/erreur|échec/i.test(actionMsg) ? 'danger' : 'success'}
           onClose={() => setActionMsg(null)}
         >
           {actionMsg}
         </BannerAlert>
       )}
 
-      {nonOfflineAnomaliesCount > 0 && (
+      {anomaliesCount > 0 ? (
         <BannerAlert
           tone={consistencyReport.criticalCount > 0 ? 'danger' : 'warning'}
           action={
@@ -440,142 +499,78 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenConsistencyControl}
-                className="min-h-[36px] px-2 text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+                className="min-h-[36px] text-xs font-bold text-[#202A55] underline hover:no-underline cursor-pointer whitespace-nowrap"
               >
-                Ouvrir le contrôle
+                Vérifier
               </button>
             ) : undefined
           }
         >
           <span className="inline-flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            <strong>Contrôle de cohérence :</strong> {nonOfflineAnomaliesCount} point(s) à vérifier en lecture seule.
+            {anomaliesCount} point(s) financier(s) à vérifier.
           </span>
         </BannerAlert>
+      ) : (
+        <div className="rounded-xl bg-[#E6F6E8] border border-[#129D20]/35 px-4 py-3 flex items-center gap-3 text-sm text-[#0C5E14]">
+          <CheckCircle2 className="w-5 h-5 text-[#129D20] shrink-0" />
+          <div className="min-w-0">
+            <p className="font-bold leading-snug">Tout fonctionne bien</p>
+            <p className="text-xs text-[#0C5E14]/85">Aucune anomalie financière détectée. Bonne journée.</p>
+          </div>
+        </div>
       )}
 
-      {/* 4 Clean App-Tile Shortcuts (2x2 mobile / 4-col desktop) */}
-      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-        <button
-          type="button"
-          onClick={() => onNavigate('eleves')}
-          className="cs-panel p-4 sm:p-5 min-h-[112px] flex flex-col items-center justify-center text-center gap-2.5 hover:border-[#172B46]/35 hover:shadow-md transition-all cursor-pointer"
-        >
-          <div className="w-11 h-11 rounded-2xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center">
-            <Users className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-[#172B46]">Élèves</p>
-            <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
-              {activeStudents.length} suivi(s)
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('presences')}
-          className="cs-panel p-4 sm:p-5 min-h-[112px] flex flex-col items-center justify-center text-center gap-2.5 hover:border-[#27856F]/50 hover:shadow-md transition-all cursor-pointer"
-        >
-          <div className="w-11 h-11 rounded-2xl bg-[#27856F]/12 text-[#27856F] flex items-center justify-center">
-            <CalendarCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-[#172B46]">Présences</p>
-            <p className="text-xs text-[#29445F] mt-0.5 tabular-nums">
-              {monthAttendance.attendanceRatePercent}% ce mois
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('finances')}
-          className="cs-panel p-4 sm:p-5 min-h-[112px] flex flex-col items-center justify-center text-center gap-2.5 hover:border-[#F28A45]/70 hover:shadow-md transition-all cursor-pointer"
-        >
-          <div className="w-11 h-11 rounded-2xl bg-[#F28A45]/15 text-[#c85e1b] flex items-center justify-center">
-            <Wallet className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-[#172B46]">Finances</p>
-            <p
-              className={`text-xs font-semibold mt-0.5 tabular-nums ${
-                monthReport.totalOutstandingReceivables > 0 ? 'text-[#c85e1b]' : 'text-[#27856F]'
-              }`}
-            >
-              {monthReport.totalOutstandingReceivables > 0
-                ? `${formatFCFA(monthReport.totalOutstandingReceivables)} dû`
-                : 'Impayés : 0 FCFA'}
-            </p>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('prospects')}
-          className="cs-panel p-4 sm:p-5 min-h-[112px] flex flex-col items-center justify-center text-center gap-2.5 hover:border-[#29445F]/45 hover:shadow-md transition-all cursor-pointer"
-        >
-          <div className="w-11 h-11 rounded-2xl bg-[#F3F0F9] text-[#29445F] flex items-center justify-center">
-            <PhoneCall className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-[#172B46]">Prospects</p>
-            <p
-              className={`text-xs mt-0.5 tabular-nums ${
-                followUpsDue.length > 0 ? 'font-bold text-[#c85e1b]' : 'text-[#29445F]'
-              }`}
-            >
-              {followUpsDue.length > 0
-                ? `${followUpsDue.length} relance(s)`
-                : `${prospects.length} dossier(s)`}
-            </p>
-          </div>
-        </button>
-      </section>
-
-      {/* Main 2-Column Workspace: Priorities & Operations */}
+      {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Actionable Agenda */}
+        {/* Left: Clear To-Do List */}
         <SectionCard
-          title="À traiter aujourd’hui"
-          icon={<BellRing className="w-4 h-4" />}
+          title="À faire aujourd’hui"
+          icon={<CalendarCheck className="w-4 h-4" />}
           className="lg:col-span-7"
           noPadding
           action={
             <button
               type="button"
               onClick={handleSyncBilling}
-              className="text-xs font-semibold text-[#29445F] hover:text-[#172B46] hover:underline cursor-pointer min-h-[44px] px-1"
+              className="cs-btn-secondary min-h-[36px] px-3 text-xs gap-1.5"
             >
-              Actualiser les échéances
+              <RefreshCw className="w-3.5 h-3.5" />
+              Actualiser
             </button>
           }
         >
-          {!hasPriorities ? (
-            <EmptyState
-              tone="success"
-              icon={<CheckCircle2 className="w-5 h-5" />}
-              title="Tout est à jour aujourd’hui"
-              description="Aucun appel en attente, absence à suivre ni retard urgent."
-            />
+          {!hasTasks ? (
+            <div className="p-4 sm:p-5">
+              <div className="rounded-xl bg-[#E6F6E8]/70 border border-[#129D20]/25 px-4 py-3.5 flex items-center gap-3.5">
+                <span className="w-10 h-10 rounded-xl bg-[#E6F6E8] text-[#129D20] inline-flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#0C5E14] leading-snug">Tout est en ordre</p>
+                  <p className="text-xs text-[#0C5E14]/85 mt-0.5 leading-relaxed">
+                    Aucun appel en attente, aucune relance ni échéance urgente aujourd’hui.
+                  </p>
+                </div>
+              </div>
+            </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-[#DFE0E1]/70">
               {unmarkedSessionsToday.map((alert) => (
                 <div
                   key={`unmarked:${alert.group.id}:${alert.date}`}
-                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F28A45]/6"
+                  className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 bg-[#FFF8EB]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#F28A45]/18 text-[#c85e1b] flex items-center justify-center shrink-0">
-                      <CalendarClock className="w-4 h-4" />
-                    </div>
+                    <span className="w-9 h-9 rounded-xl bg-[#FFF3E6] text-[#B84A00] inline-flex items-center justify-center shrink-0">
+                      <CalendarCheck className="w-4 h-4" />
+                    </span>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#172B46] truncate">
-                        Séance non pointée · {alert.group.code} ({alert.startTime}–{alert.endTime})
+                      <p className="text-sm font-semibold text-[#202A55] truncate">
+                        Appel à faire · {alert.group.code}
                       </p>
-                      <p className="text-xs text-[#29445F] tabular-nums mt-0.5">
-                        {alert.unmarkedCount} / {alert.totalStudents} élève(s) sans pointage aujourd’hui
-                        {!alert.sessionExists ? ' · À ouvrir' : ''}
+                      <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
+                        {alert.startTime}–{alert.endTime} · {alert.unmarkedCount} élève(s)
                       </p>
                     </div>
                   </div>
@@ -586,100 +581,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         ? onOpenAttendanceSession(alert.date, alert.group.id)
                         : onNavigate('presences')
                     }
-                    className="cs-btn-primary min-h-[44px] px-4 text-xs shrink-0 self-start sm:self-center"
+                    className="cs-btn-primary min-h-[44px] px-4 text-xs shrink-0"
                   >
-                    Faire l’appel
+                    Pointer
                   </button>
                 </div>
               ))}
 
-              {recentAbsences.slice(0, 3).map((abs) => {
-                const isUnjust = abs.attendance.status === 'absent_non_justifie';
-                const absMsg = `Bonjour ${abs.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : ${abs.student.firstName} ${abs.student.lastName} a été noté(e) absent(e) le ${formatDateFr(abs.attendance.date)}${abs.group ? ` (${abs.group.code})` : ''}. Tout va bien ?`;
-                const waAbs = buildWhatsAppUrl(abs.student.guardianPhone, absMsg);
-                return (
-                  <div
-                    key={`abs:${abs.attendance.id}`}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                          isUnjust ? 'bg-rose-50 text-rose-700' : 'bg-[#EEF4F8] text-[#29445F]'
-                        }`}
-                      >
-                        <UserX className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#172B46] truncate">
-                          {isUnjust ? 'Absence non justifiée' : 'Absence justifiée'} · {abs.student.firstName}{' '}
-                          {abs.student.lastName}
-                        </p>
-                        <p className="text-xs text-[#29445F] tabular-nums mt-0.5">
-                          {abs.group?.code || 'Groupe'} · {formatDateFr(abs.attendance.date)} · {abs.student.guardianPhone}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0 pl-12 sm:pl-0">
-                      {waAbs && (
-                        <a
-                          href={waAbs}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#27856F] hover:bg-[#27856F]/15"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          WhatsApp
-                        </a>
-                      )}
-                      {onOpenStudentDossier && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenStudentDossier(abs.student.id, 'chronologie')}
-                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
-                        >
-                          Dossier
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
               {approachingRows.slice(0, 3).map((row) => {
                 const waHref = buildWhatsAppUrl(row.student.guardianPhone, buildPreDueMessage(row));
-                const initials =
-                  `${row.student.firstName.charAt(0)}${row.student.lastName.charAt(0)}`.toUpperCase();
                 return (
                   <div
                     key={row.invoice.id}
-                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-[#F28A45]/15 text-[#c85e1b] flex items-center justify-center text-xs font-extrabold shrink-0">
-                        {initials}
-                      </div>
+                      <span className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#063199] inline-flex items-center justify-center shrink-0">
+                        <CalendarClock className="w-4 h-4" />
+                      </span>
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#172B46] truncate">
+                        <p className="text-sm font-semibold text-[#202A55] truncate">
                           {row.student.firstName} {row.student.lastName}
                         </p>
-                        <p className="text-xs text-[#29445F] tabular-nums mt-0.5">
-                          Échéance J-{leadDays} · fin le {formatDateFr(row.invoice.cycleEndDate)} (
-                          {row.daysLeft} j)
+                        <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
+                          Échéance dans {row.daysLeft} j · {formatFCFA(row.invoice.remainingAmount)}
                         </p>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0 pl-12 sm:pl-0">
-                      <span className="text-sm font-extrabold text-[#172B46] tabular-nums mr-1">
-                        {formatFCFA(row.invoice.remainingAmount)}
-                      </span>
+                    <div className="flex items-center gap-2 shrink-0">
                       {waHref && (
                         <a
                           href={waHref}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#27856F] hover:bg-[#27856F]/15"
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs text-[#0C7516]"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                           WhatsApp
@@ -700,61 +635,114 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               })}
 
               {approachingRows.length > 3 && (
-                <div className="px-5 py-2.5 bg-slate-50/70 text-right">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
-                    }
-                    className="text-xs font-bold text-[#172B46] hover:underline cursor-pointer min-h-[36px]"
-                  >
-                    Voir les {approachingRows.length} échéances J-{leadDays} →
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
+                  }
+                  className="w-full px-4 sm:px-5 py-3 text-left text-xs font-semibold text-[#063199] hover:bg-[#F5F6F9] flex items-center justify-between cursor-pointer min-h-[44px]"
+                >
+                  <span>Voir toutes les échéances J-{leadDays} ({approachingRows.length})</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               )}
+
+              {recentAbsences.slice(0, 2).map((abs) => {
+                const absMsg = `Bonjour ${abs.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : ${abs.student.firstName} ${abs.student.lastName} était absent(e) le ${formatDateFr(abs.attendance.date)}. Tout va bien ?`;
+                const waAbs = buildWhatsAppUrl(abs.student.guardianPhone, absMsg);
+                return (
+                  <div
+                    key={`abs:${abs.attendance.id}`}
+                    className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#B42318] inline-flex items-center justify-center shrink-0">
+                        <UserX className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#202A55] truncate">
+                          Absent · {abs.student.firstName} {abs.student.lastName}
+                        </p>
+                        <p className="text-xs text-[#525B76] tabular-nums">
+                          {formatDateFr(abs.attendance.date)}
+                          {abs.group ? ` · ${abs.group.code}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {waAbs && (
+                        <a
+                          href={waAbs}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs text-[#0C7516]"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          Prévenir
+                        </a>
+                      )}
+                      {onOpenStudentDossier && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudentDossier(abs.student.id, 'chronologie')}
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs hidden sm:inline-flex"
+                        >
+                          Fiche
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
 
               {promisesDueOrOverdue.length > 0 && (
                 <button
                   type="button"
                   onClick={() => (onOpenPromises ? onOpenPromises() : onNavigate('finances'))}
-                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  className="w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F5F6F9] transition-colors cursor-pointer min-h-[56px]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#F28A45]/15 text-[#c85e1b] flex items-center justify-center shrink-0">
-                      <CalendarClock className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-[#172B46]">Promesses de paiement à suivre</p>
-                      <p className="text-xs text-[#29445F] tabular-nums">
-                        {promisesDueOrOverdue.length} promesse(s) attendue(s) ou échue(s) ·{' '}
+                    <span className="w-9 h-9 rounded-xl bg-[#FFF3E6] text-[#B84A00] inline-flex items-center justify-center shrink-0">
+                      <Wallet className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#202A55]">
+                        Promesses de paiement ({promisesDueOrOverdue.length})
+                      </p>
+                      <p className="text-xs text-[#525B76] tabular-nums">
                         {formatFCFA(
                           promisesDueOrOverdue.reduce((acc, p) => acc + p.promisedAmount, 0)
-                        )}
+                        )}{' '}
+                        attendus
                       </p>
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-[#29445F] shrink-0" />
+                  <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0" />
                 </button>
               )}
 
-              {(lateStudents.length > 0 || suspendedStudents.length > 0) && (
+              {(lateCount > 0 || suspendedCount > 0) && (
                 <button
                   type="button"
-                  onClick={() => onNavigate('finances')}
-                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  onClick={() => (onOpenUnpaid ? onOpenUnpaid() : onNavigate('finances'))}
+                  className="w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F5F6F9] transition-colors cursor-pointer min-h-[56px]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
-                      <BellRing className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-[#172B46]">Retards & suspensions</p>
-                      <p className="text-xs text-[#29445F] tabular-nums">
-                        {lateStudents.length} retard(s) · {suspendedStudents.length} suspendu(s)
+                    <span className="w-9 h-9 rounded-xl bg-[#FEF2F2] text-[#B42318] inline-flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#202A55]">
+                        Retards de paiement ({lateCount})
                       </p>
+                      {suspendedCount > 0 && (
+                        <p className="text-xs text-[#525B76] tabular-nums">
+                          {suspendedCount} élève(s) suspendu(s)
+                        </p>
+                      )}
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-[#29445F] shrink-0" />
+                  <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0" />
                 </button>
               )}
 
@@ -762,97 +750,87 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('prospects')}
-                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  className="w-full text-left px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#F5F6F9] transition-colors cursor-pointer min-h-[56px]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-[#F3F0F9] text-[#29445F] flex items-center justify-center shrink-0">
+                    <span className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#063199] inline-flex items-center justify-center shrink-0">
                       <PhoneCall className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-[#172B46]">Relances prospects</p>
-                      <p className="text-xs text-[#29445F] tabular-nums">
-                        {followUpsDue.length} prospect(s) à rappeler aujourd’hui
-                      </p>
-                    </div>
+                    </span>
+                    <p className="text-sm font-semibold text-[#202A55]">
+                      Prospects à rappeler ({followUpsDue.length})
+                    </p>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-[#29445F] shrink-0" />
+                  <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0" />
                 </button>
-              )}
-
-              {upcoming7Days.length > 0 && (
-                <div className="px-5 py-3.5 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-[#172B46]">
-                      Prochains cycles (7 j) · {upcoming7Days.length} élève(s)
-                    </span>
-                    <span className="font-extrabold text-[#27856F] tabular-nums">
-                      {formatFCFA(upcoming7DaysTotal)}
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {upcoming7Days.slice(0, 3).map(({ student, nextCycle }) => (
-                      <div
-                        key={student.id}
-                        className="flex items-center justify-between text-xs text-[#29445F]"
-                      >
-                        <span className="truncate font-medium text-[#172B46]">
-                          {student.firstName} {student.lastName}
-                        </span>
-                        <span className="tabular-nums shrink-0 font-semibold text-[#27856F]">
-                          {formatDateFr(nextCycle.triggerDate)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
               )}
             </div>
           )}
         </SectionCard>
 
-        {/* Right: Upcoming Courses, Recent Expenses & Groups */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* Prochains cours (Aujourd'hui & Demain) */}
+        {/* Right: Structured Schedule, Groups & Quick Shortcuts */}
+        <div className="lg:col-span-5 space-y-4">
           <SectionCard
-            title="Prochains cours (48 h)"
+            title="Prochains cours"
             icon={<Clock className="w-4 h-4" />}
-            bodyClassName="space-y-2.5 text-xs"
+            noPadding
             action={
               <button
                 type="button"
                 onClick={() => onNavigate('groupes')}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+                className="text-xs font-semibold text-[#063199] hover:text-[#202A55] cursor-pointer min-h-[36px] px-1 inline-flex items-center gap-0.5"
               >
-                Planning <ArrowUpRight className="w-3.5 h-3.5" />
+                Tout voir
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             }
           >
             {upcomingCourses.length === 0 ? (
-              <p className="text-[#29445F]">Aucun cours prévu aujourd’hui ou demain.</p>
+              <p className="px-5 py-4 text-sm text-[#525B76]">Aucun cours prévu aujourd’hui ni demain.</p>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {upcomingCourses.slice(0, 5).map((c) => {
+              <div className="p-3 sm:p-4 space-y-2.5">
+                {upcomingCourses.slice(0, 4).map((c) => {
                   const isToday = c.date === today;
                   return (
                     <div
                       key={`${c.date}:${c.group.id}`}
-                      className="py-2.5 flex items-center justify-between gap-2"
+                      className="rounded-xl border border-[#DFE0E1]/90 bg-[#F5F6F9]/55 px-3.5 py-3 flex items-center justify-between gap-3"
                     >
-                      <div className="min-w-0">
-                        <p className="font-bold text-[#172B46] truncate">
-                          <span className="font-mono text-[#27856F] mr-1.5">{c.group.code}</span>
-                          {c.group.name}
-                        </p>
-                        <p className="text-[11px] text-[#29445F] tabular-nums">
-                          {isToday ? 'Aujourd’hui' : 'Demain'} · {c.startTime}–{c.endTime}
-                          {c.room ? ` · ${c.room}` : ''}
-                        </p>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-10 h-10 rounded-xl inline-flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                            isToday
+                              ? 'bg-[#FFF3E6] text-[#B84A00]'
+                              : 'bg-[#F0F4FD] text-[#063199]'
+                          }`}
+                        >
+                          {c.group.code}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-[#202A55] truncate">
+                              {c.group.name}
+                            </p>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                                isToday
+                                  ? 'bg-[#FFF3E6] text-[#8A3700]'
+                                  : 'bg-[#F0F4FD] text-[#063199]'
+                              }`}
+                            >
+                              {isToday ? 'Aujourd’hui' : 'Demain'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
+                            {c.startTime}–{c.endTime}
+                            {c.room ? ` · ${c.room}` : ''}
+                          </p>
+                        </div>
                       </div>
                       {isToday && onOpenAttendanceSession && (
                         <button
                           type="button"
                           onClick={() => onOpenAttendanceSession(c.date, c.group.id)}
-                          className="cs-btn-secondary min-h-[36px] px-2.5 text-[11px] shrink-0"
+                          className="cs-btn-primary min-h-[40px] px-3.5 text-xs shrink-0"
                         >
                           Appel
                         </button>
@@ -864,84 +842,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </SectionCard>
 
-          {/* Dépenses récentes */}
-          {recentExpenses.length > 0 && (
-            <SectionCard
-              title="Dépenses récentes"
-              icon={<Receipt className="w-4 h-4" />}
-              bodyClassName="space-y-2 text-xs"
-              action={
-                <button
-                  type="button"
-                  onClick={() => (onOpenExpensesTab ? onOpenExpensesTab() : onNavigate('finances'))}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
-                >
-                  Détails <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              }
-            >
-              <div className="divide-y divide-slate-100">
-                {recentExpenses.map((exp) => (
-                  <div key={exp.id} className="py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#172B46] truncate">
-                        {exp.category} · {exp.description}
-                      </p>
-                      <p className="text-[11px] text-[#29445F] tabular-nums">
-                        {formatDateFr(exp.expenseDate)} · {PAYMENT_METHOD_LABELS[exp.method]}
-                      </p>
-                    </div>
-                    <strong className="tabular-nums text-rose-700 shrink-0">
-                      -{formatFCFA(exp.amount)}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-            </SectionCard>
-          )}
-
-          {/* Groupes & Effectifs */}
           <SectionCard
             title="Groupes"
-            icon={<Users className="w-4 h-4" />}
-            bodyClassName="space-y-4"
+            icon={<Layers className="w-4 h-4" />}
             action={
               <button
                 type="button"
                 onClick={() => onNavigate('groupes')}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+                className="text-xs font-semibold text-[#063199] hover:text-[#202A55] cursor-pointer min-h-[36px] px-1 inline-flex items-center gap-0.5"
               >
-                Gérer <ArrowUpRight className="w-3.5 h-3.5" />
+                Gérer
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             }
           >
             {activeGroups.length === 0 ? (
-              <EmptyState
-                icon={<Users className="w-5 h-5" />}
-                title="Aucun groupe actif"
-                description="Créez votre premier groupe pour suivre les effectifs."
-              />
+              <p className="text-sm text-[#525B76]">Aucun groupe actif pour le moment.</p>
             ) : (
-              <div className="space-y-3.5">
-                {activeGroups.map((g) => {
+              <div className="space-y-3">
+                {activeGroups.slice(0, 5).map((g) => {
                   const count = groupStudentCount.get(g.id) || 0;
                   const pct =
                     g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
                   return (
                     <div key={g.id} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#172B46]">
-                          <span className="font-mono text-[#29445F] mr-1.5 font-bold">{g.code}</span>
-                          {g.name}
-                        </span>
-                        <span className="tabular-nums text-[#29445F] font-semibold">
-                          {count} / {g.capacity} · {pct}%
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-extrabold text-[#202A55] bg-[#F0F4FD] border border-[#5288EE]/20 rounded-md px-1.5 py-0.5 shrink-0">
+                            {g.code}
+                          </span>
+                          <span className="text-xs font-semibold text-[#202A55] truncate">
+                            {g.name}
+                          </span>
+                        </div>
+                        <span className="text-xs tabular-nums font-bold text-[#202A55] shrink-0">
+                          {count} / {g.capacity}
+                          <span className="text-[#525B76] font-medium ml-1.5">({pct}%)</span>
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="h-2 rounded-full bg-[#F5F6F9] border border-[#DFE0E1]/60 overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all ${
-                            pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'
+                            pct >= 90 ? 'bg-[#F47214]' : 'bg-[#129D20]'
                           }`}
                           style={{ width: `${pct}%` }}
                         />
@@ -951,47 +893,72 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 })}
               </div>
             )}
-
-            {activeLevelCounts.length > 0 && (
-              <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#29445F] tabular-nums">
-                <span className="font-semibold text-[#172B46]">Niveaux :</span>
-                {activeLevelCounts.map(({ level, count }) => (
-                  <span key={level}>
-                    {level} ({count})
-                  </span>
-                ))}
-              </div>
-            )}
           </SectionCard>
+
+          {/* Shortcut Cards: Dépenses & Rapports */}
+          <div className="grid grid-cols-2 gap-3">
+            {onOpenExpensesTab && (
+              <button
+                type="button"
+                onClick={onOpenExpensesTab}
+                className="cs-panel min-h-[64px] p-3.5 flex items-center justify-between gap-2 text-left hover:border-[#F47214]/60 hover:bg-[#FFF8EB]/50 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-[#FFF3E6] text-[#B84A00] inline-flex items-center justify-center shrink-0">
+                    <Receipt className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#202A55] leading-tight truncate">Dépenses</p>
+                    <p className="text-[11px] text-[#525B76] truncate">Sorties & frais</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0 hidden sm:block" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('rapports')}
+              className={`cs-panel min-h-[64px] p-3.5 flex items-center justify-between gap-2 text-left hover:border-[#5288EE]/60 hover:bg-[#F0F4FD]/50 transition-colors cursor-pointer ${
+                !onOpenExpensesTab ? 'col-span-2' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#063199] inline-flex items-center justify-center shrink-0">
+                  <BarChart3 className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#202A55] leading-tight truncate">Rapports</p>
+                  <p className="text-[11px] text-[#525B76] truncate">Bilans & exports</p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#525B76] shrink-0 hidden sm:block" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Discreet Utility Footer */}
-      <footer className="flex flex-wrap items-center justify-between gap-3 px-1 pt-1 text-xs text-[#29445F]">
-        <div className="flex items-center gap-2 tabular-nums">
-          <HardDrive className="w-3.5 h-3.5 text-[#29445F]/70 shrink-0" />
-          <span>
-            Sauvegarde :{' '}
-            {centerSettings?.lastSuccessfulBackupAt || (driveTokenActive ? 'Drive prêt' : 'Locale JSON')}
+      {/* Compact Backup Card */}
+      <footer className="cs-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#202A55] inline-flex items-center justify-center shrink-0">
+            <HardDrive className="w-4 h-4" />
           </span>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-[#202A55]">Sauvegarde des données</p>
+            <p className="text-xs text-[#525B76] tabular-nums truncate">
+              {centerSettings?.lastSuccessfulBackupAt || (driveTokenActive ? 'Google Drive prêt' : 'Locale JSON')}
+            </p>
+          </div>
         </div>
-        <div className="flex items-center gap-4">
-          <button
-            type="button"
-            disabled={backupInProgress}
-            onClick={handleQuickBackup}
-            className="font-semibold text-[#172B46] hover:underline cursor-pointer disabled:opacity-50 min-h-[36px]"
-          >
-            {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder maintenant'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('rapports')}
-            className="font-semibold text-[#172B46] hover:underline inline-flex items-center gap-0.5 cursor-pointer min-h-[36px]"
-          >
-            Rapports <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={backupInProgress}
+          onClick={handleQuickBackup}
+          className="cs-btn-secondary min-h-[40px] px-4 text-xs shrink-0 disabled:opacity-50"
+        >
+          <HardDrive className="w-3.5 h-3.5" />
+          {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder'}
+        </button>
       </footer>
     </div>
   );
