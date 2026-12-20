@@ -54,18 +54,6 @@ function normalizeTimelineSortKey(raw: string | undefined, fallback: string): st
   return cleaned.replace(' ', 'T');
 }
 
-function normalizeTimelineSortKey(raw: string | undefined, fallback: string): string {
-  const cleaned = String(raw || '').trim();
-  if (!cleaned) return fallback;
-  const withoutTz = cleaned.replace(/\s+GMT$/i, '');
-  const isoLike = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)/.exec(withoutTz);
-  if (isoLike) {
-    const timePart = isoLike[2].length === 5 ? `${isoLike[2]}:00` : isoLike[2];
-    return `${isoLike[1]}T${timePart}`;
-  }
-  return cleaned.replace(' ', 'T');
-}
-
 export function buildStudentTimeline(params: {
   student: Student;
   today: string;

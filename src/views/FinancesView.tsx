@@ -2840,14 +2840,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         (écart sur solde théorique : {formatFCFA(periodicDivergence.theoreticalDelta)}).
                       </BannerAlert>
                     )}
-                    {periodicDivergence && periodicDivergence.hasDivergence && (
-                      <BannerAlert tone="danger">
-                        <strong>Divergence post-clôture détectée</strong> (clôture figée préservée sans modification) :{' '}
-                        entrées figées +{formatFCFA(periodicDivergence.frozenInflows)} vs actuelles +{formatFCFA(periodicDivergence.liveInflows)} ·{' '}
-                        sorties figées −{formatFCFA(periodicDivergence.frozenOutflows)} vs actuelles −{formatFCFA(periodicDivergence.liveOutflows)}{' '}
-                        (écart sur solde théorique : {formatFCFA(periodicDivergence.theoreticalDelta)}).
-                      </BannerAlert>
-                    )}
                     <button
                       type="button"
                       onClick={() => {
