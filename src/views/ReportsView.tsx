@@ -20,6 +20,8 @@ import { evaluateStudentDebtStanding } from '../engine/billingEngine';
 import {
   computeCollectionRatePercent,
   computeFinancialReport,
+  computePeriodicTreasurySummary,
+  listTreasuryPeriods,
   PAYMENT_METHOD_LABELS,
 } from '../engine/financeEngine';
 import { computeAttendanceStats } from '../engine/groupEngine';
@@ -42,6 +44,7 @@ export const ReportsView: React.FC = () => {
     refunds,
     expenses,
     otherRevenues,
+    cashClosings,
     prospects,
     parentReminders,
     centerSettings,
@@ -316,6 +319,117 @@ export const ReportsView: React.FC = () => {
     );
     triggerFileDownload(`cap_savoir_depenses_recettes_${today}.csv`, csv, 'text/csv;charset=utf-8;');
     setExportMsg('Export CSV des dépenses & autres recettes téléchargé.');
+  };
+
+  const exportAttendanceCsv = () => {
+    const sessionById = new Map(sessions.map((s) => [s.id, s]));
+    const rows = attendances
+      .filter((a) => a.date >= dateStart && a.date <= dateEnd)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const csv = toCsvString(
+      ['Date', 'Groupe', 'Horaire', 'Matricule', 'Élève', 'Statut', 'Note'],
+      rows.map((a) => {
+        const st = studentById.get(a.studentId);
+        const grp = groupById.get(a.groupId);
+        const sess = sessionById.get(a.sessionId);
+        return [
+          a.date,
+          grp ? `${grp.code} — ${grp.name}` : a.groupId,
+          sess ? `${sess.startTime}-${sess.endTime}` : '',
+          st?.matricule || '',
+          st ? `${st.firstName} ${st.lastName}` : a.studentId,
+          a.status,
+          a.note || '',
+        ];
+      })
+    );
+    triggerFileDownload(`cap_savoir_presences_${dateStart}_${dateEnd}.csv`, csv, 'text/csv;charset=utf-8;');
+    setExportMsg(`Export CSV des présences (${rows.length} ligne(s)) téléchargé.`);
+  };
+
+  const exportUnpaidCsv = () => {
+    const csv = toCsvString(
+      [
+        'Matricule',
+        'Élève',
+        'Niveau',
+        'Groupe',
+        'Échéances dues',
+        'Fin cycle la plus ancienne',
+        'Solde dû (FCFA)',
+        'Situation',
+        'Tuteur',
+        'Téléphone',
+      ],
+      overduePrintRows.map((row) => [
+        row.student.matricule,
+        `${row.student.firstName} ${row.student.lastName}`,
+        row.student.level,
+        row.groupCode || row.student.groupId,
+        row.unpaidCount,
+        row.oldestDueDate || '',
+        row.totalBalanceDue,
+        row.shouldBeSuspended ? 'Suspendu' : row.isLate ? 'En retard' : 'À jour / J-5',
+        row.student.guardianName,
+        row.student.guardianPhone,
+      ])
+    );
+    triggerFileDownload(`cap_savoir_impayes_${today}.csv`, csv, 'text/csv;charset=utf-8;');
+    setExportMsg(`Export CSV des impayés (${overduePrintRows.length} élève(s)) téléchargé.`);
+  };
+
+  const exportPeriodicTreasuryCsv = () => {
+    const periods = listTreasuryPeriods({
+      currentDate: today,
+      payments,
+      otherRevenues,
+      expenses,
+      refunds,
+      cashClosings,
+    });
+    const csv = toCsvString(
+      [
+        'Période',
+        'Début',
+        'Fin',
+        'Statut',
+        'Référence clôture',
+        'Solde d’ouverture (FCFA)',
+        'Entrées encaissées (FCFA)',
+        'Sorties payées (FCFA)',
+        'Solde théorique final (FCFA)',
+        'Disponible déclaré (FCFA)',
+        'Écart (FCFA)',
+        'Justification',
+      ],
+      periods.map((period) => {
+        const summary = computePeriodicTreasurySummary({
+          period,
+          closings: cashClosings,
+          payments,
+          otherRevenues,
+          expenses,
+          refunds,
+        });
+        const cl = summary.closedRecord;
+        return [
+          period.label,
+          period.startDate,
+          period.endDate,
+          cl ? 'Clôturée' : period.endDate < today ? 'Passée non clôturée' : 'En cours',
+          cl?.reference || '',
+          cl ? cl.openingCashBalance : summary.openingBalance,
+          cl ? cl.totalInflows ?? cl.cashInflows : summary.totalInflows,
+          cl ? cl.totalOutflows ?? cl.cashOutflows : summary.totalOutflows,
+          cl ? cl.theoreticalCashBalance : summary.theoreticalClosingBalance,
+          cl ? cl.countedCashBalance : '',
+          cl ? cl.variance : '',
+          cl?.varianceJustification || '',
+        ];
+      })
+    );
+    triggerFileDownload(`cap_savoir_tresorerie_periodique_${today}.csv`, csv, 'text/csv;charset=utf-8;');
+    setExportMsg(`Export CSV de la trésorerie périodique (${periods.length} période(s)) téléchargé.`);
   };
 
   return (
@@ -691,6 +805,27 @@ export const ReportsView: React.FC = () => {
             className="cs-btn-secondary min-h-[44px] px-4 text-xs"
           >
             <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Dépenses & Recettes (CSV)
+          </button>
+          <button
+            type="button"
+            onClick={exportAttendanceCsv}
+            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Présences (CSV)
+          </button>
+          <button
+            type="button"
+            onClick={exportUnpaidCsv}
+            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Impayés (CSV)
+          </button>
+          <button
+            type="button"
+            onClick={exportPeriodicTreasuryCsv}
+            className="cs-btn-secondary min-h-[44px] px-4 text-xs"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Trésorerie périodique (CSV)
           </button>
           <button
             type="button"

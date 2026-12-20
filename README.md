@@ -37,13 +37,16 @@ npx tsc --noEmit
 # 2. Validation statique ESLint des règles Firestore
 npx eslint firestore.rules
 
-# 3. Suite de tests unitaires métier et sécurité (38 tests)
-npx tsx --test tests/engine.test.ts
+# 3. Suite de tests unitaires métier et sécurité P0-01 (ne valide PAS les règles Firestore)
+npm run test:unit
 
-# 4. Suite de tests réels sous émulateur Firestore (nécessite Java >= 21)
-npx firebase emulators:exec --only firestore --project demo-cap-savoir "npx tsx --test tests/firestore.rules.test.ts"
+# 4. Suite de tests réels sous émulateur Firestore (nécessite Java >= 21 et firebase.json)
+npm run test:rules
 
-# 5. Build de production et génération du bundle PWA
+# 5. Suite complète (tests unitaires + règles Firestore)
+npm run test:all
+
+# 6. Build de production et génération du bundle PWA
 npm run build
 ```
 

@@ -39,18 +39,53 @@ service cloud.firestore {
       return val is string && val.size() <= maxLen;
     }
 
+    function isFiniteNum(val) {
+      return (val is int || val is float) && val == val && val > -1000000000000 && val < 1000000000000;
+    }
+
     function isPositiveNum(val) {
-      return (val is int || val is float) && val > 0;
+      return isFiniteNum(val) && val > 0;
     }
 
     function isNonNegNum(val) {
-      return (val is int || val is float) && val >= 0;
+      return isFiniteNum(val) && val >= 0;
     }
 
     function isIsoDateStr(val) {
       return val is string
         && val.size() == 10
         && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function pad2(n) {
+      return n < 10 ? '0' + string(n) : string(n);
+    }
+
+    function treasuryPeriodClosingIdForDate(dateStr) {
+      let y = int(dateStr[0:4]);
+      let m = int(dateStr[5:7]);
+      let d = int(dateStr[8:10]);
+      let nextY = m == 12 ? y + 1 : y;
+      let nextM = m == 12 ? 1 : m + 1;
+      let prevY = m == 1 ? y - 1 : y;
+      let prevM = m == 1 ? 12 : m - 1;
+      return (dateStr >= '2026-09-01' && dateStr <= '2026-09-20')
+        ? 'tres_2026-09-01__2026-09-20'
+        : (d >= 21
+            ? ('tres_' + string(y) + '-' + pad2(m) + '-21__' + string(nextY) + '-' + pad2(nextM) + '-20')
+            : ('tres_' + string(prevY) + '-' + pad2(prevM) + '-21__' + string(y) + '-' + pad2(m) + '-20'));
+    }
+
+    function isTreasuryPeriodClosedSafe(dateStr) {
+      let closingDocId = treasuryPeriodClosingIdForDate(dateStr);
+      return exists(/databases/$(database)/documents/cashClosings/$(closingDocId));
+    }
+
+    // Bloque les opérations rétroactives sur une période de trésorerie globale (du 20 au 20) déjà clôturée.
+    function isTreasuryPeriodClosed(dateStr) {
+      return isIsoDateStr(dateStr)
+        && dateStr >= '2026-09-01'
+        && isTreasuryPeriodClosedSafe(dateStr);
     }
 
     // Africa/Abidjan est strictement en UTC+0 toute l'année : request.time (UTC)
@@ -310,7 +345,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(operationId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Tarifs & Historique tarifaire ---
@@ -357,7 +392,7 @@ service cloud.firestore {
       allow create: if isValidId(historyId) && isOwnerRole() && isValidRateHistory(incoming())
         && incoming().createdAt == request.time && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Élèves ---
@@ -791,7 +826,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     function isValidGroupAssignment(d) {
@@ -947,7 +982,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(correctionId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Échéances, Paiements, Affectations, Crédits, Remboursements ---
@@ -1004,7 +1039,7 @@ service cloud.firestore {
         && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
         && (!('paperReceipt' in d) || isOptStr(d.paperReceipt, 60))
-        && isNonEmptyStr(d.paymentDate, 20)
+        && isIsoDateStr(d.paymentDate)
         && isNonEmptyStr(d.paymentDateTimeAbidjan, 40)
         && d.printCount is int && d.printCount >= 1
         && d.status in ['valide', 'annule']
@@ -1020,9 +1055,13 @@ service cloud.firestore {
       allow list: if canListTenantDoc();
       allow create: if isValidId(paymentId) && isValidPayment(incoming())
         && incoming().status == 'valide'
+        && incoming().refundedAmount == 0
+        && incoming().createdBy == authEmailLower()
+        && !isTreasuryPeriodClosed(incoming().paymentDate)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
-      // Paiements immuables : seuls printCount (DUPLICATA), refundedAmount (remboursement) et statut annule via correctionRefId sont autorisés
+      // Paiements immuables : seuls printCount (DUPLICATA), refundedAmount (remboursement sur paiement valide)
+      // et statut annule via correctionRefId (réservé au propriétaire si période clôturée) sont autorisés.
       allow update: if isValidId(paymentId) && isValidPayment(incoming())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().receiptNumber == existing().receiptNumber
@@ -1031,15 +1070,17 @@ service cloud.firestore {
         && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['printCount', 'deviceId', 'updatedAt'])
             && incoming().printCount == existing().printCount + 1)
-          || (incoming().diff(existing()).affectedKeys().hasOnly(['refundedAmount', 'deviceId', 'updatedAt'])
+          || (existing().status == 'valide'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['refundedAmount', 'deviceId', 'updatedAt'])
             && incoming().refundedAmount > existing().refundedAmount
             && incoming().refundedAmount <= existing().amountCashReceived)
           || (existing().status == 'valide' && incoming().status == 'annule'
             && isNonEmptyStr(incoming().correctionRefId, 128)
+            && (!isTreasuryPeriodClosed(existing().paymentDate) || isOwnerRole())
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt']))
         )
         && canWriteWithDevice(incoming());
-      allow delete: if isValidId(paymentId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     function isValidPaymentAllocation(d) {
@@ -1061,7 +1102,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(allocationId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     function isValidStudentCredit(d) {
@@ -1104,7 +1145,7 @@ service cloud.firestore {
         && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
         && isNonEmptyStr(d.reason, 240)
-        && isNonEmptyStr(d.refundDate, 20)
+        && isIsoDateStr(d.refundDate)
         && isValidId(d.operationId)
         && isValidId(d.deviceId)
         && isNonEmptyStr(d.createdBy, 120);
@@ -1114,10 +1155,12 @@ service cloud.firestore {
       allow get: if isValidId(refundId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(refundId) && isValidRefund(incoming())
+        && incoming().createdBy == authEmailLower()
+        && !isTreasuryPeriodClosed(incoming().refundDate)
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(refundId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Dépenses, Autres recettes, Corrections financières, Clôtures de caisse ---
@@ -1131,7 +1174,7 @@ service cloud.firestore {
         && isPositiveNum(d.amount)
         && d.method in ['especes', 'wave', 'orange_money', 'mtn_momo', 'moov_money', 'virement', 'cheque']
         && (!('externalRef' in d) || isOptStr(d.externalRef, 100))
-        && isNonEmptyStr(d[dateField], 20)
+        && isIsoDateStr(d[dateField])
         && d.status in ['validee', 'annulee']
         && (!('correctionRefId' in d) || isOptStr(d.correctionRefId, 128))
         && isValidId(d.operationId)
@@ -1144,15 +1187,18 @@ service cloud.firestore {
       allow list: if canListTenantDoc();
       allow create: if isValidId(expenseId) && isValidExpenseOrRevenue(incoming(), 'expenseDate')
         && incoming().status == 'validee'
+        && incoming().createdBy == authEmailLower()
+        && !isTreasuryPeriodClosed(incoming().expenseDate)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(expenseId) && isValidExpenseOrRevenue(incoming(), 'expenseDate')
         && existing().status == 'validee' && incoming().status == 'annulee'
         && isNonEmptyStr(incoming().correctionRefId, 128)
+        && (!isTreasuryPeriodClosed(existing().expenseDate) || isOwnerRole())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if isValidId(expenseId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     match /otherRevenues/{revenueId} {
@@ -1160,15 +1206,18 @@ service cloud.firestore {
       allow list: if canListTenantDoc();
       allow create: if isValidId(revenueId) && isValidExpenseOrRevenue(incoming(), 'revenueDate')
         && incoming().status == 'validee'
+        && incoming().createdBy == authEmailLower()
+        && !isTreasuryPeriodClosed(incoming().revenueDate)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(revenueId) && isValidExpenseOrRevenue(incoming(), 'revenueDate')
         && existing().status == 'validee' && incoming().status == 'annulee'
         && isNonEmptyStr(incoming().correctionRefId, 128)
+        && (!isTreasuryPeriodClosed(existing().revenueDate) || isOwnerRole())
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'correctionRefId', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
-      allow delete: if isValidId(revenueId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     function isValidFinancialAdjustment(d) {
@@ -1179,8 +1228,8 @@ service cloud.firestore {
         && isNonEmptyStr(d.targetCollection, 60)
         && isValidId(d.targetId)
         && d.adjustmentType in ['annulation_paiement', 'annulation_depense', 'annulation_recette', 'rectification_cloture']
-        && (d.amountDelta is int || d.amountDelta is float)
-        && isNonEmptyStr(d.reason, 300)
+        && isFiniteNum(d.amountDelta)
+        && d.reason is string && d.reason.trim().size() >= 3 && d.reason.size() <= 300
         && isNonEmptyStr(d.authorEmail, 120)
         && isValidId(d.deviceId);
     }
@@ -1189,26 +1238,31 @@ service cloud.firestore {
       allow get: if isValidId(adjustmentId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(adjustmentId) && isValidFinancialAdjustment(incoming())
+        && incoming().authorEmail == authEmailLower()
+        && (incoming().adjustmentType != 'rectification_cloture' || isOwnerRole())
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(adjustmentId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
-    function isValidCashClosing(d) {
+    function isValidCashClosingBase(d) {
       return d.keys().hasAll(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'waveTotal', 'orangeTotal', 'mtnTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
-        && d.keys().hasOnly(['tenantId', 'reference', 'closingDate', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'varianceJustification', 'waveTotal', 'orangeTotal', 'mtnTotal', 'moovTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
+        && d.keys().hasOnly(['tenantId', 'reference', 'closingDate', 'closingScope', 'periodKey', 'periodStartDate', 'periodEndDate', 'totalInflows', 'totalOutflows', 'openingCashBalance', 'cashInflows', 'cashOutflows', 'theoreticalCashBalance', 'countedCashBalance', 'variance', 'varianceJustification', 'waveTotal', 'orangeTotal', 'mtnTotal', 'moovTotal', 'transferTotal', 'checkTotal', 'closedBy', 'deviceId', 'createdAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.reference, 50)
-        && isNonEmptyStr(d.closingDate, 20)
-        && (d.openingCashBalance is int || d.openingCashBalance is float)
+        && isIsoDateStr(d.closingDate)
+        && (!('closingScope' in d) || d.closingScope in ['caisse_especes', 'tresorerie_globale'])
+        && isFiniteNum(d.openingCashBalance)
         && isNonNegNum(d.cashInflows)
         && isNonNegNum(d.cashOutflows)
-        && (d.theoreticalCashBalance is int || d.theoreticalCashBalance is float)
+        && isFiniteNum(d.theoreticalCashBalance)
+        && d.theoreticalCashBalance == d.openingCashBalance + d.cashInflows - d.cashOutflows
         && isNonNegNum(d.countedCashBalance)
-        && (d.variance is int || d.variance is float)
-        && (d.variance == 0 || isNonEmptyStr(d.varianceJustification, 300))
+        && isFiniteNum(d.variance)
+        && d.variance == d.countedCashBalance - d.theoreticalCashBalance
         && (!('varianceJustification' in d) || isOptStr(d.varianceJustification, 300))
+        && (d.variance == 0 || ('varianceJustification' in d && d.varianceJustification is string && d.varianceJustification.trim().size() >= 3 && d.varianceJustification.size() <= 300))
         && isNonNegNum(d.waveTotal)
         && isNonNegNum(d.orangeTotal)
         && isNonNegNum(d.mtnTotal)
@@ -1219,14 +1273,46 @@ service cloud.firestore {
         && isValidId(d.deviceId);
     }
 
+    function isValidCashClosingScopeAndId(closingId, d) {
+      return ('closingScope' in d && d.closingScope == 'tresorerie_globale')
+        ? (
+            d.keys().hasAll(['periodKey', 'periodStartDate', 'periodEndDate', 'totalInflows', 'totalOutflows'])
+            && isIsoDateStr(d.periodStartDate)
+            && isIsoDateStr(d.periodEndDate)
+            && d.periodStartDate <= d.periodEndDate
+            && d.periodKey == d.periodStartDate + '__' + d.periodEndDate
+            && d.closingDate == d.periodEndDate
+            && closingId == 'tres_' + d.periodKey
+            && isNonNegNum(d.totalInflows)
+            && isNonNegNum(d.totalOutflows)
+            && d.totalInflows == d.cashInflows
+            && d.totalOutflows == d.cashOutflows
+          )
+        : (
+            !closingId.matches('^tres_.*')
+            && (!('periodKey' in d) || isNonEmptyStr(d.periodKey, 30))
+            && (!('periodStartDate' in d) || isIsoDateStr(d.periodStartDate))
+            && (!('periodEndDate' in d) || isIsoDateStr(d.periodEndDate))
+            && (!('totalInflows' in d) || isNonNegNum(d.totalInflows))
+            && (!('totalOutflows' in d) || isNonNegNum(d.totalOutflows))
+          );
+    }
+
+    function isValidCashClosing(d) {
+      return isValidCashClosingBase(d);
+    }
+
     match /cashClosings/{closingId} {
       allow get: if isValidId(closingId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
-      allow create: if isValidId(closingId) && isValidCashClosing(incoming())
+      allow create: if isValidId(closingId)
+        && isValidCashClosing(incoming())
+        && isValidCashClosingScopeAndId(closingId, incoming())
+        && incoming().closedBy == authEmailLower()
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(closingId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Prospects & Relances ---
@@ -1306,7 +1392,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(followUpId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Journal d'audit & Journal des sauvegardes ---
@@ -1331,7 +1417,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(logId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     function isValidBackupRecord(d) {
@@ -1409,12 +1495,15 @@ service cloud.firestore {
       allow get: if isValidId(promiseId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(promiseId) && isValidPaymentPromise(incoming())
+        && incoming().createdBy == authEmailLower()
+        && incoming().updatedBy == authEmailLower()
         && (incoming().status == 'a_venir' || isOwnerRole())
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(promiseId) && isValidPaymentPromise(incoming())
         && incoming().studentId == existing().studentId
         && incoming().createdBy == existing().createdBy
+        && incoming().updatedBy == authEmailLower()
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['promisedAmount', 'promisedDate', 'note', 'status', 'statusNote', 'updatedBy', 'deviceId', 'updatedAt'])
         && canWriteWithDevice(incoming());
@@ -1443,10 +1532,11 @@ service cloud.firestore {
       allow get: if isValidId(historyId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(historyId) && isValidPaymentPromiseHistory(incoming())
+        && incoming().changedBy == authEmailLower()
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
 
     // --- Remises individuelles (futures échéances uniquement, réservées au propriétaire) ---
@@ -1473,11 +1563,13 @@ service cloud.firestore {
       allow get: if isValidId(discountId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(discountId) && isOwnerRole() && isValidStudentDiscount(incoming())
-        && (discountId == 'disc_' + incoming().studentId || isOwnerRole())
+        && discountId == 'disc_' + incoming().studentId
+        && incoming().updatedBy == authEmailLower()
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if isValidId(discountId) && isOwnerRole() && isValidStudentDiscount(incoming())
         && incoming().studentId == existing().studentId
+        && incoming().updatedBy == authEmailLower()
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && canWriteWithDevice(incoming());
       allow delete: if isValidId(discountId) && canOwnerDeleteTenantDoc();
@@ -1504,10 +1596,11 @@ service cloud.firestore {
       allow get: if isValidId(historyId) && canGetTenantDoc();
       allow list: if canListTenantDoc();
       allow create: if isValidId(historyId) && isOwnerRole() && isValidStudentDiscountHistory(incoming())
+        && incoming().changedBy == authEmailLower()
         && incoming().createdAt == request.time
         && canWriteWithDevice(incoming());
       allow update: if false;
-      allow delete: if isValidId(historyId) && canOwnerDeleteTenantDoc();
+      allow delete: if false;
     }
   }
 }

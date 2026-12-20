@@ -18,6 +18,10 @@ import {
   Wallet,
   Percent,
   CalendarClock,
+  ShieldCheck,
+  Download,
+  FileSpreadsheet,
+  X,
 } from 'lucide-react';
 import { PageHeader } from '../components/ui/PageHeader';
 import { UnderlineTabs, SegmentedTabs } from '../components/ui/Tabs';
@@ -41,17 +45,25 @@ import {
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
+import { runConsistencyChecks, type ConsistencySeverity } from '../engine/consistencyEngine';
 import {
   computeCashReconciliationSummary,
   computeCollectionRatePercent,
   computeFinancialReport,
+  computePeriodicTreasurySummary,
+  computeTreasuryPeriodDivergence,
   distributeFundsAcrossInvoicesFifo,
+  findClosedTreasuryPeriodForDate,
   getEffectivePromiseStatus,
   getMaxRefundableAmount,
   getSuggestedOpeningCashBalance,
+  getSuggestedPeriodicOpeningBalance,
+  listTreasuryPeriods,
   PAYMENT_METHOD_LABELS,
   PAYMENT_PROMISE_STATUS_LABELS,
+  resolveTreasuryPeriodForDate,
 } from '../engine/financeEngine';
+import { toCsvString, triggerFileDownload } from '../lib/driveBackup';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   buildCashClosurePrintHtml,
@@ -69,14 +81,16 @@ import type {
   ReminderKind,
 } from '../types/domain';
 
-export type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse' | 'synthese';
+export type FinanceTab = 'encaissements' | 'echeances' | 'depenses' | 'caisse' | 'synthese' | 'coherence';
 type UnpaidFilter = 'tous' | 'a_signaler' | 'en_retard' | 'suspendus';
 
 export interface FinancesPreset {
   tab?: FinanceTab;
   unpaidFilter?: UnpaidFilter;
   studentId?: string | null;
+  focusStudentId?: string | null;
   paymentSearch?: string;
+  expenseSearch?: string;
   nonce: number;
 }
 
@@ -91,18 +105,23 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 }) => {
   const {
     user,
+    userRole,
     students,
     groups,
+    groupSeats,
     invoices,
     payments,
+    paymentAllocations,
     studentCredits,
     refunds,
     expenses,
     otherRevenues,
+    financialAdjustments,
     cashClosings,
     parentReminders,
     paymentPromises,
     paymentPromiseHistory,
+    offlineQueue,
     centerSettings,
     recordPayment,
     recordFamilyGroupedPayment,
@@ -124,6 +143,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
   const [tab, setTab] = useState<FinanceTab>('encaissements');
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
+  const [receiptFamilyBatch, setReceiptFamilyBatch] = useState<Payment[]>([]);
   const [receiptRefund, setReceiptRefund] = useState<Refund | null>(null);
   const [receiptReprint, setReceiptReprint] = useState(false);
 
@@ -150,6 +170,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [paymentSearch, setPaymentSearch] = useState('');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<PaymentMethod | 'ALL'>('ALL');
   const [unpaidFilter, setUnpaidFilter] = useState<UnpaidFilter>('tous');
+  const [unpaidSearch, setUnpaidSearch] = useState('');
+  const [focusedStudentId, setFocusedStudentId] = useState<string | null>(null);
+  const [expenseSearch, setExpenseSearch] = useState('');
   const [copiedStudentId, setCopiedStudentId] = useState<string | null>(null);
   const [copiedFamilyKey, setCopiedFamilyKey] = useState<string | null>(null);
   const [copiedBatchList, setCopiedBatchList] = useState(false);
@@ -187,10 +210,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     collection: 'payments' | 'expenses' | 'otherRevenues';
     id: string;
     label: string;
+    entryDate: string;
   } | null>(null);
   const [adjustReason, setAdjustReason] = useState('');
+  const [adjustPostClosingConfirmed, setAdjustPostClosingConfirmed] = useState(false);
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [submittingAdjust, setSubmittingAdjust] = useState(false);
+  const isOwnerAccount = userRole === 'owner';
 
   // Expense / Other Revenue form
   const [entryKind, setEntryKind] = useState<'depense' | 'recette'>('depense');
@@ -205,11 +231,18 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [submittingEntry, setSubmittingEntry] = useState(false);
   const [billingSyncMsg, setBillingSyncMsg] = useState<string | null>(null);
 
-  // Cash closing form
+  // Cash closing & Periodic Treasury state
+  const [caisseViewMode, setCaisseViewMode] = useState<'tresorerie' | 'caisse_especes'>('tresorerie');
+
+  const physicalCashClosings = useMemo(
+    () => cashClosings.filter((c) => c.closingScope !== 'tresorerie_globale'),
+    [cashClosings]
+  );
+
   const lastClosingDate = useMemo(() => {
-    if (cashClosings.length === 0) return '1970-01-01';
-    return [...cashClosings].sort((a, b) => b.closingDate.localeCompare(a.closingDate))[0].closingDate;
-  }, [cashClosings]);
+    if (physicalCashClosings.length === 0) return '1970-01-01';
+    return [...physicalCashClosings].sort((a, b) => b.closingDate.localeCompare(a.closingDate))[0].closingDate;
+  }, [physicalCashClosings]);
 
   const suggestedOpening = useMemo(() => getSuggestedOpeningCashBalance(cashClosings), [cashClosings]);
   const [closingStartDate, setClosingStartDate] = useState(lastClosingDate === '1970-01-01' ? today : lastClosingDate);
@@ -222,6 +255,60 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [closingError, setClosingError] = useState<string | null>(null);
   const [closingMsg, setClosingMsg] = useState<string | null>(null);
   const [submittingClosing, setSubmittingClosing] = useState(false);
+
+  // Periodic treasury ("du 20 au 20") state
+  const treasuryPeriods = useMemo(
+    () =>
+      listTreasuryPeriods({
+        currentDate: today,
+        payments,
+        otherRevenues,
+        expenses,
+        refunds,
+        cashClosings,
+      }),
+    [today, payments, otherRevenues, expenses, refunds, cashClosings]
+  );
+  const currentTreasuryPeriod = useMemo(() => resolveTreasuryPeriodForDate(today), [today]);
+  const [selectedTreasuryPeriodKey, setSelectedTreasuryPeriodKey] = useState<string>(
+    currentTreasuryPeriod.key
+  );
+  const selectedTreasuryPeriod = useMemo(
+    () =>
+      treasuryPeriods.find((p) => p.key === selectedTreasuryPeriodKey) || currentTreasuryPeriod,
+    [treasuryPeriods, selectedTreasuryPeriodKey, currentTreasuryPeriod]
+  );
+  const suggestedPeriodicOpening = useMemo(
+    () =>
+      getSuggestedPeriodicOpeningBalance({
+        period: selectedTreasuryPeriod,
+        closings: cashClosings,
+        payments,
+        otherRevenues,
+        expenses,
+        refunds,
+      }),
+    [selectedTreasuryPeriod, cashClosings, payments, otherRevenues, expenses, refunds]
+  );
+  const [treasuryOpeningEdited, setTreasuryOpeningEdited] = useState(false);
+  const [treasuryOpeningInput, setTreasuryOpeningInput] = useState<number>(suggestedPeriodicOpening);
+  const [treasuryDeclaredBalance, setTreasuryDeclaredBalance] = useState<number>(0);
+  const [treasuryDeclaredTouched, setTreasuryDeclaredTouched] = useState(false);
+  const [treasuryVarianceJustif, setTreasuryVarianceJustif] = useState('');
+  const [treasuryError, setTreasuryError] = useState<string | null>(null);
+  const [treasuryMsg, setTreasuryMsg] = useState<string | null>(null);
+  const [submittingTreasury, setSubmittingTreasury] = useState(false);
+
+  // Consistency control filter
+  const [consistencySeverityFilter, setConsistencySeverityFilter] = useState<'toutes' | ConsistencySeverity>('toutes');
+
+  useEffect(() => {
+    setTreasuryOpeningEdited(false);
+    setTreasuryOpeningInput(suggestedPeriodicOpening);
+    setTreasuryDeclaredTouched(false);
+    setTreasuryVarianceJustif('');
+    setTreasuryError(null);
+  }, [selectedTreasuryPeriod.key, suggestedPeriodicOpening]);
 
   useEffect(() => {
     if (!closingStartEdited) {
@@ -388,6 +475,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     if (typeof preset.paymentSearch === 'string') {
       setPaymentSearch(preset.paymentSearch);
     }
+    if (typeof preset.expenseSearch === 'string') {
+      setExpenseSearch(preset.expenseSearch);
+    }
+    if (preset.focusStudentId) {
+      setFocusedStudentId(preset.focusStudentId);
+      setUnpaidSearch('');
+    } else if (!preset.studentId) {
+      setFocusedStudentId(null);
+    }
     if (preset.studentId) {
       setTab('encaissements');
       handleSelectStudent(preset.studentId);
@@ -524,6 +620,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             : `Encaissement groupé fratrie validé (${res.payments.length} reçu(s) : ${receiptsText}).`
         );
         if (res.payments.length > 0) {
+          setReceiptFamilyBatch(res.payments);
           setReceiptPayment(res.payments[0]);
           setReceiptReprint(false);
         }
@@ -568,6 +665,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           ? `Reçu provisoire ${res.payment.receiptNumber} enregistré hors ligne (en attente serveur).`
           : `Encaissement confirmé : reçu ${res.payment.receiptNumber}.`
       );
+      setReceiptFamilyBatch([]);
       setReceiptPayment(res.payment);
       setReceiptReprint(false);
       setExternalRef('');
@@ -609,6 +707,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     }
   };
 
+  const adjustClosedPeriod = useMemo(
+    () => (adjustTarget ? findClosedTreasuryPeriodForDate(adjustTarget.entryDate, cashClosings) : null),
+    [adjustTarget, cashClosings]
+  );
+
   const handleConfirmAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustTarget || submittingAdjust) return;
@@ -619,9 +722,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         targetCollection: adjustTarget.collection,
         targetId: adjustTarget.id,
         reason: adjustReason,
+        postClosingConfirmed: adjustClosedPeriod ? adjustPostClosingConfirmed : undefined,
       });
       setAdjustTarget(null);
       setAdjustReason('');
+      setAdjustPostClosingConfirmed(false);
     } catch (err) {
       setAdjustError(err instanceof Error ? err.message : 'Erreur lors de l’écriture corrective.');
     } finally {
@@ -740,6 +845,127 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     }
   };
 
+  const periodicSummary = useMemo(
+    () =>
+      computePeriodicTreasurySummary({
+        period: selectedTreasuryPeriod,
+        openingBalanceOverride: treasuryOpeningEdited ? treasuryOpeningInput : undefined,
+        closings: cashClosings,
+        payments,
+        otherRevenues,
+        expenses,
+        refunds,
+      }),
+    [
+      selectedTreasuryPeriod,
+      treasuryOpeningEdited,
+      treasuryOpeningInput,
+      cashClosings,
+      payments,
+      otherRevenues,
+      expenses,
+      refunds,
+    ]
+  );
+
+  useEffect(() => {
+    if (!treasuryDeclaredTouched && !periodicSummary.closedRecord) {
+      setTreasuryDeclaredBalance(Math.max(0, periodicSummary.theoreticalClosingBalance));
+    }
+  }, [periodicSummary.theoreticalClosingBalance, periodicSummary.closedRecord, treasuryDeclaredTouched]);
+
+  const handleConfirmPeriodicTreasuryClosing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingTreasury || periodicSummary.closedRecord) return;
+    setTreasuryError(null);
+    setTreasuryMsg(null);
+    setSubmittingTreasury(true);
+    try {
+      const created = await createCashClosing({
+        closingDate: selectedTreasuryPeriod.endDate,
+        closingScope: 'tresorerie_globale',
+        periodKey: selectedTreasuryPeriod.key,
+        periodStartDate: selectedTreasuryPeriod.startDate,
+        periodEndDate: selectedTreasuryPeriod.endDate,
+        totalInflows: periodicSummary.totalInflows,
+        totalOutflows: periodicSummary.totalOutflows,
+        openingCashBalance: periodicSummary.openingBalance,
+        cashInflows: periodicSummary.totalInflows,
+        cashOutflows: periodicSummary.totalOutflows,
+        theoreticalCashBalance: periodicSummary.theoreticalClosingBalance,
+        countedCashBalance: treasuryDeclaredBalance,
+        varianceJustification: treasuryVarianceJustif,
+        waveTotal: 0,
+        orangeTotal: 0,
+        mtnTotal: 0,
+        moovTotal: 0,
+        transferTotal: 0,
+        checkTotal: 0,
+      });
+      setTreasuryMsg(
+        `Trésorerie ${created.reference} clôturée définitivement pour la période ${selectedTreasuryPeriod.label}.`
+      );
+      setTreasuryVarianceJustif('');
+      setTreasuryDeclaredTouched(false);
+    } catch (err) {
+      setTreasuryError(err instanceof Error ? err.message : 'Erreur lors de la clôture périodique.');
+    } finally {
+      setSubmittingTreasury(false);
+    }
+  };
+
+  const periodicDivergence = useMemo(
+    () => computeTreasuryPeriodDivergence(periodicSummary),
+    [periodicSummary]
+  );
+
+  const closedPeriodForPayDate = useMemo(
+    () => findClosedTreasuryPeriodForDate(payDate, cashClosings),
+    [payDate, cashClosings]
+  );
+
+  const closedPeriodForEntryDate = useMemo(
+    () => findClosedTreasuryPeriodForDate(entryDate, cashClosings),
+    [entryDate, cashClosings]
+  );
+
+  const consistencyReport = useMemo(
+    () =>
+      runConsistencyChecks({
+        students,
+        groups,
+        groupSeats,
+        invoices,
+        payments,
+        paymentAllocations,
+        refunds,
+        expenses,
+        otherRevenues,
+        cashClosings,
+        paymentPromises,
+        financialAdjustments,
+        offlineQueue,
+      }),
+    [
+      students,
+      groups,
+      groupSeats,
+      invoices,
+      payments,
+      paymentAllocations,
+      refunds,
+      expenses,
+      otherRevenues,
+      cashClosings,
+      paymentPromises,
+      financialAdjustments,
+      offlineQueue,
+    ]
+  );
+
+  const consistencyBadgeCount =
+    consistencyReport.criticalCount + consistencyReport.warningCount;
+
   const allUnpaidStudents = useMemo(() => {
     return students
       .map((s) => {
@@ -768,17 +994,38 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   );
 
   const filteredUnpaidStudents = useMemo(() => {
+    let base = allUnpaidStudents;
     if (unpaidFilter === 'a_signaler') {
-      return approachingStudents;
+      base = approachingStudents;
+    } else if (unpaidFilter === 'en_retard') {
+      base = allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended);
+    } else if (unpaidFilter === 'suspendus') {
+      base = allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended);
     }
-    if (unpaidFilter === 'en_retard') {
-      return allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended);
+
+    const q = unpaidSearch.trim().toLowerCase();
+    if (q) {
+      base = base.filter(({ student, standing }) => {
+        const matchStudent = `${student.firstName} ${student.lastName} ${student.matricule} ${student.guardianName} ${student.guardianPhone}`
+          .toLowerCase()
+          .includes(q);
+        const matchInvoice = standing.unpaidInvoices.some((inv) =>
+          inv.invoiceNumber.toLowerCase().includes(q)
+        );
+        return matchStudent || matchInvoice;
+      });
     }
-    if (unpaidFilter === 'suspendus') {
-      return allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended);
+
+    if (focusedStudentId) {
+      const idx = base.findIndex((x) => x.student.id === focusedStudentId);
+      if (idx > 0) {
+        const target = base[idx];
+        base = [target, ...base.slice(0, idx), ...base.slice(idx + 1)];
+      }
     }
-    return allUnpaidStudents;
-  }, [allUnpaidStudents, approachingStudents, unpaidFilter]);
+
+    return base;
+  }, [allUnpaidStudents, approachingStudents, unpaidFilter, unpaidSearch, focusedStudentId]);
 
   const latestReminderByStudentId = useMemo(() => {
     const map = new Map<string, (typeof parentReminders)[number]>();
@@ -1012,8 +1259,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           { id: 'encaissements', label: 'Encaissements' },
           { id: 'echeances', label: `Impayés (${allUnpaidStudents.length})` },
           { id: 'depenses', label: 'Dépenses' },
-          { id: 'caisse', label: 'Clôture caisse' },
+          { id: 'caisse', label: 'Trésorerie & Clôtures' },
           { id: 'synthese', label: 'Synthèse' },
+          {
+            id: 'coherence',
+            label:
+              consistencyBadgeCount > 0
+                ? `Cohérence (${consistencyBadgeCount})`
+                : 'Cohérence',
+          },
         ]}
       />
 
@@ -1335,6 +1589,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   onChange={(e) => setPayDate(e.target.value)}
                   className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                 />
+                {closedPeriodForPayDate && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-700">
+                    Période clôturée ({closedPeriodForPayDate.reference}) : choisissez une date ouverte.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block font-semibold text-[#172B46] mb-1">
@@ -1508,10 +1767,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           type="button"
                           onClick={() => {
                             setReceiptRefund(null);
+                            setReceiptFamilyBatch([]);
                             setReceiptPayment(p);
                             setReceiptReprint(true);
                           }}
-                          className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+                          className="cs-btn-secondary min-h-[44px] sm:min-h-[40px] px-3 text-xs"
                         >
                           <Printer className="w-3.5 h-3.5" /> Réimprimer (Duplicata)
                         </button>
@@ -1535,13 +1795,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         {p.status === 'valide' && !p.pendingServer && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setAdjustPostClosingConfirmed(false);
+                              setAdjustError(null);
                               setAdjustTarget({
                                 collection: 'payments',
                                 id: p.id,
                                 label: `Annulation du reçu ${p.receiptNumber}`,
-                              })
-                            }
+                                entryDate: p.paymentDate,
+                              });
+                            }}
                             className="cs-btn-danger min-h-[40px] px-3 text-xs"
                           >
                             <AlertTriangle className="w-3.5 h-3.5" /> Écriture corrective
@@ -1678,24 +1941,52 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           )}
 
-          <div className="overflow-x-auto no-scrollbar pb-1">
-            <SegmentedTabs
-              value={unpaidFilter}
-              onChange={setUnpaidFilter}
-              tabs={[
-                { id: 'tous', label: `Tous (${allUnpaidStudents.length})` },
-                { id: 'a_signaler', label: `À signaler J-${leadDays} (${approachingStudents.length})` },
-                {
-                  id: 'en_retard',
-                  label: `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
-                },
-                {
-                  id: 'suspendus',
-                  label: `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
-                },
-              ]}
-            />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="overflow-x-auto no-scrollbar pb-1">
+              <SegmentedTabs
+                value={unpaidFilter}
+                onChange={setUnpaidFilter}
+                tabs={[
+                  { id: 'tous', label: `Tous (${allUnpaidStudents.length})` },
+                  { id: 'a_signaler', label: `À signaler J-${leadDays} (${approachingStudents.length})` },
+                  {
+                    id: 'en_retard',
+                    label: `En retard (${allUnpaidStudents.filter((x) => x.standing.isLate && !x.standing.shouldBeSuspended).length})`,
+                  },
+                  {
+                    id: 'suspendus',
+                    label: `Suspendus (${allUnpaidStudents.filter((x) => x.standing.shouldBeSuspended).length})`,
+                  },
+                ]}
+              />
+            </div>
+
+            <div className="relative sm:w-64">
+              <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={unpaidSearch}
+                onChange={(e) => setUnpaidSearch(e.target.value)}
+                placeholder="Élève, matricule, n° échéance..."
+                className="cs-input w-full min-h-[44px] pl-9 pr-2.5 text-xs"
+              />
+            </div>
           </div>
+
+          {focusedStudentId && (
+            <div className="rounded-xl border border-[#F28A45]/45 bg-[#F28A45]/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#172B46]">
+                Échéance ciblée mise en avant ci-dessous.
+              </span>
+              <button
+                type="button"
+                onClick={() => setFocusedStudentId(null)}
+                className="font-bold text-[#c85e1b] hover:underline cursor-pointer"
+              >
+                Effacer la sélection
+              </button>
+            </div>
+          )}
 
           {dueOrOverduePromisesCount > 0 && (
             <div className="mb-3 rounded-xl border border-[#F28A45]/40 bg-[#F28A45]/10 px-3.5 py-2.5 flex items-center gap-2 text-xs font-semibold text-[#c85e1b]">
@@ -1716,10 +2007,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   : 'Aucun élève ne correspond à ce filtre'
               }
               action={
-                allUnpaidStudents.length > 0 && unpaidFilter !== 'tous' ? (
+                allUnpaidStudents.length > 0 && (unpaidFilter !== 'tous' || unpaidSearch) ? (
                   <button
                     type="button"
-                    onClick={() => setUnpaidFilter('tous')}
+                    onClick={() => {
+                      setUnpaidFilter('tous');
+                      setUnpaidSearch('');
+                    }}
                     className="cs-btn-secondary min-h-[44px] px-4 text-xs"
                   >
                     Afficher toutes les échéances dues
@@ -1733,6 +2027,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 const lastRem = latestReminderByStudentId.get(student.id);
                 const isRemOpen = remFormStudentId === student.id;
                 const isPromOpen = promFormStudentId === student.id;
+                const isFocused = focusedStudentId === student.id;
                 const studentPromises = promisesByStudentId.get(student.id) || [];
                 const activePromise =
                   studentPromises.find((p) => {
@@ -1750,7 +2045,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   `${(student.firstName || '').charAt(0).toUpperCase()}${(student.lastName || '').charAt(0).toUpperCase()}` ||
                   'CS';
                 return (
-                  <div key={student.id} className="py-4 first:pt-0 last:pb-0 space-y-3">
+                  <div
+                    key={student.id}
+                    className={`py-4 first:pt-0 last:pb-0 space-y-3 ${
+                      isFocused ? 'rounded-xl bg-[#F28A45]/8 ring-2 ring-[#F28A45]/55 px-3 -mx-3' : ''
+                    }`}
+                  >
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
                         <div className="w-9 h-9 rounded-xl bg-[#EEF4F8] text-[#172B46] flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5">
@@ -2209,6 +2509,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   onChange={(e) => setEntryDate(e.target.value)}
                   className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
                 />
+                {closedPeriodForEntryDate && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-700">
+                    Période clôturée ({closedPeriodForEntryDate.reference}) : choisissez une date ouverte.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block font-semibold text-[#172B46] mb-1">
@@ -2243,21 +2548,66 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             className="lg:col-span-7"
             title={`Historique dépenses (${expenses.length}) & autres recettes (${otherRevenues.length})`}
             icon={<Receipt className="w-4 h-4" />}
+            bodyClassName="space-y-3"
           >
-            {expenses.length === 0 && otherRevenues.length === 0 ? (
-              <EmptyState
-                icon={<Receipt className="w-5 h-5" />}
-                title="Aucune dépense ni autre recette enregistrée"
-              />
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto text-xs">
-                {[
-                  ...expenses.map((e) => ({ ...e, kind: 'depense' as const, date: e.expenseDate })),
-                  ...otherRevenues.map((r) => ({ ...r, kind: 'recette' as const, date: r.revenueDate })),
-                ]
-                  .sort((a, b) => b.date.localeCompare(a.date))
-                  .map((row) => (
-                    <div key={row.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+            {(expenses.length > 0 || otherRevenues.length > 0) && (
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#29445F]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={expenseSearch}
+                    onChange={(e) => setExpenseSearch(e.target.value)}
+                    placeholder="Filtrer par référence (DEP-/REC-), catégorie ou description..."
+                    className="cs-input w-full min-h-[44px] pl-9 pr-3 text-xs"
+                  />
+                </div>
+                {expenseSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setExpenseSearch('')}
+                    className="cs-btn-secondary min-h-[44px] px-3 text-xs shrink-0"
+                    aria-label="Effacer le filtre"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
+            {(() => {
+              const q = expenseSearch.trim().toLowerCase();
+              const combinedRows = [
+                ...expenses.map((e) => ({ ...e, kind: 'depense' as const, date: e.expenseDate })),
+                ...otherRevenues.map((r) => ({ ...r, kind: 'recette' as const, date: r.revenueDate })),
+              ]
+                .filter((row) => {
+                  if (!q) return true;
+                  return `${row.reference} ${row.category} ${row.description} ${row.externalRef || ''}`
+                    .toLowerCase()
+                    .includes(q);
+                })
+                .sort((a, b) => b.date.localeCompare(a.date));
+
+              if (combinedRows.length === 0) {
+                return (
+                  <EmptyState
+                    icon={<Receipt className="w-5 h-5" />}
+                    title={
+                      expenses.length === 0 && otherRevenues.length === 0
+                        ? 'Aucune dépense ni autre recette enregistrée'
+                        : 'Aucune opération ne correspond à ce filtre'
+                    }
+                  />
+                );
+              }
+
+              return (
+                <div className="divide-y divide-slate-100 max-h-[480px] overflow-y-auto text-xs">
+                  {combinedRows.map((row) => (
+                    <div
+                      key={row.id}
+                      className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3"
+                    >
                       <div className="min-w-0">
                         <p className="font-semibold text-[#172B46]">
                           <span className="font-mono text-[#29445F]">{row.reference}</span> · {row.category} — {row.description}
@@ -2268,7 +2618,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                           {row.status === 'annulee' ? ' · ANNULÉE' : ''}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                         <span
                           className={`font-bold tabular-nums ${
                             row.status === 'annulee'
@@ -2284,14 +2634,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         {row.status === 'validee' && !row.pendingServer && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setAdjustPostClosingConfirmed(false);
+                              setAdjustError(null);
                               setAdjustTarget({
                                 collection: row.kind === 'depense' ? 'expenses' : 'otherRevenues',
                                 id: row.id,
                                 label: `Annulation ${row.reference}`,
-                              })
-                            }
-                            className="min-h-[36px] px-2 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                                entryDate: row.date,
+                              });
+                            }}
+                            className="min-h-[40px] px-2.5 text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
                           >
                             Corriger
                           </button>
@@ -2299,252 +2652,618 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                       </div>
                     </div>
                   ))}
-              </div>
-            )}
+                </div>
+              );
+            })()}
           </SectionCard>
         </div>
       )}
 
-      {/* TAB 4: Rapprochement & Clôture de caisse */}
+      {/* TAB 4: Trésorerie périodique (du 20 au 20) & Clôtures */}
       {tab === 'caisse' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form onSubmit={handleConfirmCashClosing} className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#172B46]" />
-              <h2 className="text-base font-bold text-[#172B46]">
-                Rapprochement et clôture de caisse (immuable)
-              </h2>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Du</label>
-                <input
-                  type="date"
-                  value={closingStartDate}
-                  onChange={(e) => {
-                    setClosingStartEdited(true);
-                    setClosingStartDate(e.target.value);
-                  }}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#172B46] mb-1">Au (date clôture)</label>
-                <input
-                  type="date"
-                  value={closingEndDate}
-                  onChange={(e) => setClosingEndDate(e.target.value)}
-                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                />
-              </div>
-            </div>
-
-            <div className="cs-info-box p-4 space-y-2">
-              <p className="font-bold text-[#172B46]">Caisse Espèces physique</p>
-              <div className="flex justify-between items-center gap-2">
-                <span className="text-[#172B46]">Solde d’ouverture espèces</span>
-                <input
-                  type="number"
-                  value={openingCash}
-                  onChange={(e) => {
-                    setOpeningCashEdited(true);
-                    setOpeningCash(Number(e.target.value));
-                  }}
-                  className="cs-input w-32 min-h-[40px] px-2 text-right font-semibold tabular-nums"
-                />
-              </div>
-              <div className="flex justify-between text-[#27856F]">
-                <span>+ Entrées espèces</span>
-                <strong className="tabular-nums">{formatFCFA(cashSummary.cashInflows)}</strong>
-              </div>
-              <div className="flex justify-between text-rose-700">
-                <span>- Sorties espèces (dépenses & remboursements)</span>
-                <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
-              </div>
-              <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
-                <span>Solde théorique espèces</span>
-                <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
-              </div>
-            </div>
-
-            <div className="cs-lavender-box p-4 space-y-1.5">
-              <p className="font-bold text-[#172B46] mb-1">
-                Canaux électroniques & bancaires (hors caisse espèces)
-              </p>
-              <div className="flex justify-between text-[#172B46]">
-                <span>Wave</span>
-                <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.waveTotal)}</span>
-              </div>
-              <div className="flex justify-between text-[#172B46]">
-                <span>Orange Money</span>
-                <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.orangeTotal)}</span>
-              </div>
-              <div className="flex justify-between text-[#172B46]">
-                <span>MTN Mobile Money</span>
-                <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.mtnTotal)}</span>
-              </div>
-              <div className="flex justify-between text-[#172B46]">
-                <span>Moov Money</span>
-                <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.moovTotal)}</span>
-              </div>
-              <div className="flex justify-between text-[#172B46]">
-                <span>Virement / Chèque</span>
-                <span className="tabular-nums font-semibold">
-                  {formatFCFA(cashSummary.transferTotal + cashSummary.checkTotal)}
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-[#172B46] mb-1">
-                Montant réel compté en caisse espèces (FCFA) *
-              </label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={countedCash}
-                onChange={(e) => setCountedCash(Number(e.target.value))}
-                className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
-              />
-            </div>
-
-            <div className="cs-inset flex items-center justify-between px-4 py-3">
-              <span className="font-semibold text-[#172B46]">Écart constaté</span>
-              <span
-                className={`text-sm font-bold tabular-nums ${
-                  countedCash - cashSummary.theoreticalCashBalance === 0
-                    ? 'text-[#27856F]'
-                    : 'text-rose-700'
-                }`}
-              >
-                {formatFCFA(countedCash - cashSummary.theoreticalCashBalance)}
-              </span>
-            </div>
-
-            {countedCash - cashSummary.theoreticalCashBalance !== 0 && (
-              <div>
-                <label className="block font-semibold text-rose-800 mb-1">
-                  Justification obligatoire de l’écart *
-                </label>
-                <textarea
-                  rows={2}
-                  required
-                  value={varianceJustif}
-                  onChange={(e) => setVarianceJustif(e.target.value)}
-                  placeholder="Expliquez la cause de l'écart avant clôture..."
-                  className="cs-input w-full border-rose-300 bg-white p-3 text-sm"
-                />
-              </div>
-            )}
-
-            {closingError && <BannerAlert tone="danger">{closingError}</BannerAlert>}
-            {closingMsg && <BannerAlert tone="success">{closingMsg}</BannerAlert>}
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <SegmentedTabs
+              value={caisseViewMode}
+              onChange={setCaisseViewMode}
+              tabs={[
+                { id: 'tresorerie', label: 'Trésorerie globale (du 20 au 20)' },
+                { id: 'caisse_especes', label: 'Caisse espèces (historique)' },
+              ]}
+            />
+            {caisseViewMode === 'tresorerie' && (
               <button
                 type="button"
                 onClick={() => {
-                  const html = buildCashClosurePrintHtml({
-                    centerSettings,
-                    livePreview: {
-                      dateStart: closingStartDate,
-                      dateEnd: closingEndDate,
-                      openingCashBalance: cashSummary.openingCashBalance,
-                      cashInflows: cashSummary.cashInflows,
-                      cashOutflows: cashSummary.cashOutflows,
-                      theoreticalCashBalance: cashSummary.theoreticalCashBalance,
-                      countedCashBalance: countedCash,
-                      variance: countedCash - cashSummary.theoreticalCashBalance,
-                      varianceJustification: varianceJustif.trim() || undefined,
-                      waveTotal: cashSummary.waveTotal,
-                      orangeTotal: cashSummary.orangeTotal,
-                      mtnTotal: cashSummary.mtnTotal,
-                      moovTotal: cashSummary.moovTotal,
-                      transferTotal: cashSummary.transferTotal,
-                      checkTotal: cashSummary.checkTotal,
-                      operatorEmail: user?.email || undefined,
-                    },
-                    generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                    isProvisional: true,
-                  });
-                  printHtmlViaIframe(html);
+                  const csv = toCsvString(
+                    ['Date', 'Référence', 'Nature', 'Libellé', 'Canal', 'Sens', 'Montant (FCFA)'],
+                    periodicSummary.entries.map((entry) => [
+                      entry.date,
+                      entry.reference,
+                      entry.kind,
+                      entry.label,
+                      PAYMENT_METHOD_LABELS[entry.method],
+                      entry.direction === 'entree' ? 'Entrée' : 'Sortie',
+                      entry.direction === 'entree' ? entry.amount : -entry.amount,
+                    ])
+                  );
+                  triggerFileDownload(
+                    `cap_savoir_tresorerie_${selectedTreasuryPeriod.startDate}_${selectedTreasuryPeriod.endDate}.csv`,
+                    csv,
+                    'text/csv;charset=utf-8;'
+                  );
+                  setBillingSyncMsg(
+                    `Export CSV de la période ${selectedTreasuryPeriod.label} téléchargé (${periodicSummary.entries.length} mouvement(s)).`
+                  );
                 }}
-                className="cs-btn-secondary sm:w-auto min-h-[48px] px-4 text-xs"
+                className="cs-btn-secondary min-h-[44px] px-3.5 text-xs shrink-0"
               >
-                <Printer className="w-4 h-4" /> Aperçu imprimable
+                <FileSpreadsheet className="w-4 h-4 text-[#27856F]" /> Exporter la période (CSV)
               </button>
-              <button
-                type="submit"
-                disabled={submittingClosing}
-                className="cs-btn-primary flex-1 min-h-[48px] text-sm"
-              >
-                {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
-              </button>
-            </div>
-          </form>
+            )}
+          </div>
 
-          <SectionCard
-            className="lg:col-span-6"
-            title="Clôtures de caisse archivées"
-            icon={<Receipt className="w-4 h-4" />}
-          >
-            {cashClosings.length === 0 ? (
-              <EmptyState icon={<Lock className="w-5 h-5" />} title="Aucune clôture enregistrée" />
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto text-xs">
-                {[...cashClosings]
-                  .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
-                  .map((c) => (
-                    <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
-                      <div className="flex justify-between items-center font-bold text-[#172B46]">
-                        <span className="font-mono text-[#172B46]">{c.reference}</span>
-                        <span className="tabular-nums">{formatDateFr(c.closingDate)}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {caisseViewMode === 'tresorerie' ? (
+              <form
+                onSubmit={handleConfirmPeriodicTreasuryClosing}
+                className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-[#172B46]" />
+                    <h2 className="text-base font-bold text-[#172B46]">
+                      Trésorerie globale périodique
+                    </h2>
+                  </div>
+                  <span
+                    className={`text-xs font-bold ${
+                      periodicSummary.closedRecord ? 'text-[#27856F]' : 'text-[#c85e1b]'
+                    }`}
+                  >
+                    {periodicSummary.closedRecord
+                      ? `Clôturée (${periodicSummary.closedRecord.reference})`
+                      : selectedTreasuryPeriod.endDate < today
+                        ? 'Période passée (non clôturée)'
+                        : 'Période en cours'}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">
+                    Période fixe (déterminée automatiquement : 1er–20 sept. 2026 puis du 21 au 20)
+                  </label>
+                  <select
+                    value={selectedTreasuryPeriod.key}
+                    onChange={(e) => setSelectedTreasuryPeriodKey(e.target.value)}
+                    className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#172B46]"
+                  >
+                    {treasuryPeriods.map((p) => {
+                      const isClosed = cashClosings.some(
+                        (c) => c.closingScope === 'tresorerie_globale' && c.periodKey === p.key
+                      );
+                      const isCurrent = p.key === currentTreasuryPeriod.key;
+                      return (
+                        <option key={p.key} value={p.key}>
+                          {p.label} ({formatDateFr(p.startDate)} → {formatDateFr(p.endDate)})
+                          {isCurrent ? ' · En cours' : ''}
+                          {isClosed ? ' · Clôturée' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div className="cs-info-box p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#172B46]">Solde d’ouverture</span>
+                    {periodicSummary.closedRecord ? (
+                      <strong className="tabular-nums text-[#172B46]">
+                        {formatFCFA(periodicSummary.openingBalance)}
+                      </strong>
+                    ) : (
+                      <input
+                        type="number"
+                        value={
+                          treasuryOpeningEdited
+                            ? treasuryOpeningInput
+                            : periodicSummary.openingBalance
+                        }
+                        onChange={(e) => {
+                          setTreasuryOpeningEdited(true);
+                          setTreasuryOpeningInput(Number(e.target.value));
+                        }}
+                        className="cs-input w-36 min-h-[40px] px-2.5 text-right font-bold tabular-nums bg-white"
+                      />
+                    )}
+                  </div>
+                  <div className="flex justify-between text-[#27856F]">
+                    <span>+ Total des entrées réellement encaissées</span>
+                    <strong className="tabular-nums">
+                      +{formatFCFA(
+                        periodicSummary.closedRecord?.totalInflows ?? periodicSummary.totalInflows
+                      )}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between text-rose-700">
+                    <span>− Total des sorties réellement payées</span>
+                    <strong className="tabular-nums">
+                      -{formatFCFA(
+                        periodicSummary.closedRecord?.totalOutflows ?? periodicSummary.totalOutflows
+                      )}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
+                    <span>Solde théorique final</span>
+                    <span className="tabular-nums">
+                      {formatFCFA(
+                        periodicSummary.closedRecord?.theoreticalCashBalance ??
+                          periodicSummary.theoreticalClosingBalance
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {periodicSummary.closedRecord ? (
+                  <div className="space-y-3">
+                    <div className="cs-inset p-4 space-y-2">
+                      <div className="flex justify-between">
+                        <span className="text-[#29445F]">Montant réellement disponible déclaré à la clôture</span>
+                        <strong className="tabular-nums text-[#172B46]">
+                          {formatFCFA(periodicSummary.closedRecord.countedCashBalance)}
+                        </strong>
                       </div>
-                      <div className="flex justify-between text-[#29445F] tabular-nums">
-                        <span>Théorique espèces : {formatFCFA(c.theoreticalCashBalance)}</span>
-                        <span>Compté : {formatFCFA(c.countedCashBalance)}</span>
-                      </div>
-                      <div className="flex justify-between tabular-nums">
-                        <span
-                          className={
-                            c.variance === 0 ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'
-                          }
+                      <div className="flex justify-between">
+                        <span className="text-[#29445F]">Écart constaté</span>
+                        <strong
+                          className={`tabular-nums ${
+                            periodicSummary.closedRecord.variance === 0
+                              ? 'text-[#27856F]'
+                              : 'text-rose-700'
+                          }`}
                         >
-                          Écart : {formatFCFA(c.variance)}
-                        </span>
-                        <span className="text-[#29445F]">
-                          Électronique : {formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + (c.moovTotal ?? 0) + c.transferTotal + c.checkTotal)}
-                        </span>
+                          {formatFCFA(periodicSummary.closedRecord.variance)}
+                        </strong>
                       </div>
-                      {c.varianceJustification && (
-                        <p className="text-[#29445F] pt-0.5">
-                          Justification : {c.varianceJustification}
+                      {periodicSummary.closedRecord.varianceJustification && (
+                        <p className="text-rose-800 pt-1 border-t border-slate-200/80">
+                          <strong>Justification :</strong>{' '}
+                          {periodicSummary.closedRecord.varianceJustification}
                         </p>
                       )}
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const html = buildCashClosurePrintHtml({
-                              centerSettings,
-                              closing: c,
-                              generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                              isProvisional: false,
-                            });
-                            printHtmlViaIframe(html);
-                          }}
-                          className="cs-btn-secondary min-h-[38px] px-3 text-xs"
-                        >
-                          <Printer className="w-3.5 h-3.5" /> Imprimer bordereau
-                        </button>
-                      </div>
                     </div>
-                  ))}
-              </div>
+                    {periodicDivergence && periodicDivergence.hasDivergence && (
+                      <BannerAlert tone="danger">
+                        <strong>Divergence post-clôture détectée</strong> (clôture figée préservée sans modification) :{' '}
+                        entrées figées +{formatFCFA(periodicDivergence.frozenInflows)} vs actuelles +{formatFCFA(periodicDivergence.liveInflows)} ·{' '}
+                        sorties figées −{formatFCFA(periodicDivergence.frozenOutflows)} vs actuelles −{formatFCFA(periodicDivergence.liveOutflows)}{' '}
+                        (écart sur solde théorique : {formatFCFA(periodicDivergence.theoreticalDelta)}).
+                      </BannerAlert>
+                    )}
+                    {periodicDivergence && periodicDivergence.hasDivergence && (
+                      <BannerAlert tone="danger">
+                        <strong>Divergence post-clôture détectée</strong> (clôture figée préservée sans modification) :{' '}
+                        entrées figées +{formatFCFA(periodicDivergence.frozenInflows)} vs actuelles +{formatFCFA(periodicDivergence.liveInflows)} ·{' '}
+                        sorties figées −{formatFCFA(periodicDivergence.frozenOutflows)} vs actuelles −{formatFCFA(periodicDivergence.liveOutflows)}{' '}
+                        (écart sur solde théorique : {formatFCFA(periodicDivergence.theoreticalDelta)}).
+                      </BannerAlert>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const html = buildCashClosurePrintHtml({
+                          centerSettings,
+                          closing: periodicSummary.closedRecord,
+                          generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                          isProvisional: false,
+                        });
+                        printHtmlViaIframe(html);
+                      }}
+                      className="cs-btn-secondary w-full min-h-[44px] px-4 text-xs"
+                    >
+                      <Printer className="w-4 h-4" /> Imprimer la clôture périodique
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block font-semibold text-[#172B46] mb-1">
+                        Montant réellement disponible déclaré à la clôture (FCFA) *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={treasuryDeclaredBalance}
+                        onChange={(e) => {
+                          setTreasuryDeclaredTouched(true);
+                          setTreasuryDeclaredBalance(Number(e.target.value));
+                        }}
+                        className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
+                      />
+                    </div>
+
+                    <div className="cs-inset flex items-center justify-between px-4 py-3">
+                      <span className="font-semibold text-[#172B46]">Écart constaté</span>
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          treasuryDeclaredBalance - periodicSummary.theoreticalClosingBalance === 0
+                            ? 'text-[#27856F]'
+                            : 'text-rose-700'
+                        }`}
+                      >
+                        {formatFCFA(
+                          treasuryDeclaredBalance - periodicSummary.theoreticalClosingBalance
+                        )}
+                      </span>
+                    </div>
+
+                    {treasuryDeclaredBalance - periodicSummary.theoreticalClosingBalance !== 0 && (
+                      <div>
+                        <label className="block font-semibold text-rose-800 mb-1">
+                          Justification obligatoire en cas d’écart *
+                        </label>
+                        <textarea
+                          rows={2}
+                          required
+                          value={treasuryVarianceJustif}
+                          onChange={(e) => setTreasuryVarianceJustif(e.target.value)}
+                          placeholder="Expliquez la cause de l'écart avant clôture..."
+                          className="cs-input w-full border-rose-300 bg-white p-3 text-sm"
+                        />
+                      </div>
+                    )}
+
+                    {treasuryError && <BannerAlert tone="danger">{treasuryError}</BannerAlert>}
+                    {treasuryMsg && <BannerAlert tone="success">{treasuryMsg}</BannerAlert>}
+
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const html = buildCashClosurePrintHtml({
+                            centerSettings,
+                            livePreview: {
+                              closingScope: 'tresorerie_globale',
+                              dateStart: selectedTreasuryPeriod.startDate,
+                              dateEnd: selectedTreasuryPeriod.endDate,
+                              openingCashBalance: periodicSummary.openingBalance,
+                              cashInflows: periodicSummary.totalInflows,
+                              cashOutflows: periodicSummary.totalOutflows,
+                              theoreticalCashBalance: periodicSummary.theoreticalClosingBalance,
+                              countedCashBalance: treasuryDeclaredBalance,
+                              variance:
+                                treasuryDeclaredBalance - periodicSummary.theoreticalClosingBalance,
+                              varianceJustification: treasuryVarianceJustif.trim() || undefined,
+                              waveTotal: 0,
+                              orangeTotal: 0,
+                              mtnTotal: 0,
+                              moovTotal: 0,
+                              transferTotal: 0,
+                              checkTotal: 0,
+                              operatorEmail: user?.email || undefined,
+                            },
+                            generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                            isProvisional: true,
+                          });
+                          printHtmlViaIframe(html);
+                        }}
+                        className="cs-btn-secondary sm:w-auto min-h-[48px] px-4 text-xs"
+                      >
+                        <Printer className="w-4 h-4" /> Aperçu imprimable
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={submittingTreasury}
+                        className="cs-btn-primary flex-1 min-h-[48px] text-sm"
+                      >
+                        {submittingTreasury ? 'Clôture en cours...' : 'Clôturer la période'}
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {/* Journal détaillé des mouvements de la période */}
+                <div className="pt-3 border-t border-slate-200/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-[#172B46]">
+                      Mouvements de la période ({periodicSummary.entries.length})
+                    </p>
+                    <span className="text-[11px] text-[#29445F] tabular-nums">
+                      {formatDateFr(selectedTreasuryPeriod.startDate)} →{' '}
+                      {formatDateFr(selectedTreasuryPeriod.endDate)}
+                    </span>
+                  </div>
+                  {periodicSummary.entries.length === 0 ? (
+                    <p className="text-[#29445F] cs-inset p-3">
+                      Aucune entrée ni sortie validée sur cette période.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                      {periodicSummary.entries.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#172B46] truncate">
+                              <span className="font-mono text-[#29445F]">{entry.reference}</span> ·{' '}
+                              {entry.label}
+                            </p>
+                            <p className="text-[11px] text-[#29445F] tabular-nums">
+                              {formatDateFr(entry.date)} · {PAYMENT_METHOD_LABELS[entry.method]}
+                            </p>
+                          </div>
+                          <span
+                            className={`font-bold tabular-nums shrink-0 ${
+                              entry.direction === 'entree' ? 'text-[#27856F]' : 'text-rose-700'
+                            }`}
+                          >
+                            {entry.direction === 'entree' ? '+' : '-'}
+                            {formatFCFA(entry.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleConfirmCashClosing} className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-[#172B46]" />
+                  <h2 className="text-base font-bold text-[#172B46]">
+                    Rapprochement et clôture de caisse espèces (immuable)
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-[#172B46] mb-1">Du</label>
+                    <input
+                      type="date"
+                      value={closingStartDate}
+                      onChange={(e) => {
+                        setClosingStartEdited(true);
+                        setClosingStartDate(e.target.value);
+                      }}
+                      className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#172B46] mb-1">Au (date clôture)</label>
+                    <input
+                      type="date"
+                      value={closingEndDate}
+                      onChange={(e) => setClosingEndDate(e.target.value)}
+                      className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div className="cs-info-box p-4 space-y-2">
+                  <p className="font-bold text-[#172B46]">Caisse Espèces physique</p>
+                  <div className="flex justify-between items-center gap-2">
+                    <span className="text-[#172B46]">Solde d’ouverture espèces</span>
+                    <input
+                      type="number"
+                      value={openingCash}
+                      onChange={(e) => {
+                        setOpeningCashEdited(true);
+                        setOpeningCash(Number(e.target.value));
+                      }}
+                      className="cs-input w-32 min-h-[40px] px-2 text-right font-semibold tabular-nums"
+                    />
+                  </div>
+                  <div className="flex justify-between text-[#27856F]">
+                    <span>+ Entrées espèces</span>
+                    <strong className="tabular-nums">{formatFCFA(cashSummary.cashInflows)}</strong>
+                  </div>
+                  <div className="flex justify-between text-rose-700">
+                    <span>- Sorties espèces (dépenses & remboursements)</span>
+                    <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
+                  </div>
+                  <div className="flex justify-between pt-2 border-t border-slate-200/80 text-sm font-bold text-[#172B46]">
+                    <span>Solde théorique espèces</span>
+                    <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
+                  </div>
+                </div>
+
+                <div className="cs-lavender-box p-4 space-y-1.5">
+                  <p className="font-bold text-[#172B46] mb-1">
+                    Canaux électroniques & bancaires (hors caisse espèces)
+                  </p>
+                  <div className="flex justify-between text-[#172B46]">
+                    <span>Wave</span>
+                    <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.waveTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#172B46]">
+                    <span>Orange Money</span>
+                    <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.orangeTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#172B46]">
+                    <span>MTN Mobile Money</span>
+                    <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.mtnTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#172B46]">
+                    <span>Moov Money</span>
+                    <span className="tabular-nums font-semibold">{formatFCFA(cashSummary.moovTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#172B46]">
+                    <span>Virement / Chèque</span>
+                    <span className="tabular-nums font-semibold">
+                      {formatFCFA(cashSummary.transferTotal + cashSummary.checkTotal)}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-[#172B46] mb-1">
+                    Montant réel compté en caisse espèces (FCFA) *
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={countedCash}
+                    onChange={(e) => setCountedCash(Number(e.target.value))}
+                    className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
+                  />
+                </div>
+
+                <div className="cs-inset flex items-center justify-between px-4 py-3">
+                  <span className="font-semibold text-[#172B46]">Écart constaté</span>
+                  <span
+                    className={`text-sm font-bold tabular-nums ${
+                      countedCash - cashSummary.theoreticalCashBalance === 0
+                        ? 'text-[#27856F]'
+                        : 'text-rose-700'
+                    }`}
+                  >
+                    {formatFCFA(countedCash - cashSummary.theoreticalCashBalance)}
+                  </span>
+                </div>
+
+                {countedCash - cashSummary.theoreticalCashBalance !== 0 && (
+                  <div>
+                    <label className="block font-semibold text-rose-800 mb-1">
+                      Justification obligatoire de l’écart *
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      value={varianceJustif}
+                      onChange={(e) => setVarianceJustif(e.target.value)}
+                      placeholder="Expliquez la cause de l'écart avant clôture..."
+                      className="cs-input w-full border-rose-300 bg-white p-3 text-sm"
+                    />
+                  </div>
+                )}
+
+                {closingError && <BannerAlert tone="danger">{closingError}</BannerAlert>}
+                {closingMsg && <BannerAlert tone="success">{closingMsg}</BannerAlert>}
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const html = buildCashClosurePrintHtml({
+                        centerSettings,
+                        livePreview: {
+                          dateStart: closingStartDate,
+                          dateEnd: closingEndDate,
+                          openingCashBalance: cashSummary.openingCashBalance,
+                          cashInflows: cashSummary.cashInflows,
+                          cashOutflows: cashSummary.cashOutflows,
+                          theoreticalCashBalance: cashSummary.theoreticalCashBalance,
+                          countedCashBalance: countedCash,
+                          variance: countedCash - cashSummary.theoreticalCashBalance,
+                          varianceJustification: varianceJustif.trim() || undefined,
+                          waveTotal: cashSummary.waveTotal,
+                          orangeTotal: cashSummary.orangeTotal,
+                          mtnTotal: cashSummary.mtnTotal,
+                          moovTotal: cashSummary.moovTotal,
+                          transferTotal: cashSummary.transferTotal,
+                          checkTotal: cashSummary.checkTotal,
+                          operatorEmail: user?.email || undefined,
+                        },
+                        generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                        isProvisional: true,
+                      });
+                      printHtmlViaIframe(html);
+                    }}
+                    className="cs-btn-secondary sm:w-auto min-h-[48px] px-4 text-xs"
+                  >
+                    <Printer className="w-4 h-4" /> Aperçu imprimable
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingClosing}
+                    className="cs-btn-primary flex-1 min-h-[48px] text-sm"
+                  >
+                    {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
+                  </button>
+                </div>
+              </form>
             )}
-          </SectionCard>
+
+            <SectionCard
+              className="lg:col-span-6"
+              title="Clôtures archivées"
+              icon={<Receipt className="w-4 h-4" />}
+            >
+              {cashClosings.length === 0 ? (
+                <EmptyState icon={<Lock className="w-5 h-5" />} title="Aucune clôture enregistrée" />
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[580px] overflow-y-auto text-xs">
+                  {[...cashClosings]
+                    .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
+                    .map((c) => {
+                      const isGlobal = c.closingScope === 'tresorerie_globale';
+                      return (
+                        <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
+                          <div className="flex flex-wrap justify-between items-center gap-2 font-bold text-[#172B46]">
+                            <span className="font-mono text-[#172B46]">
+                              {c.reference}{' '}
+                              <span className="font-sans text-[11px] font-semibold text-[#29445F]">
+                                · {isGlobal ? 'Trésorerie globale (période fixe)' : 'Caisse espèces'}
+                              </span>
+                            </span>
+                            <span className="tabular-nums">
+                              {isGlobal && c.periodStartDate && c.periodEndDate
+                                ? `${formatDateFr(c.periodStartDate)} → ${formatDateFr(c.periodEndDate)}`
+                                : formatDateFr(c.closingDate)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[#29445F] tabular-nums">
+                            <span>Théorique : {formatFCFA(c.theoreticalCashBalance)}</span>
+                            <span>
+                              {isGlobal ? 'Disponible déclaré' : 'Compté'} : {formatFCFA(c.countedCashBalance)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between tabular-nums">
+                            <span
+                              className={
+                                c.variance === 0 ? 'text-[#27856F] font-semibold' : 'text-rose-700 font-semibold'
+                              }
+                            >
+                              Écart : {formatFCFA(c.variance)}
+                            </span>
+                            <span className="text-[#29445F]">
+                              {isGlobal
+                                ? `Entrées +${formatFCFA(c.totalInflows ?? c.cashInflows)} · Sorties -${formatFCFA(c.totalOutflows ?? c.cashOutflows)}`
+                                : `Électronique : ${formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + (c.moovTotal ?? 0) + c.transferTotal + c.checkTotal)}`}
+                            </span>
+                          </div>
+                          {c.varianceJustification && (
+                            <p className="text-[#29445F] pt-0.5">
+                              Justification : {c.varianceJustification}
+                            </p>
+                          )}
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const html = buildCashClosurePrintHtml({
+                                  centerSettings,
+                                  closing: c,
+                                  generatedAtAbidjan: getCurrentAbidjanDateTime(),
+                                  isProvisional: false,
+                                });
+                                printHtmlViaIframe(html);
+                              }}
+                              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+                            >
+                              <Printer className="w-3.5 h-3.5" /> Imprimer bordereau
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </SectionCard>
+          </div>
         </div>
       )}
 
@@ -2685,13 +3404,131 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         </div>
       )}
 
+      {/* TAB 6: Contrôle de cohérence (lecture seule) */}
+      {tab === 'coherence' && (
+        <div className="space-y-5">
+          <BannerAlert tone="info">
+            <strong>Contrôle automatique en lecture seule :</strong> cet écran vérifie la cohérence des ventilations, échéances, places de groupes, références et opérations hors ligne sans jamais modifier les données automatiquement.
+          </BannerAlert>
+
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <StatCard
+              label="Anomalies critiques"
+              value={consistencyReport.criticalCount}
+              icon={<AlertTriangle className="w-5 h-5" />}
+              tone={consistencyReport.criticalCount > 0 ? 'danger' : 'teal'}
+            />
+            <StatCard
+              label="Avertissements"
+              value={consistencyReport.warningCount}
+              icon={<BellRing className="w-5 h-5" />}
+              tone={consistencyReport.warningCount > 0 ? 'orange' : 'navy'}
+            />
+            <StatCard
+              label="Informations"
+              value={consistencyReport.infoCount}
+              icon={<ShieldCheck className="w-5 h-5" />}
+              tone="navy"
+            />
+          </section>
+
+          <SectionCard
+            title={`Résultats du contrôle (${consistencyReport.anomalies.length})`}
+            subtitle="Vérification croisée en temps réel des données locales & Firestore"
+            icon={<ShieldCheck className="w-4 h-4" />}
+            action={
+              <SegmentedTabs
+                value={consistencySeverityFilter}
+                onChange={setConsistencySeverityFilter}
+                tabs={[
+                  { id: 'toutes', label: `Toutes (${consistencyReport.anomalies.length})` },
+                  { id: 'critique', label: `Critiques (${consistencyReport.criticalCount})` },
+                  { id: 'avertissement', label: `Avert. (${consistencyReport.warningCount})` },
+                  { id: 'info', label: `Infos (${consistencyReport.infoCount})` },
+                ]}
+              />
+            }
+          >
+            {(() => {
+              const items =
+                consistencySeverityFilter === 'toutes'
+                  ? consistencyReport.anomalies
+                  : consistencyReport.anomalies.filter(
+                      (a) => a.severity === consistencySeverityFilter
+                    );
+
+              if (items.length === 0) {
+                return (
+                  <EmptyState
+                    tone="success"
+                    icon={<CheckCircle2 className="w-6 h-6" />}
+                    title={
+                      consistencyReport.anomalies.length === 0
+                        ? 'Aucune anomalie de cohérence détectée'
+                        : 'Aucun résultat pour ce niveau de gravité'
+                    }
+                    description="Les ventilations comptables, échéances et capacités de groupes sont cohérentes."
+                  />
+                );
+              }
+
+              return (
+                <div className="divide-y divide-slate-100 text-xs">
+                  {items.map((a) => (
+                    <div
+                      key={a.id}
+                      className="py-3.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`font-bold uppercase text-[10px] tracking-wider ${
+                              a.severity === 'critique'
+                                ? 'text-rose-700'
+                                : a.severity === 'avertissement'
+                                  ? 'text-[#c85e1b]'
+                                  : 'text-[#29445F]'
+                            }`}
+                          >
+                            {a.severity}
+                          </span>
+                          <span className="text-[#29445F]/75">·</span>
+                          <span className="font-bold text-sm text-[#172B46]">{a.title}</span>
+                        </div>
+                        <p className="text-[#29445F] leading-relaxed">{a.description}</p>
+                      </div>
+                      {a.targetTab === 'finances' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (a.category === 'echeances') setTab('echeances');
+                            else if (a.category === 'ecart_cloture') setTab('caisse');
+                            else setTab('encaissements');
+                          }}
+                          className="cs-btn-secondary min-h-[40px] px-3 text-xs shrink-0"
+                        >
+                          Inspecter
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </SectionCard>
+        </div>
+      )}
+
       {/* Receipt Modal */}
       <ReceiptModal
         payment={receiptPayment}
+        siblingPayments={receiptFamilyBatch}
+        onSelectPayment={(selected) => setReceiptPayment(selected)}
         refund={receiptRefund}
         isReprint={receiptReprint}
         onClose={() => {
           setReceiptPayment(null);
+          setReceiptFamilyBatch([]);
           setReceiptRefund(null);
         }}
       />
@@ -2772,6 +3609,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         open={Boolean(adjustTarget)}
         onClose={() => {
           setAdjustTarget(null);
+          setAdjustPostClosingConfirmed(false);
           setAdjustError(null);
         }}
         title={adjustTarget ? adjustTarget.label : ''}
@@ -2783,6 +3621,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               type="button"
               onClick={() => {
                 setAdjustTarget(null);
+                setAdjustPostClosingConfirmed(false);
                 setAdjustError(null);
               }}
               className="cs-btn-secondary min-h-[44px] px-4 text-xs"
@@ -2792,8 +3631,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <button
               type="submit"
               form="adjustment-form"
-              disabled={submittingAdjust}
-              className="cs-btn min-h-[44px] bg-rose-700 hover:bg-rose-800 px-4 font-semibold text-white text-xs"
+              disabled={
+                submittingAdjust ||
+                Boolean(adjustClosedPeriod && (!isOwnerAccount || !adjustPostClosingConfirmed))
+              }
+              className="cs-btn min-h-[44px] bg-rose-700 hover:bg-rose-800 disabled:opacity-50 px-4 font-semibold text-white text-xs"
             >
               {submittingAdjust ? 'Traitement...' : 'Passer l’écriture corrective'}
             </button>
@@ -2801,16 +3643,50 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         }
       >
         <form id="adjustment-form" onSubmit={handleConfirmAdjustment} className="space-y-3 text-xs">
+          {adjustClosedPeriod && (
+            <BannerAlert tone={isOwnerAccount ? 'warning' : 'danger'}>
+              {isOwnerAccount ? (
+                <>
+                  <strong>Correction exceptionnelle post-clôture ({adjustClosedPeriod.reference}) :</strong>{' '}
+                  cette opération appartient à une période de trésorerie déjà clôturée. La clôture d’origine restera immuable, une divergence sera signalée et l’action sera journalisée dans l’audit.
+                </>
+              ) : (
+                <>
+                  <strong>Période clôturée ({adjustClosedPeriod.reference}) :</strong>{' '}
+                  seul le propriétaire peut autoriser une correction exceptionnelle sur une période déjà clôturée.
+                </>
+              )}
+            </BannerAlert>
+          )}
           <div>
-            <label className="block font-semibold text-[#172B46] mb-1">Motif obligatoire *</label>
+            <label className="block font-semibold text-[#172B46] mb-1">
+              {adjustClosedPeriod
+                ? 'Justification détaillée obligatoire (min. 10 caractères) *'
+                : 'Motif obligatoire *'}
+            </label>
             <input
               required
+              minLength={adjustClosedPeriod ? 10 : 3}
               value={adjustReason}
               onChange={(e) => setAdjustReason(e.target.value)}
               placeholder="Ex. Erreur de saisie de montant ou d'élève"
               className="cs-input w-full min-h-[44px] px-3 text-sm"
             />
           </div>
+          {adjustClosedPeriod && isOwnerAccount && (
+            <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[#172B46] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={adjustPostClosingConfirmed}
+                onChange={(e) => setAdjustPostClosingConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[#172B46]"
+              />
+              <span>
+                Je confirme cette correction exceptionnelle post-clôture en sachant que la clôture{' '}
+                <strong>{adjustClosedPeriod.reference}</strong> ne sera pas modifiée silencieusement.
+              </span>
+            </label>
+          )}
           {adjustError && <BannerAlert tone="danger">{adjustError}</BannerAlert>}
         </form>
       </ModalShell>

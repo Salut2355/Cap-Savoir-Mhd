@@ -11,13 +11,45 @@ import { BannerAlert } from './ui/BannerAlert';
 
 interface ReceiptModalProps {
   payment?: Payment | null;
+  siblingPayments?: Payment[];
+  onSelectPayment?: (payment: Payment) => void;
   refund?: Refund | null;
   isReprint?: boolean;
   onClose: () => void;
 }
 
+const PROVISIONAL_PRINT_STORAGE_KEY = 'cs_provisional_print_counts_v1';
+
+function readProvisionalPrintCount(key: string): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(PROVISIONAL_PRINT_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    return Number(parsed[key] || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function bumpProvisionalPrintCount(key: string): number {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const raw = window.localStorage.getItem(PROVISIONAL_PRINT_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    const next = Number(parsed[key] || 0) + 1;
+    parsed[key] = next;
+    window.localStorage.setItem(PROVISIONAL_PRINT_STORAGE_KEY, JSON.stringify(parsed));
+    return next;
+  } catch {
+    return 1;
+  }
+}
+
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   payment,
+  siblingPayments,
+  onSelectPayment,
   refund,
   isReprint = false,
   onClose,
@@ -37,6 +69,17 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       ? payments.find((p) => p.id === payment.id) || payment
       : payment;
 
+  const provisionalKey = livePayment?.pendingServer
+    ? livePayment.operationId || livePayment.id
+    : '';
+  const [provisionalCount, setProvisionalCount] = React.useState<number>(() =>
+    provisionalKey ? readProvisionalPrintCount(provisionalKey) : 0
+  );
+
+  React.useEffect(() => {
+    setProvisionalCount(provisionalKey ? readProvisionalPrintCount(provisionalKey) : 0);
+  }, [provisionalKey]);
+
   if (!livePayment && !refund) return null;
 
   const student = students.find((s) => s.id === (livePayment?.studentId || refund?.studentId));
@@ -48,8 +91,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     ? invoices.find((i) => i.id === livePayment.primaryInvoiceId)
     : undefined;
 
-  const showDuplicata = isReprint || (livePayment ? livePayment.printCount > 1 : false);
   const isProvisional = !!livePayment?.pendingServer;
+  const showDuplicata =
+    isReprint ||
+    (livePayment
+      ? isProvisional
+        ? provisionalCount >= 1
+        : livePayment.printCount > 1
+      : false);
 
   const receiptSummaryText = livePayment
     ? `${centerSettings?.centerName || 'CAP SAVOIR'} — Reçu ${livePayment.receiptNumber}${livePayment.paperReceipt ? ` (Cahier ${livePayment.paperReceipt})` : ''}\nÉlève : ${student ? `${student.firstName} ${student.lastName} (${student.matricule})` : ''}\nMontant versé : ${formatFCFA(livePayment.amountCashReceived)}\nMode : ${PAYMENT_METHOD_LABELS[livePayment.method]}\nDate : ${livePayment.paymentDateTimeAbidjan}${isProvisional ? '\n[PROVISOIRE — EN ATTENTE CONFIRMATION SERVEUR]' : ''}`
@@ -58,9 +107,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const whatsappUrl = buildWhatsAppUrl(student?.guardianPhone, receiptSummaryText);
 
   const handlePrint = async () => {
-    const wasDuplicate = isReprint || (livePayment ? livePayment.printCount > 1 : false);
+    const wasDuplicate =
+      isReprint ||
+      (livePayment
+        ? isProvisional
+          ? provisionalCount >= 1
+          : livePayment.printCount > 1
+        : false);
     if (livePayment && !livePayment.pendingServer) {
       await incrementPaymentPrintCount(livePayment.id).catch(() => {});
+    } else if (livePayment && provisionalKey) {
+      const nextCount = bumpProvisionalPrintCount(provisionalKey);
+      setProvisionalCount(nextCount);
     }
     const html = buildOfficialReceiptHtml({
       payment: livePayment,
@@ -133,6 +191,34 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       }
     >
       <div className="space-y-4">
+        {siblingPayments && siblingPayments.length > 1 && onSelectPayment && (
+          <div className="cs-info-box p-2.5 space-y-1.5">
+            <p className="text-[11px] font-bold text-[#172B46]">
+              Reçus de la fratrie ({siblingPayments.length} enfants) :
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {siblingPayments.map((sp) => {
+                const sib = students.find((s) => s.id === sp.studentId);
+                const active = livePayment?.id === sp.id;
+                return (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => onSelectPayment(sp)}
+                    className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                      active
+                        ? 'bg-[#172B46] text-white border-[#172B46]'
+                        : 'bg-white text-[#172B46] border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {sib ? `${sib.firstName}` : sp.receiptNumber} · {formatFCFA(sp.amountCashReceived)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {showDuplicata && (
           <div className="pointer-events-none select-none border-2 border-dashed border-[#F28A45] bg-[#F28A45]/10 rounded-xl py-2 text-center">
             <span className="text-xs font-extrabold tracking-widest text-[#172B46]">

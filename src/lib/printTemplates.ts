@@ -691,6 +691,7 @@ export interface CashClosurePrintParams {
   livePreview?: {
     dateStart: string;
     dateEnd: string;
+    closingScope?: 'caisse_especes' | 'tresorerie_globale';
     openingCashBalance: number;
     cashInflows: number;
     cashOutflows: number;
@@ -714,13 +715,26 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
   const { centerSettings, closing, livePreview, generatedAtAbidjan, isProvisional = false } = params;
   const centerName = escapeHtml(centerSettings?.centerName || 'CAP SAVOIR');
 
+  const isGlobalTreasury =
+    closing?.closingScope === 'tresorerie_globale' ||
+    livePreview?.closingScope === 'tresorerie_globale';
+
   const data = closing
     ? {
         reference: closing.reference,
-        periodLabel: `Date de clôture : ${formatDateFr(closing.closingDate)}`,
+        periodLabel:
+          closing.closingScope === 'tresorerie_globale' && closing.periodStartDate && closing.periodEndDate
+            ? `Période fixe du ${formatDateFr(closing.periodStartDate)} au ${formatDateFr(closing.periodEndDate)}`
+            : `Date de clôture : ${formatDateFr(closing.closingDate)}`,
         openingCashBalance: closing.openingCashBalance,
-        cashInflows: closing.cashInflows,
-        cashOutflows: closing.cashOutflows,
+        cashInflows:
+          closing.closingScope === 'tresorerie_globale' && typeof closing.totalInflows === 'number'
+            ? closing.totalInflows
+            : closing.cashInflows,
+        cashOutflows:
+          closing.closingScope === 'tresorerie_globale' && typeof closing.totalOutflows === 'number'
+            ? closing.totalOutflows
+            : closing.cashOutflows,
         theoreticalCashBalance: closing.theoreticalCashBalance,
         countedCashBalance: closing.countedCashBalance,
         variance: closing.variance,
@@ -764,7 +778,7 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
-  <title>Bordereau de clôture de caisse — ${escapeHtml(data.reference)}</title>
+  <title>${isGlobalTreasury ? 'Clôture de trésorerie périodique' : 'Bordereau de clôture de caisse'} — ${escapeHtml(data.reference)}</title>
   <style>
     ${BASE_PRINT_STYLES}
     .sheet { max-width: 185mm; margin: 0 auto; }
@@ -843,7 +857,7 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
   <main class="sheet">
     <header class="head">
       <div>
-        <h1>${centerName} — Bordereau de clôture de caisse</h1>
+        <h1>${centerName} — ${isGlobalTreasury ? 'Clôture de trésorerie globale (période fixe)' : 'Bordereau de clôture de caisse'}</h1>
         <p class="sub">${escapeHtml(data.periodLabel)}</p>
         <p class="sub">Opérateur : ${escapeHtml(data.operatorEmail)}</p>
       </div>
@@ -860,31 +874,31 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
     }
 
     <section class="section">
-      <div class="section-title">1. Caisse Espèces physique</div>
+      <div class="section-title">${isGlobalTreasury ? '1. Synthèse globale de trésorerie (tous modes confondus)' : '1. Caisse Espèces physique'}</div>
       <table>
         <tbody>
           <tr>
-            <td>Solde d’ouverture espèces</td>
+            <td>${isGlobalTreasury ? 'Solde d’ouverture de la période' : 'Solde d’ouverture espèces'}</td>
             <td class="right tabular bold">${escapeHtml(formatFCFA(data.openingCashBalance))}</td>
           </tr>
           <tr>
-            <td>+ Entrées espèces (écolage &amp; autres recettes)</td>
+            <td>${isGlobalTreasury ? '+ Total des entrées réellement encaissées' : '+ Entrées espèces (écolage &amp; autres recettes)'}</td>
             <td class="right tabular bold" style="color:#27856F">+${escapeHtml(formatFCFA(data.cashInflows))}</td>
           </tr>
           <tr>
-            <td>− Sorties espèces (dépenses &amp; remboursements)</td>
+            <td>${isGlobalTreasury ? '− Total des sorties réellement payées (dépenses &amp; remboursements)' : '− Sorties espèces (dépenses &amp; remboursements)'}</td>
             <td class="right tabular bold" style="color:#b91c1c">-${escapeHtml(formatFCFA(data.cashOutflows))}</td>
           </tr>
           <tr class="total-row">
-            <td>Solde théorique en caisse espèces</td>
+            <td>${isGlobalTreasury ? 'Solde théorique final de la période' : 'Solde théorique en caisse espèces'}</td>
             <td class="right tabular">${escapeHtml(formatFCFA(data.theoreticalCashBalance))}</td>
           </tr>
           <tr>
-            <td>Montant réel compté en caisse</td>
+            <td>${isGlobalTreasury ? 'Montant réellement disponible déclaré à la clôture' : 'Montant réel compté en caisse'}</td>
             <td class="right tabular bold">${escapeHtml(formatFCFA(data.countedCashBalance))}</td>
           </tr>
           <tr class="total-row">
-            <td>Écart constaté (Compté − Théorique)</td>
+            <td>Écart constaté (${isGlobalTreasury ? 'Déclaré' : 'Compté'} − Théorique)</td>
             <td class="right tabular" style="color:${varianceColor}">${escapeHtml(formatFCFA(data.variance))}</td>
           </tr>
         </tbody>
@@ -896,7 +910,10 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
       }
     </section>
 
-    <section class="section">
+    ${
+      isGlobalTreasury
+        ? ''
+        : `<section class="section">
       <div class="section-title">2. Encaissements électroniques &amp; bancaires (hors caisse espèces)</div>
       <table>
         <tbody>
@@ -930,7 +947,8 @@ export function buildCashClosurePrintHtml(params: CashClosurePrintParams): strin
           </tr>
         </tbody>
       </table>
-    </section>
+    </section>`
+    }
 
     <div class="signatures">
       <div class="sig-card">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   CalendarPlus,
@@ -38,6 +38,17 @@ import {
 type GroupsSubTab = 'groupes' | 'horaires' | 'planning' | 'fermetures';
 type PlanningFilter = 'next14' | 'last7' | 'all_upcoming';
 
+export interface GroupsPreset {
+  subTab?: GroupsSubTab;
+  highlightGroupId?: string | null;
+  nonce: number;
+}
+
+interface GroupsViewProps {
+  preset?: GroupsPreset | null;
+  onConsumePreset?: () => void;
+}
+
 const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   prevue: 'Prévue',
   realisee: 'Réalisée',
@@ -46,7 +57,7 @@ const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   deplacee: 'Déplacée',
 };
 
-export const GroupsView: React.FC = () => {
+export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset }) => {
   const {
     userRole,
     groups,
@@ -65,9 +76,19 @@ export const GroupsView: React.FC = () => {
   const window14 = useMemo(() => compute14DayPlanningWindow(today), [today]);
 
   const [subTab, setSubTab] = useState<GroupsSubTab>('groupes');
+  const [highlightedGroupId, setHighlightedGroupId] = useState<string | null>(null);
   const [planningFilter, setPlanningFilter] = useState<PlanningFilter>('next14');
   const [planningGroupFilter, setPlanningGroupFilter] = useState<string>('all');
   const [scheduleGroupFilter, setScheduleGroupFilter] = useState<string>('all');
+
+  useEffect(() => {
+    if (!preset) return;
+    setSubTab(preset.subTab || 'groupes');
+    if (preset.highlightGroupId) {
+      setHighlightedGroupId(preset.highlightGroupId);
+    }
+    onConsumePreset?.();
+  }, [preset?.nonce]);
 
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
@@ -470,8 +491,14 @@ export const GroupsView: React.FC = () => {
                 const historyCount = historyCountByGroup.get(g.id) || 0;
                 const pct = g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
 
+                const isHighlighted = highlightedGroupId === g.id;
                 return (
-                  <div key={g.id} className="cs-panel p-5 flex flex-col justify-between space-y-4">
+                  <div
+                    key={g.id}
+                    className={`cs-panel p-5 flex flex-col justify-between space-y-4 transition-all ${
+                      isHighlighted ? 'ring-2 ring-[#F28A45] border-[#F28A45]' : ''
+                    }`}
+                  >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">

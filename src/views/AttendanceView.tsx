@@ -7,6 +7,7 @@ import {
   Clock,
   History,
   Users,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { addDaysToIsoDate, formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -15,6 +16,7 @@ import {
   resolveScheduleForDate,
   resolveSessionForGroupDate,
 } from '../engine/groupEngine';
+import { toCsvString, triggerFileDownload } from '../lib/driveBackup';
 import type { AttendanceStatus, SessionStatus } from '../types/domain';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SectionCard } from '../components/ui/SectionCard';
@@ -312,17 +314,52 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
           currentGroup ? `${currentGroup.code} — ${currentGroup.name}` : 'Sélectionnez un groupe'
         } · ${formatDateFr(selectedDate)}`}
         actions={
-          canMarkSession && groupStudents.length > 0 ? (
-            <button
-              type="button"
-              disabled={markingAll}
-              onClick={handleMarkAll}
-              className="cs-btn min-h-[44px] bg-[#27856F] hover:bg-[#1f6e5b] px-4 text-xs text-white"
-            >
-              <CheckCheck className="w-4 h-4" />
-              {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
-            </button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSession && groupStudents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = toCsvString(
+                    ['Date', 'Groupe', 'Horaire', 'Matricule', 'Élève', 'Statut'],
+                    groupStudents.map((stu) => {
+                      const st = attendanceByStudentId.get(stu.id)?.status || 'non_pointe';
+                      return [
+                        activeSession.date,
+                        activeSession.groupCode,
+                        `${activeSession.startTime}-${activeSession.endTime}`,
+                        stu.matricule,
+                        `${stu.lastName.toUpperCase()} ${stu.firstName}`,
+                        STATUS_LABELS_FR[st] || st,
+                      ];
+                    })
+                  );
+                  triggerFileDownload(
+                    `cap_savoir_presence_${activeSession.groupCode}_${activeSession.date}.csv`,
+                    csv,
+                    'text/csv;charset=utf-8;'
+                  );
+                  setFeedback(
+                    `Feuille de présence ${activeSession.groupCode} du ${formatDateFr(activeSession.date)} exportée (CSV).`
+                  );
+                }}
+                className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#27856F]" />
+                Exporter (CSV)
+              </button>
+            )}
+            {canMarkSession && groupStudents.length > 0 && (
+              <button
+                type="button"
+                disabled={markingAll}
+                onClick={handleMarkAll}
+                className="cs-btn min-h-[44px] bg-[#27856F] hover:bg-[#1f6e5b] px-4 text-xs text-white"
+              >
+                <CheckCheck className="w-4 h-4" />
+                {markingAll ? 'Pointage en cours...' : `Tous présents (${groupStudents.length})`}
+              </button>
+            )}
+          </div>
         }
       />
 

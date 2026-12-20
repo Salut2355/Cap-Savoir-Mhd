@@ -11,23 +11,37 @@ import {
   MessageCircle,
   CheckCircle2,
   ChevronRight,
+  AlertTriangle,
+  UserX,
+  Clock,
+  Receipt,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
+import {
+  addDaysToIsoDate,
+  diffDaysIso,
+  formatDateFr,
+  formatFCFA,
+  getCurrentAbidjanDate,
+} from '../engine/abidjanDate';
 import {
   computeUpcomingCycleForStudent,
   evaluateStudentDebtStanding,
   isInvoiceApproachingDue,
   normalizePreBillingLeadDays,
 } from '../engine/billingEngine';
+import { runConsistencyChecks } from '../engine/consistencyEngine';
 import {
   computeCollectionRatePercent,
   computeFinancialReport,
   getEffectivePromiseStatus,
+  PAYMENT_METHOD_LABELS,
 } from '../engine/financeEngine';
 import {
   computeAttendanceStats,
+  findRecentAbsences,
   findUnmarkedSessionsForDate,
+  findUpcomingGroupCourses,
   isAbandonedProspectStage,
 } from '../engine/groupEngine';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
@@ -43,6 +57,12 @@ interface DashboardViewProps {
   onOpenApproachingSignals?: () => void;
   onOpenPromises?: () => void;
   onOpenAttendanceSession?: (date: string, groupId: string) => void;
+  onOpenStudentDossier?: (
+    studentId: string,
+    dossierTab?: 'infos' | 'finances' | 'presences' | 'chronologie'
+  ) => void;
+  onOpenConsistencyControl?: () => void;
+  onOpenExpensesTab?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -51,16 +71,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenApproachingSignals,
   onOpenPromises,
   onOpenAttendanceSession,
+  onOpenStudentDossier,
+  onOpenConsistencyControl,
+  onOpenExpensesTab,
 }) => {
   const {
     students,
     groups,
+    groupSeats,
     groupScheduleHistory,
     sessions,
     attendances,
     invoices,
     payments,
+    paymentAllocations,
     paymentPromises,
+    financialAdjustments,
+    cashClosings,
     refunds,
     expenses,
     otherRevenues,
@@ -69,6 +96,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     rateHistory,
     studentDiscounts,
     centerSettings,
+    offlineQueue,
     driveTokenActive,
     backupInProgress,
     runManualDriveBackup,
@@ -76,6 +104,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
+  const tomorrow = addDaysToIsoDate(today, 1);
   const monthStart = `${today.slice(0, 7)}-01`;
   const lateDays = centerSettings?.lateDays || 5;
   const suspensionDays = centerSettings?.suspensionDays || 15;
@@ -157,6 +186,70 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         students,
       }),
     [today, groups, groupScheduleHistory, sessions, attendances, students]
+  );
+
+  const recentAbsences = useMemo(
+    () =>
+      findRecentAbsences({
+        minDate: addDaysToIsoDate(today, -2),
+        currentDate: today,
+        attendances,
+        sessions,
+        students,
+        groups,
+      }),
+    [today, attendances, sessions, students, groups]
+  );
+
+  const upcomingCourses = useMemo(
+    () =>
+      findUpcomingGroupCourses({
+        startDate: today,
+        endDate: tomorrow,
+        groups,
+        groupScheduleHistory,
+        sessions,
+      }),
+    [today, tomorrow, groups, groupScheduleHistory, sessions]
+  );
+
+  const recentExpenses = useMemo(
+    () =>
+      [...expenses]
+        .filter((e) => e.status === 'validee')
+        .sort((a, b) => b.expenseDate.localeCompare(a.expenseDate))
+        .slice(0, 3),
+    [expenses]
+  );
+
+  const consistencyReport = useMemo(
+    () =>
+      runConsistencyChecks({
+        students,
+        groups,
+        groupSeats,
+        invoices,
+        payments,
+        paymentAllocations,
+        refunds,
+        cashClosings,
+        paymentPromises,
+        financialAdjustments,
+        offlineQueue,
+      }),
+    [
+      students,
+      groups,
+      groupSeats,
+      invoices,
+      payments,
+      paymentAllocations,
+      refunds,
+      cashClosings,
+      paymentPromises,
+      financialAdjustments,
+      offlineQueue,
+    ]
   );
 
   const followUpsDue = useMemo(
@@ -278,8 +371,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const collectionRatePct = computeCollectionRatePercent(monthReport);
+  const nonOfflineAnomaliesCount = consistencyReport.anomalies.filter(
+    (a) => a.category !== 'hors_ligne' && a.severity !== 'info'
+  ).length;
   const hasPriorities =
     unmarkedSessionsToday.length > 0 ||
+    recentAbsences.length > 0 ||
     approachingRows.length > 0 ||
     promisesDueOrOverdue.length > 0 ||
     lateStudents.length > 0 ||
@@ -332,6 +429,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           onClose={() => setActionMsg(null)}
         >
           {actionMsg}
+        </BannerAlert>
+      )}
+
+      {nonOfflineAnomaliesCount > 0 && (
+        <BannerAlert
+          tone={consistencyReport.criticalCount > 0 ? 'danger' : 'warning'}
+          action={
+            onOpenConsistencyControl ? (
+              <button
+                type="button"
+                onClick={onOpenConsistencyControl}
+                className="min-h-[36px] px-2 text-xs font-bold text-[#172B46] underline hover:no-underline cursor-pointer whitespace-nowrap"
+              >
+                Ouvrir le contrôle
+              </button>
+            ) : undefined
+          }
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <strong>Contrôle de cohérence :</strong> {nonOfflineAnomaliesCount} point(s) à vérifier en lecture seule.
+          </span>
         </BannerAlert>
       )}
 
@@ -414,11 +533,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </section>
 
-      {/* Main 2-Column Workspace: Priorities & Groups */}
+      {/* Main 2-Column Workspace: Priorities & Operations */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Actionable Agenda */}
         <SectionCard
-          title="À traiter"
+          title="À traiter aujourd’hui"
           icon={<BellRing className="w-4 h-4" />}
           className="lg:col-span-7"
           noPadding
@@ -426,7 +545,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={handleSyncBilling}
-              className="text-xs font-semibold text-[#29445F] hover:text-[#172B46] hover:underline cursor-pointer min-h-[36px] px-1"
+              className="text-xs font-semibold text-[#29445F] hover:text-[#172B46] hover:underline cursor-pointer min-h-[44px] px-1"
             >
               Actualiser les échéances
             </button>
@@ -437,7 +556,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               tone="success"
               icon={<CheckCircle2 className="w-5 h-5" />}
               title="Tout est à jour aujourd’hui"
-              description="Aucun retard de paiement ni relance urgente en attente."
+              description="Aucun appel en attente, absence à suivre ni retard urgent."
             />
           ) : (
             <div className="divide-y divide-slate-100">
@@ -467,12 +586,65 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         ? onOpenAttendanceSession(alert.date, alert.group.id)
                         : onNavigate('presences')
                     }
-                    className="cs-btn-primary min-h-[38px] px-3.5 text-xs shrink-0 self-start sm:self-center"
+                    className="cs-btn-primary min-h-[44px] px-4 text-xs shrink-0 self-start sm:self-center"
                   >
                     Faire l’appel
                   </button>
                 </div>
               ))}
+
+              {recentAbsences.slice(0, 3).map((abs) => {
+                const isUnjust = abs.attendance.status === 'absent_non_justifie';
+                const absMsg = `Bonjour ${abs.student.guardianName},\nInformation ${centerSettings?.centerName || 'CAP SAVOIR'} : ${abs.student.firstName} ${abs.student.lastName} a été noté(e) absent(e) le ${formatDateFr(abs.attendance.date)}${abs.group ? ` (${abs.group.code})` : ''}. Tout va bien ?`;
+                const waAbs = buildWhatsAppUrl(abs.student.guardianPhone, absMsg);
+                return (
+                  <div
+                    key={`abs:${abs.attendance.id}`}
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isUnjust ? 'bg-rose-50 text-rose-700' : 'bg-[#EEF4F8] text-[#29445F]'
+                        }`}
+                      >
+                        <UserX className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#172B46] truncate">
+                          {isUnjust ? 'Absence non justifiée' : 'Absence justifiée'} · {abs.student.firstName}{' '}
+                          {abs.student.lastName}
+                        </p>
+                        <p className="text-xs text-[#29445F] tabular-nums mt-0.5">
+                          {abs.group?.code || 'Groupe'} · {formatDateFr(abs.attendance.date)} · {abs.student.guardianPhone}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 pl-12 sm:pl-0">
+                      {waAbs && (
+                        <a
+                          href={waAbs}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#27856F] hover:bg-[#27856F]/15"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          WhatsApp
+                        </a>
+                      )}
+                      {onOpenStudentDossier && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudentDossier(abs.student.id, 'chronologie')}
+                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+                        >
+                          Dossier
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
 
               {approachingRows.slice(0, 3).map((row) => {
                 const waHref = buildWhatsAppUrl(row.student.guardianPhone, buildPreDueMessage(row));
@@ -507,7 +679,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           href={waHref}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="cs-btn min-h-[38px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#27856F] hover:bg-[#27856F]/15"
+                          className="cs-btn min-h-[44px] border border-[#27856F]/30 bg-[#27856F]/10 px-3 text-xs text-[#27856F] hover:bg-[#27856F]/15"
                         >
                           <MessageCircle className="w-3.5 h-3.5" />
                           WhatsApp
@@ -517,7 +689,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenPaymentForStudent(row.student.id)}
-                          className="cs-btn-cta min-h-[38px] px-3.5 text-xs"
+                          className="cs-btn-cta min-h-[44px] px-3.5 text-xs"
                         >
                           Encaisser
                         </button>
@@ -534,7 +706,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     onClick={() =>
                       onOpenApproachingSignals ? onOpenApproachingSignals() : onNavigate('finances')
                     }
-                    className="text-xs font-bold text-[#172B46] hover:underline cursor-pointer"
+                    className="text-xs font-bold text-[#172B46] hover:underline cursor-pointer min-h-[36px]"
                   >
                     Voir les {approachingRows.length} échéances J-{leadDays} →
                   </button>
@@ -545,7 +717,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => (onOpenPromises ? onOpenPromises() : onNavigate('finances'))}
-                  className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-[#F28A45]/15 text-[#c85e1b] flex items-center justify-center shrink-0">
@@ -569,7 +741,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('finances')}
-                  className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
@@ -590,7 +762,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onNavigate('prospects')}
-                  className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
+                  className="w-full text-left px-5 py-3.5 min-h-[56px] flex items-center justify-between gap-3 hover:bg-slate-50 transition cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-xl bg-[#F3F0F9] text-[#29445F] flex items-center justify-center shrink-0">
@@ -638,70 +810,160 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </SectionCard>
 
-        {/* Right: Groups & Active Levels */}
-        <SectionCard
-          title="Groupes"
-          icon={<Users className="w-4 h-4" />}
-          className="lg:col-span-5"
-          bodyClassName="space-y-4"
-          action={
-            <button
-              type="button"
-              onClick={() => onNavigate('groupes')}
-              className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+        {/* Right: Upcoming Courses, Recent Expenses & Groups */}
+        <div className="lg:col-span-5 space-y-5">
+          {/* Prochains cours (Aujourd'hui & Demain) */}
+          <SectionCard
+            title="Prochains cours (48 h)"
+            icon={<Clock className="w-4 h-4" />}
+            bodyClassName="space-y-2.5 text-xs"
+            action={
+              <button
+                type="button"
+                onClick={() => onNavigate('groupes')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+              >
+                Planning <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            }
+          >
+            {upcomingCourses.length === 0 ? (
+              <p className="text-[#29445F]">Aucun cours prévu aujourd’hui ou demain.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {upcomingCourses.slice(0, 5).map((c) => {
+                  const isToday = c.date === today;
+                  return (
+                    <div
+                      key={`${c.date}:${c.group.id}`}
+                      className="py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-[#172B46] truncate">
+                          <span className="font-mono text-[#27856F] mr-1.5">{c.group.code}</span>
+                          {c.group.name}
+                        </p>
+                        <p className="text-[11px] text-[#29445F] tabular-nums">
+                          {isToday ? 'Aujourd’hui' : 'Demain'} · {c.startTime}–{c.endTime}
+                          {c.room ? ` · ${c.room}` : ''}
+                        </p>
+                      </div>
+                      {isToday && onOpenAttendanceSession && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAttendanceSession(c.date, c.group.id)}
+                          className="cs-btn-secondary min-h-[36px] px-2.5 text-[11px] shrink-0"
+                        >
+                          Appel
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </SectionCard>
+
+          {/* Dépenses récentes */}
+          {recentExpenses.length > 0 && (
+            <SectionCard
+              title="Dépenses récentes"
+              icon={<Receipt className="w-4 h-4" />}
+              bodyClassName="space-y-2 text-xs"
+              action={
+                <button
+                  type="button"
+                  onClick={() => (onOpenExpensesTab ? onOpenExpensesTab() : onNavigate('finances'))}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+                >
+                  Détails <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              }
             >
-              Gérer <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          }
-        >
-          {activeGroups.length === 0 ? (
-            <EmptyState
-              icon={<Users className="w-5 h-5" />}
-              title="Aucun groupe actif"
-              description="Créez votre premier groupe pour suivre les effectifs."
-            />
-          ) : (
-            <div className="space-y-3.5">
-              {activeGroups.map((g) => {
-                const count = groupStudentCount.get(g.id) || 0;
-                const pct =
-                  g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
-                return (
-                  <div key={g.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[#172B46]">
-                        <span className="font-mono text-[#29445F] mr-1.5 font-bold">{g.code}</span>
-                        {g.name}
-                      </span>
-                      <span className="tabular-nums text-[#29445F] font-semibold">
-                        {count} / {g.capacity} · {pct}%
-                      </span>
+              <div className="divide-y divide-slate-100">
+                {recentExpenses.map((exp) => (
+                  <div key={exp.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#172B46] truncate">
+                        {exp.category} · {exp.description}
+                      </p>
+                      <p className="text-[11px] text-[#29445F] tabular-nums">
+                        {formatDateFr(exp.expenseDate)} · {PAYMENT_METHOD_LABELS[exp.method]}
+                      </p>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
+                    <strong className="tabular-nums text-rose-700 shrink-0">
+                      -{formatFCFA(exp.amount)}
+                    </strong>
                   </div>
-                );
-              })}
-            </div>
+                ))}
+              </div>
+            </SectionCard>
           )}
 
-          {activeLevelCounts.length > 0 && (
-            <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#29445F] tabular-nums">
-              <span className="font-semibold text-[#172B46]">Niveaux :</span>
-              {activeLevelCounts.map(({ level, count }) => (
-                <span key={level}>
-                  {level} ({count})
-                </span>
-              ))}
-            </div>
-          )}
-        </SectionCard>
+          {/* Groupes & Effectifs */}
+          <SectionCard
+            title="Groupes"
+            icon={<Users className="w-4 h-4" />}
+            bodyClassName="space-y-4"
+            action={
+              <button
+                type="button"
+                onClick={() => onNavigate('groupes')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#29445F] hover:text-[#172B46] cursor-pointer min-h-[36px] px-1"
+              >
+                Gérer <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            }
+          >
+            {activeGroups.length === 0 ? (
+              <EmptyState
+                icon={<Users className="w-5 h-5" />}
+                title="Aucun groupe actif"
+                description="Créez votre premier groupe pour suivre les effectifs."
+              />
+            ) : (
+              <div className="space-y-3.5">
+                {activeGroups.map((g) => {
+                  const count = groupStudentCount.get(g.id) || 0;
+                  const pct =
+                    g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
+                  return (
+                    <div key={g.id} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#172B46]">
+                          <span className="font-mono text-[#29445F] mr-1.5 font-bold">{g.code}</span>
+                          {g.name}
+                        </span>
+                        <span className="tabular-nums text-[#29445F] font-semibold">
+                          {count} / {g.capacity} · {pct}%
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            pct >= 90 ? 'bg-[#F28A45]' : 'bg-[#27856F]'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeLevelCounts.length > 0 && (
+              <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#29445F] tabular-nums">
+                <span className="font-semibold text-[#172B46]">Niveaux :</span>
+                {activeLevelCounts.map(({ level, count }) => (
+                  <span key={level}>
+                    {level} ({count})
+                  </span>
+                ))}
+              </div>
+            )}
+          </SectionCard>
+        </div>
       </div>
 
       {/* Discreet Utility Footer */}
@@ -718,14 +980,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             type="button"
             disabled={backupInProgress}
             onClick={handleQuickBackup}
-            className="font-semibold text-[#172B46] hover:underline cursor-pointer disabled:opacity-50"
+            className="font-semibold text-[#172B46] hover:underline cursor-pointer disabled:opacity-50 min-h-[36px]"
           >
             {backupInProgress ? 'Sauvegarde...' : 'Sauvegarder maintenant'}
           </button>
           <button
             type="button"
             onClick={() => onNavigate('rapports')}
-            className="font-semibold text-[#172B46] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+            className="font-semibold text-[#172B46] hover:underline inline-flex items-center gap-0.5 cursor-pointer min-h-[36px]"
           >
             Rapports <ArrowUpRight className="w-3.5 h-3.5" />
           </button>

@@ -72,12 +72,14 @@ export function getCycleTriggerDate(cycleEndDate: string, leadDays: number = PRE
 export function validateStudentDiscountInput(input: {
   discountType: DiscountType;
   value: number;
+  isActive?: boolean;
   effectiveFromDate: string;
   reason: string;
   referenceBaseAmount?: number;
 }): {
   discountType: DiscountType;
   value: number;
+  isActive: boolean;
   effectiveFromDate: string;
   reason: string;
 } {
@@ -100,6 +102,8 @@ export function validateStudentDiscountInput(input: {
     throw new Error('La valeur de la remise est invalide.');
   }
 
+  const enforcingActiveBounds = input.isActive !== false;
+
   if (input.discountType === 'pourcentage') {
     if (roundedVal < 1 || roundedVal > 95) {
       throw new Error('Une remise en pourcentage doit être comprise entre 1% et 95%.');
@@ -109,6 +113,7 @@ export function validateStudentDiscountInput(input: {
       throw new Error('Une remise fixe doit être comprise entre 100 FCFA et 500 000 FCFA.');
     }
     if (
+      enforcingActiveBounds &&
       typeof input.referenceBaseAmount === 'number' &&
       input.referenceBaseAmount > 100 &&
       roundedVal > input.referenceBaseAmount - 100
@@ -122,6 +127,7 @@ export function validateStudentDiscountInput(input: {
   return {
     discountType: input.discountType,
     value: roundedVal,
+    isActive: enforcingActiveBounds,
     effectiveFromDate: cleanDate,
     reason: cleanReason,
   };

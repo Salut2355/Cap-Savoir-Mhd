@@ -193,7 +193,7 @@ export function queryGlobalSearch(input: GlobalSearchInput): GlobalSearchResult[
         targetTab: 'finances',
         financesTab: inv.remainingAmount > 0 && inv.status !== 'annulee' ? 'echeances' : 'encaissements',
         entityId: inv.studentId,
-        searchHint: stu?.id || inv.studentId,
+        searchHint: stu ? `${stu.firstName} ${stu.lastName}` : inv.invoiceNumber,
       });
     }
   }
@@ -273,6 +273,7 @@ export function queryGlobalSearch(input: GlobalSearchInput): GlobalSearchResult[
         targetTab: 'finances',
         financesTab: 'depenses',
         entityId: exp.id,
+        searchHint: exp.reference,
       });
     }
   }
@@ -302,6 +303,7 @@ export function queryGlobalSearch(input: GlobalSearchInput): GlobalSearchResult[
         targetTab: 'finances',
         financesTab: 'depenses',
         entityId: rev.id,
+        searchHint: rev.reference,
       });
     }
   }

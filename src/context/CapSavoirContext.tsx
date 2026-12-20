@@ -81,10 +81,13 @@ import {
 } from '../engine/billingEngine';
 import { maybeNotifyApproachingBilling } from '../lib/localNotifications';
 import {
+  buildTreasuryClosingDocId,
   buildValidatedPaymentPlan,
   computeNextSequentialCode,
   computePaymentCancellationPlan,
+  findClosedTreasuryPeriodForDate,
   getMaxRefundableAmount,
+  resolveTreasuryPeriodForDate,
   validateFamilyGroupedEntries,
   validatePaymentPromiseInput,
   type AllocationSelection,
@@ -118,6 +121,7 @@ import type {
   BackupRecord,
   CashClosing,
   CenterSettings,
+  ClosingScope,
   CourseSession,
   DeviceRecord,
   DiscountType,
@@ -497,9 +501,16 @@ export interface CapSavoirContextValue {
     targetCollection: 'payments' | 'expenses' | 'otherRevenues';
     targetId: string;
     reason: string;
+    postClosingConfirmed?: boolean;
   }) => Promise<void>;
   createCashClosing: (input: {
     closingDate: string;
+    closingScope?: ClosingScope;
+    periodKey?: string;
+    periodStartDate?: string;
+    periodEndDate?: string;
+    totalInflows?: number;
+    totalOutflows?: number;
     openingCashBalance: number;
     cashInflows: number;
     cashOutflows: number;
@@ -566,7 +577,7 @@ export interface CapSavoirContextValue {
   previewRestoreFromJson: (rawJson: string) => Promise<BackupEnvelope>;
   previewRestoreFromDriveFile: (fileId: string) => Promise<BackupEnvelope>;
   executeVerifiedRestore: (envelope: BackupEnvelope) => Promise<RestoreComparisonSummary>;
-  purgeAllOwnerWrittenData: () => Promise<{ deletedCount: number }>;
+  purgeAllOwnerWrittenData: () => Promise<{ deletedCount: number; preservedImmutableCount: number }>;
 }
 
 const CapSavoirContext = createContext<CapSavoirContextValue | null>(null);
@@ -655,12 +666,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const autoBackupAttemptedTodayRef = useRef<string | null>(null);
   const initialBootstrapDoneRef = useRef<boolean>(false);
   const enrollInFlightRef = useRef<Promise<void> | null>(null);
+  const deviceSessionTokenRef = useRef<string | null>(null);
   const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
   const authSequenceRef = useRef<number>(0);
   const billingInFlightRef = useRef<boolean>(false);
   const devicesRef = useRef<DeviceRecord[]>([]);
   const securityPolicyRef = useRef<SecurityPolicy | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    deviceSessionTokenRef.current = deviceSessionToken;
+  }, [deviceSessionToken]);
 
   useEffect(() => {
     devicesRef.current = devices;
@@ -925,6 +941,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
 
         if (!isSameSignedInUser()) return;
+        deviceSessionTokenRef.current = data.deviceSessionToken;
         setDeviceSessionToken(data.deviceSessionToken);
         setDeviceEnrollmentError(null);
       })();
@@ -961,7 +978,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     const activeInFirestore = devicesRef.current.some(
       (d) => d.deviceId === deviceId && d.status === 'active'
     );
-    if (!deviceSessionToken || !activeInFirestore) {
+    const liveToken = deviceSessionTokenRef.current || deviceSessionToken;
+    if (!liveToken || !activeInFirestore) {
       if (isOnline) {
         await enrollCurrentDevice();
       }
@@ -970,14 +988,15 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
   // Express Gate helper before critical server writes
   const verifyExpressGate = useCallback(async (): Promise<void> => {
-    if (!user || !deviceSessionToken) return;
+    const liveToken = deviceSessionTokenRef.current || deviceSessionToken;
+    if (!user || !liveToken) return;
     const idToken = await user.getIdToken();
     const res = await fetch('/api/operations/authorize', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
-        'X-Device-Session': deviceSessionToken,
+        'X-Device-Session': liveToken,
       },
       body: JSON.stringify({ deviceId }),
     });
@@ -1004,6 +1023,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!firebaseUser) {
         setUser(null);
         setUserRole('staff');
+        deviceSessionTokenRef.current = null;
         setDeviceSessionToken(null);
         setFirestoreReady(false);
         setAuthLoading(false);
@@ -4138,6 +4158,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       const opRef = doc(db, 'operations', payload.operationId);
+      const payPeriod =
+        payload.paymentDate >= '2026-09-01'
+          ? resolveTreasuryPeriodForDate(payload.paymentDate)
+          : null;
+      const payClosingRef = payPeriod
+        ? doc(db, 'cashClosings', buildTreasuryClosingDocId(payPeriod.key))
+        : null;
       const txResult = await runTransaction(db, async (tx) => {
         const existingOp = await tx.get(opRef);
         if (existingOp.exists()) {
@@ -4153,6 +4180,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             };
           }
           throw new Error('Opération déjà enregistrée côté serveur.');
+        }
+
+        if (payClosingRef) {
+          const closedSnap = await tx.get(payClosingRef);
+          if (closedSnap.exists()) {
+            const closedData = closedSnap.data() as CashClosing;
+            throw new Error(
+              `CONFLICT:La période de trésorerie ${payPeriod!.label} est déjà clôturée (${closedData.reference}). Impossible d’enregistrer un paiement daté du ${payload.paymentDate}.`
+            );
+          }
         }
 
         // Read fresh invoices & credits inside transaction
@@ -4494,9 +4531,25 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           } else if (op.kind === 'expense_create') {
             await verifyExpressGate();
             const p = op.payload as unknown as Expense & { id: string };
+            const expPeriod =
+              p.expenseDate >= '2026-09-01'
+                ? resolveTreasuryPeriodForDate(p.expenseDate)
+                : null;
+            const expClosingRef = expPeriod
+              ? doc(db, 'cashClosings', buildTreasuryClosingDocId(expPeriod.key))
+              : null;
             await runTransaction(db, async (tx) => {
               const opRef = doc(db, 'operations', op.operationId);
               if ((await tx.get(opRef)).exists()) return;
+              if (expClosingRef) {
+                const closedSnap = await tx.get(expClosingRef);
+                if (closedSnap.exists()) {
+                  const closedData = closedSnap.data() as CashClosing;
+                  throw new Error(
+                    `CONFLICT:La période ${expPeriod!.label} a été clôturée (${closedData.reference}) avant la synchronisation de cette dépense datée du ${p.expenseDate}.`
+                  );
+                }
+              }
               tx.set(
                 doc(db, 'expenses', p.id),
                 stripUndefined({
@@ -4523,9 +4576,25 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           } else if (op.kind === 'revenue_create') {
             await verifyExpressGate();
             const p = op.payload as unknown as OtherRevenue & { id: string };
+            const revPeriod =
+              p.revenueDate >= '2026-09-01'
+                ? resolveTreasuryPeriodForDate(p.revenueDate)
+                : null;
+            const revClosingRef = revPeriod
+              ? doc(db, 'cashClosings', buildTreasuryClosingDocId(revPeriod.key))
+              : null;
             await runTransaction(db, async (tx) => {
               const opRef = doc(db, 'operations', op.operationId);
               if ((await tx.get(opRef)).exists()) return;
+              if (revClosingRef) {
+                const closedSnap = await tx.get(revClosingRef);
+                if (closedSnap.exists()) {
+                  const closedData = closedSnap.data() as CashClosing;
+                  throw new Error(
+                    `CONFLICT:La période ${revPeriod!.label} a été clôturée (${closedData.reference}) avant la synchronisation de cette recette datée du ${p.revenueDate}.`
+                  );
+                }
+              }
               tx.set(
                 doc(db, 'otherRevenues', p.id),
                 stripUndefined({
@@ -4773,6 +4842,13 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     ): Promise<{ payment: Payment; queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
 
+      const closedForPayDate = findClosedTreasuryPeriodForDate(input.paymentDate, cashClosings);
+      if (closedForPayDate) {
+        throw new Error(
+          `Impossible d’enregistrer un paiement daté du ${input.paymentDate} : la période de trésorerie est déjà clôturée (${closedForPayDate.reference}). Choisissez une date dans la période ouverte.`
+        );
+      }
+
       // Pre-validate locally first (prevents invalid offline queueing)
       const studentInvoices = invoices.filter((i) => i.studentId === input.studentId);
       const studentCreds = studentCredits.filter((c) => c.studentId === input.studentId);
@@ -4871,6 +4947,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       invoices,
       studentCredits,
       payments,
+      cashClosings,
       offlineQueue,
       isOnline,
       pinCryptoKey,
@@ -4981,6 +5058,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       refundDate: string;
     }): Promise<Refund> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      const closedForRefundDate = findClosedTreasuryPeriodForDate(input.refundDate, cashClosings);
+      if (closedForRefundDate) {
+        throw new Error(
+          `Impossible d’enregistrer un remboursement daté du ${input.refundDate} : la période de trésorerie est déjà clôturée (${closedForRefundDate.reference}).`
+        );
+      }
       await ensureDeviceRegisteredForWrite();
       await verifyExpressGate();
 
@@ -5018,9 +5101,24 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         createdBy: user.email!.toLowerCase(),
       };
 
+      const refPeriod =
+        input.refundDate >= '2026-09-01' ? resolveTreasuryPeriodForDate(input.refundDate) : null;
+      const refClosingRef = refPeriod
+        ? doc(db, 'cashClosings', buildTreasuryClosingDocId(refPeriod.key))
+        : null;
+
       await runTransaction(db, async (tx) => {
         const payRef = doc(db, 'payments', targetPayment.id);
         const paySnap = await tx.get(payRef);
+        if (refClosingRef) {
+          const closedSnap = await tx.get(refClosingRef);
+          if (closedSnap.exists()) {
+            const closedData = closedSnap.data() as CashClosing;
+            throw new Error(
+              `La période de trésorerie ${refPeriod!.label} est déjà clôturée (${closedData.reference}). Remboursement antidaté bloqué.`
+            );
+          }
+        }
         if (!paySnap.exists()) throw new Error('Paiement introuvable.');
         const freshPay = paySnap.data() as Payment;
         if (freshPay.status !== 'valide') {
@@ -5067,7 +5165,16 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
 
       return refObj;
     },
-    [user, deviceId, ensureDeviceRegisteredForWrite, verifyExpressGate, payments, refunds, writeAuditLog]
+    [
+      user,
+      deviceId,
+      ensureDeviceRegisteredForWrite,
+      verifyExpressGate,
+      payments,
+      refunds,
+      cashClosings,
+      writeAuditLog,
+    ]
   );
 
   const recordExpense = useCallback(
@@ -5081,6 +5188,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }): Promise<{ expense: Expense; queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (input.amount <= 0) throw new Error('Le montant de la dépense doit être supérieur à 0 FCFA.');
+      const closedForExpDate = findClosedTreasuryPeriodForDate(input.expenseDate, cashClosings);
+      if (closedForExpDate) {
+        throw new Error(
+          `Impossible d’enregistrer une dépense datée du ${input.expenseDate} : la période de trésorerie est déjà clôturée (${closedForExpDate.reference}). Choisissez une date dans la période ouverte.`
+        );
+      }
 
       const expenseId = makeId('exp');
       const operationId = makeId('opexp');
@@ -5124,9 +5237,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       await verifyExpressGate();
+      const expPeriod =
+        input.expenseDate >= '2026-09-01' ? resolveTreasuryPeriodForDate(input.expenseDate) : null;
+      const expClosingRef = expPeriod
+        ? doc(db, 'cashClosings', buildTreasuryClosingDocId(expPeriod.key))
+        : null;
       await runTransaction(db, async (tx) => {
         const opRef = doc(db, 'operations', operationId);
         if ((await tx.get(opRef)).exists()) return;
+        if (expClosingRef) {
+          const closedSnap = await tx.get(expClosingRef);
+          if (closedSnap.exists()) {
+            const closedData = closedSnap.data() as CashClosing;
+            throw new Error(
+              `La période de trésorerie ${expPeriod!.label} est déjà clôturée (${closedData.reference}). Dépense antidatée bloquée.`
+            );
+          }
+        }
         tx.set(
           doc(db, 'expenses', expenseId),
           stripUndefined({
@@ -5162,6 +5289,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       user,
       deviceId,
       expenses,
+      cashClosings,
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
@@ -5181,6 +5309,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     }): Promise<{ revenue: OtherRevenue; queuedOffline: boolean }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (input.amount <= 0) throw new Error('Le montant de la recette doit être supérieur à 0 FCFA.');
+      const closedForRevDate = findClosedTreasuryPeriodForDate(input.revenueDate, cashClosings);
+      if (closedForRevDate) {
+        throw new Error(
+          `Impossible d’enregistrer une recette datée du ${input.revenueDate} : la période de trésorerie est déjà clôturée (${closedForRevDate.reference}). Choisissez une date dans la période ouverte.`
+        );
+      }
 
       const revenueId = makeId('rev');
       const operationId = makeId('oprev');
@@ -5224,9 +5358,23 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       await verifyExpressGate();
+      const revPeriod =
+        input.revenueDate >= '2026-09-01' ? resolveTreasuryPeriodForDate(input.revenueDate) : null;
+      const revClosingRef = revPeriod
+        ? doc(db, 'cashClosings', buildTreasuryClosingDocId(revPeriod.key))
+        : null;
       await runTransaction(db, async (tx) => {
         const opRef = doc(db, 'operations', operationId);
         if ((await tx.get(opRef)).exists()) return;
+        if (revClosingRef) {
+          const closedSnap = await tx.get(revClosingRef);
+          if (closedSnap.exists()) {
+            const closedData = closedSnap.data() as CashClosing;
+            throw new Error(
+              `La période de trésorerie ${revPeriod!.label} est déjà clôturée (${closedData.reference}). Recette antidatée bloquée.`
+            );
+          }
+        }
         tx.set(
           doc(db, 'otherRevenues', revenueId),
           stripUndefined({
@@ -5262,6 +5410,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       user,
       deviceId,
       otherRevenues,
+      cashClosings,
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
@@ -5275,11 +5424,21 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       targetCollection: 'payments' | 'expenses' | 'otherRevenues';
       targetId: string;
       reason: string;
+      postClosingConfirmed?: boolean;
     }) => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
-      if (!input.reason.trim()) throw new Error('Le motif de l’écriture corrective est obligatoire.');
+      const trimmedReason = input.reason.trim();
+      if (!trimmedReason || trimmedReason.length < 3) {
+        throw new Error('Le motif de l’écriture corrective est obligatoire (au moins 3 caractères).');
+      }
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour enregistrer une écriture corrective.');
+      }
       await ensureDeviceRegisteredForWrite();
       await verifyExpressGate();
+
+      const isOwnerAccount =
+        userRole === 'owner' || (user.email || '').toLowerCase() === OWNER_EMAIL;
 
       const adjustmentId = makeId('adj');
       const year = getCurrentAbidjanDate().slice(0, 4);
@@ -5324,6 +5483,38 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         }
       }
 
+      const resolvePostClosingGuard = async (
+        tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
+        entryDate: string
+      ): Promise<CashClosing | null> => {
+        let closed = findClosedTreasuryPeriodForDate(entryDate, cashClosings);
+        if (!closed && entryDate >= '2026-09-01') {
+          const period = resolveTreasuryPeriodForDate(entryDate);
+          const snap = await tx.get(doc(db, 'cashClosings', buildTreasuryClosingDocId(period.key)));
+          if (snap.exists()) {
+            closed = { ...(snap.data() as CashClosing), id: snap.id };
+          }
+        }
+        if (closed) {
+          if (!isOwnerAccount) {
+            throw new Error(
+              `Cette écriture appartient à une période de trésorerie clôturée (${closed.reference}). Seul le propriétaire peut autoriser une correction exceptionnelle documentée.`
+            );
+          }
+          if (!input.postClosingConfirmed) {
+            throw new Error(
+              `Cette écriture appartient à la période clôturée ${closed.reference}. Confirmez explicitement la correction exceptionnelle post-clôture.`
+            );
+          }
+          if (trimmedReason.length < 10) {
+            throw new Error(
+              'Une correction exceptionnelle post-clôture exige une justification détaillée (au moins 10 caractères).'
+            );
+          }
+        }
+        return closed;
+      };
+
       const txOutcome = await runTransaction(db, async (tx) => {
         const targetRef = doc(db, input.targetCollection, input.targetId);
         const targetSnap = await tx.get(targetRef);
@@ -5336,6 +5527,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (exp.status === 'annulee') {
             throw new Error('Dépense introuvable ou déjà annulée.');
           }
+          const closed = await resolvePostClosingGuard(tx, exp.expenseDate);
+          const finalReason = closed
+            ? `[POST-CLÔTURE ${closed.reference}] ${trimmedReason}`.slice(0, 300)
+            : trimmedReason.slice(0, 300);
           tx.set(doc(db, 'financialAdjustments', adjustmentId), {
             tenantId: TENANT_ID,
             reference,
@@ -5343,7 +5538,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             targetId: input.targetId,
             adjustmentType: 'annulation_depense',
             amountDelta: exp.amount,
-            reason: input.reason.trim(),
+            reason: finalReason,
             authorEmail: user.email!.toLowerCase(),
             deviceId,
             createdAt: serverTimestamp(),
@@ -5354,7 +5549,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             deviceId,
             updatedAt: serverTimestamp(),
           });
-          return { cancelledStudentId: null as string | null, updatedInvoicesForStudent: [] as Invoice[] };
+          return {
+            cancelledStudentId: null as string | null,
+            updatedInvoicesForStudent: [] as Invoice[],
+            postClosingRef: closed?.reference || null,
+            finalReason,
+          };
         }
 
         if (input.targetCollection === 'otherRevenues') {
@@ -5362,6 +5562,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           if (rev.status === 'annulee') {
             throw new Error('Recette introuvable ou déjà annulée.');
           }
+          const closed = await resolvePostClosingGuard(tx, rev.revenueDate);
+          const finalReason = closed
+            ? `[POST-CLÔTURE ${closed.reference}] ${trimmedReason}`.slice(0, 300)
+            : trimmedReason.slice(0, 300);
           tx.set(doc(db, 'financialAdjustments', adjustmentId), {
             tenantId: TENANT_ID,
             reference,
@@ -5369,7 +5573,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             targetId: input.targetId,
             adjustmentType: 'annulation_recette',
             amountDelta: -rev.amount,
-            reason: input.reason.trim(),
+            reason: finalReason,
             authorEmail: user.email!.toLowerCase(),
             deviceId,
             createdAt: serverTimestamp(),
@@ -5380,11 +5584,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             deviceId,
             updatedAt: serverTimestamp(),
           });
-          return { cancelledStudentId: null as string | null, updatedInvoicesForStudent: [] as Invoice[] };
+          return {
+            cancelledStudentId: null as string | null,
+            updatedInvoicesForStudent: [] as Invoice[],
+            postClosingRef: closed?.reference || null,
+            finalReason,
+          };
         }
 
-        // Paiement : lectures fraîches des échéances et crédits avant toute écriture
+        // Paiement : lectures fraîches des échéances, crédits et clôture avant toute écriture
         const freshPay: Payment = { ...(targetSnap.data() as Payment), id: targetSnap.id };
+        const closed = await resolvePostClosingGuard(tx, freshPay.paymentDate);
         const freshInvoiceSnaps = new Map<string, Invoice>();
         for (const alloc of linkedAllocsForTx) {
           if (!freshInvoiceSnaps.has(alloc.invoiceId)) {
@@ -5407,6 +5617,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           studentCredits: freshCredits,
         });
 
+        const finalReason = closed
+          ? `[POST-CLÔTURE ${closed.reference}] ${trimmedReason}`.slice(0, 300)
+          : trimmedReason.slice(0, 300);
+
         tx.set(doc(db, 'financialAdjustments', adjustmentId), {
           tenantId: TENANT_ID,
           reference,
@@ -5414,7 +5628,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           targetId: input.targetId,
           adjustmentType: 'annulation_paiement',
           amountDelta: -freshPay.amountCashReceived,
-          reason: input.reason.trim(),
+          reason: finalReason,
           authorEmail: user.email!.toLowerCase(),
           deviceId,
           createdAt: serverTimestamp(),
@@ -5484,6 +5698,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         return {
           cancelledStudentId: freshPay.studentId,
           updatedInvoicesForStudent,
+          postClosingRef: closed?.reference || null,
+          finalReason,
         };
       });
 
@@ -5498,17 +5714,20 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
 
       await writeAuditLog({
-        actionType: 'FINANCIAL_ADJUSTMENT',
+        actionType: txOutcome.postClosingRef ? 'POST_CLOSING_ADJUSTMENT' : 'FINANCIAL_ADJUSTMENT',
         targetCollection: input.targetCollection,
         targetId: input.targetId,
-        summary: `Écriture corrective ${reference} : ${input.reason}`,
+        summary: `Écriture corrective ${reference} : ${txOutcome.finalReason}`.slice(0, 240),
       });
     },
     [
       user,
+      userRole,
       deviceId,
+      isOnline,
       ensureDeviceRegisteredForWrite,
       verifyExpressGate,
+      cashClosings,
       financialAdjustments,
       studentCredits,
       paymentAllocations,
@@ -5522,6 +5741,12 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const createCashClosing = useCallback(
     async (input: {
       closingDate: string;
+      closingScope?: ClosingScope;
+      periodKey?: string;
+      periodStartDate?: string;
+      periodEndDate?: string;
+      totalInflows?: number;
+      totalOutflows?: number;
       openingCashBalance: number;
       cashInflows: number;
       cashOutflows: number;
@@ -5536,21 +5761,94 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       checkTotal: number;
     }): Promise<CashClosing> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
-      await ensureDeviceRegisteredForWrite();
-      await verifyExpressGate();
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour enregistrer une clôture définitive.');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.closingDate || '').trim())) {
+        throw new Error('Date de clôture invalide (format AAAA-MM-JJ requis).');
+      }
 
-      const variance = input.countedCashBalance - input.theoreticalCashBalance;
-      if (variance !== 0 && !input.varianceJustification?.trim()) {
+      const numericFields = [
+        input.openingCashBalance,
+        input.cashInflows,
+        input.cashOutflows,
+        input.theoreticalCashBalance,
+        input.countedCashBalance,
+        input.waveTotal,
+        input.orangeTotal,
+        input.mtnTotal,
+        input.moovTotal ?? 0,
+        input.transferTotal,
+        input.checkTotal,
+      ];
+      if (!numericFields.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        throw new Error('Tous les montants de clôture doivent être numériques et finis.');
+      }
+      if (input.cashInflows < 0 || input.cashOutflows < 0 || input.countedCashBalance < 0) {
+        throw new Error('Les entrées, sorties et le montant compté ne peuvent pas être négatifs.');
+      }
+      const expectedTheoretical =
+        input.openingCashBalance + input.cashInflows - input.cashOutflows;
+      if (input.theoreticalCashBalance !== expectedTheoretical) {
         throw new Error(
-          'Un écart de caisse existe : la justification écrite est obligatoire avant clôture.'
+          `Incohérence arithmétique : solde théorique (${input.theoreticalCashBalance}) ≠ ouverture + entrées − sorties (${expectedTheoretical}).`
         );
       }
 
-      const closingId = makeId('clot');
+      const variance = input.countedCashBalance - expectedTheoretical;
+      const trimmedJustif = input.varianceJustification?.trim() || '';
+      if (variance !== 0 && trimmedJustif.length < 3) {
+        throw new Error(
+          'Un écart de trésorerie ou de caisse existe : une justification écrite (au moins 3 caractères) est obligatoire avant clôture.'
+        );
+      }
+
+      await ensureDeviceRegisteredForWrite();
+      await verifyExpressGate();
+
+      const isGlobalTreasury = input.closingScope === 'tresorerie_globale';
+      if (isGlobalTreasury) {
+        if (!input.periodKey || !input.periodStartDate || !input.periodEndDate) {
+          throw new Error('Les bornes de la période fixe sont obligatoires pour une clôture globale.');
+        }
+        if (input.periodKey !== `${input.periodStartDate}__${input.periodEndDate}`) {
+          throw new Error('Clé de période incohérente avec les dates de début et de fin.');
+        }
+        if (input.closingDate !== input.periodEndDate) {
+          throw new Error('La date de clôture globale doit correspondre à la date de fin de période.');
+        }
+        const duplicate = cashClosings.find(
+          (c) => c.closingScope === 'tresorerie_globale' && c.periodKey === input.periodKey
+        );
+        if (duplicate) {
+          throw new Error(
+            `Cette période de trésorerie est déjà clôturée (${duplicate.reference}).`
+          );
+        }
+        const overlapping = cashClosings.find(
+          (c) =>
+            c.closingScope === 'tresorerie_globale' &&
+            c.periodStartDate &&
+            c.periodEndDate &&
+            !(c.periodEndDate < input.periodStartDate! || c.periodStartDate > input.periodEndDate!)
+        );
+        if (overlapping) {
+          throw new Error(
+            `Chevauchement détecté avec la clôture périodique existante ${overlapping.reference}.`
+          );
+        }
+      }
+
+      // Identifiant déterministe pour tresorerie_globale (verrou anti-concurrence atomique) ;
+      // identifiant historique clot_* préservé pour caisse_especes.
+      const closingId = isGlobalTreasury
+        ? buildTreasuryClosingDocId(input.periodKey!)
+        : makeId('clot');
       const compactDate = input.closingDate.replace(/-/g, '');
+      const prefix = isGlobalTreasury ? `TRES-${compactDate}-` : `CLOT-${compactDate}-`;
       const reference = computeNextSequentialCode({
         existingCodes: cashClosings.map((c) => c.reference),
-        prefix: `CLOT-${compactDate}-`,
+        prefix,
         padLength: 2,
       });
 
@@ -5559,14 +5857,19 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         tenantId: TENANT_ID,
         reference,
         closingDate: input.closingDate,
+        closingScope: input.closingScope,
+        periodKey: input.periodKey,
+        periodStartDate: input.periodStartDate,
+        periodEndDate: input.periodEndDate,
+        totalInflows: isGlobalTreasury ? input.cashInflows : input.totalInflows,
+        totalOutflows: isGlobalTreasury ? input.cashOutflows : input.totalOutflows,
         openingCashBalance: input.openingCashBalance,
         cashInflows: input.cashInflows,
         cashOutflows: input.cashOutflows,
-        theoreticalCashBalance: input.theoreticalCashBalance,
+        theoreticalCashBalance: expectedTheoretical,
         countedCashBalance: input.countedCashBalance,
         variance,
-        varianceJustification:
-          variance !== 0 ? input.varianceJustification!.trim() : undefined,
+        varianceJustification: variance !== 0 ? trimmedJustif.slice(0, 300) : undefined,
         waveTotal: input.waveTotal,
         orangeTotal: input.orangeTotal,
         mtnTotal: input.mtnTotal,
@@ -5577,25 +5880,47 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         deviceId,
       };
 
-      await setDoc(
-        doc(db, 'cashClosings', closingId),
-        stripUndefined({
-          ...closingObj,
-          id: undefined,
-          createdAt: serverTimestamp(),
-        })
-      );
+      const closingRef = doc(db, 'cashClosings', closingId);
+      await runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(closingRef);
+        if (existingSnap.exists()) {
+          const existingClosing = existingSnap.data() as CashClosing;
+          throw new Error(
+            isGlobalTreasury
+              ? `Cette période de trésorerie a déjà été clôturée simultanément (${existingClosing.reference}).`
+              : `Une clôture identique existe déjà (${existingClosing.reference}).`
+          );
+        }
+        tx.set(
+          closingRef,
+          stripUndefined({
+            ...closingObj,
+            id: undefined,
+            createdAt: serverTimestamp(),
+          })
+        );
+      });
 
       await writeAuditLog({
         actionType: 'CASH_CLOSING',
         targetCollection: 'cashClosings',
         targetId: closingId,
-        summary: `Clôture de caisse ${reference} — Compté ${input.countedCashBalance} FCFA (écart ${variance} FCFA)`,
+        summary: isGlobalTreasury
+          ? `Clôture trésorerie périodique ${reference} (${input.periodStartDate} → ${input.periodEndDate}) — Disponible ${input.countedCashBalance} FCFA (écart ${variance} FCFA)`
+          : `Clôture de caisse ${reference} — Compté ${input.countedCashBalance} FCFA (écart ${variance} FCFA)`,
       });
 
       return closingObj;
     },
-    [user, deviceId, ensureDeviceRegisteredForWrite, verifyExpressGate, cashClosings, writeAuditLog]
+    [
+      user,
+      deviceId,
+      isOnline,
+      ensureDeviceRegisteredForWrite,
+      verifyExpressGate,
+      cashClosings,
+      writeAuditLog,
+    ]
   );
 
   // Journal des relances parents (immuable, compatible hors-ligne)
@@ -5928,6 +6253,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       const validated = validateStudentDiscountInput({
         discountType: input.discountType,
         value: input.value,
+        isActive: input.isActive,
         effectiveFromDate: input.effectiveFromDate,
         reason: input.reason,
         referenceBaseAmount,
@@ -7363,6 +7689,24 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             continue;
           }
 
+          if (colName === 'paymentPromises') {
+            await updateDoc(
+              ref,
+              stripUndefined({
+                promisedAmount: rawDoc.promisedAmount,
+                promisedDate: rawDoc.promisedDate,
+                note: rawDoc.note,
+                status: rawDoc.status,
+                statusNote: rawDoc.statusNote,
+                updatedBy: (user.email || '').toLowerCase(),
+                deviceId,
+                updatedAt: serverTimestamp(),
+              })
+            );
+            updatedCount += 1;
+            continue;
+          }
+
           const existingData = snap.data();
           const cleaned = stripUndefined({
             ...rawDoc,
@@ -7680,130 +8024,203 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     ];
   }, [offlineQueue, parentReminders, pendingServerIds]);
 
-  const purgeAllOwnerWrittenData = useCallback(async (): Promise<{ deletedCount: number }> => {
-    if (!user || (user.email || '').toLowerCase() !== OWNER_EMAIL) {
-      throw new Error('Action strictement réservée au propriétaire principal.');
-    }
-    if (!deviceId) {
-      throw new Error('Appareil courant non identifié.');
-    }
-    if (!isOnline) {
-      throw new Error('Connexion Internet requise pour nettoyer la base Firestore.');
-    }
+  const purgeAllOwnerWrittenData = useCallback(
+    async (): Promise<{ deletedCount: number; preservedImmutableCount: number }> => {
+      if (!user || (user.email || '').toLowerCase() !== OWNER_EMAIL) {
+        throw new Error('Action strictement réservée au propriétaire principal.');
+      }
+      if (!deviceId) {
+        throw new Error('Appareil courant non identifié.');
+      }
+      if (!isOnline) {
+        throw new Error('Connexion Internet requise pour nettoyer la base Firestore.');
+      }
 
-    await ensureDeviceRegisteredForWrite();
+      await ensureDeviceRegisteredForWrite();
 
-    const collectionsToPurge = [
-      'attendances',
-      'attendanceCorrections',
-      'sessions',
-      'paymentAllocations',
-      'refunds',
-      'payments',
-      'invoices',
-      'studentCredits',
-      'expenses',
-      'otherRevenues',
-      'financialAdjustments',
-      'cashClosings',
-      'prospectFollowUps',
-      'prospects',
-      'parentReminders',
-      'paymentPromiseHistory',
-      'paymentPromises',
-      'studentDiscountHistory',
-      'studentDiscounts',
-      'groupAssignments',
-      'groupScheduleHistory',
-      'students',
-      'groupSeats',
-      'groups',
-      'rateHistory',
-      'tuitionRates',
-      'auditLogs',
-      'backupRecords',
-      'operations',
-    ] as const;
+      // Politique d'immutabilité stricte : les écritures financières, historiques et journaux d'audit
+      // ne sont JAMAIS supprimés par l'application (allow delete: if false côté serveur).
+      const immutableCollections = [
+        'payments',
+        'paymentAllocations',
+        'refunds',
+        'expenses',
+        'otherRevenues',
+        'cashClosings',
+        'financialAdjustments',
+        'operations',
+        'rateHistory',
+        'groupScheduleHistory',
+        'attendanceCorrections',
+        'prospectFollowUps',
+        'paymentPromiseHistory',
+        'studentDiscountHistory',
+        'auditLogs',
+      ] as const;
 
-    const refsToDelete: Array<ReturnType<typeof doc>> = [];
+      const protectedStudentIds = new Set<string>();
+      const protectedInvoiceIds = new Set<string>();
+      let preservedImmutableCount = 0;
 
-    for (const colName of collectionsToPurge) {
+      for (const colName of immutableCollections) {
+        try {
+          const snap = await getDocs(
+            query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+          );
+          preservedImmutableCount += snap.size;
+          snap.forEach((d) => {
+            const data = d.data() as { studentId?: string; invoiceId?: string };
+            if (data.studentId) protectedStudentIds.add(data.studentId);
+            if (data.invoiceId) protectedInvoiceIds.add(data.invoiceId);
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, colName);
+        }
+      }
+
+      const mutableCollectionsToPurge = [
+        'attendances',
+        'sessions',
+        'invoices',
+        'studentCredits',
+        'prospects',
+        'parentReminders',
+        'paymentPromises',
+        'studentDiscounts',
+        'groupAssignments',
+        'students',
+        'groupSeats',
+        'groups',
+        'tuitionRates',
+        'backupRecords',
+      ] as const;
+
+      const refsToDelete: Array<ReturnType<typeof doc>> = [];
+      const protectedGroupIds = new Set<string>();
+
+      for (const colName of mutableCollectionsToPurge) {
+        try {
+          const snap = await getDocs(
+            query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+          );
+          snap.forEach((d) => {
+            const data = d.data() as { studentId?: string; groupId?: string };
+            if (colName === 'students' && protectedStudentIds.has(d.id)) {
+              if (data.groupId) protectedGroupIds.add(data.groupId);
+              return;
+            }
+            if (
+              colName === 'invoices' &&
+              (protectedInvoiceIds.has(d.id) ||
+                (data.studentId && protectedStudentIds.has(data.studentId)))
+            ) {
+              return;
+            }
+            if (
+              (colName === 'studentCredits' ||
+                colName === 'groupAssignments' ||
+                colName === 'parentReminders' ||
+                colName === 'paymentPromises' ||
+                colName === 'studentDiscounts' ||
+                colName === 'attendances') &&
+              data.studentId &&
+              protectedStudentIds.has(data.studentId)
+            ) {
+              return;
+            }
+            if (
+              colName === 'groupSeats' &&
+              data.studentId &&
+              protectedStudentIds.has(data.studentId)
+            ) {
+              if (data.groupId) protectedGroupIds.add(data.groupId);
+              return;
+            }
+            if (colName === 'groups' && protectedGroupIds.has(d.id)) {
+              return;
+            }
+            refsToDelete.push(d.ref);
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, colName);
+        }
+      }
+
       try {
-        const snap = await getDocs(
-          query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+        const authUsersSnap = await getDocs(
+          query(collection(db, 'authorizedUsers'), where('tenantId', '==', TENANT_ID))
         );
-        snap.forEach((d) => {
-          refsToDelete.push(d.ref);
+        authUsersSnap.forEach((d) => {
+          if (d.id !== OWNER_EMAIL) {
+            refsToDelete.push(d.ref);
+          }
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.LIST, colName);
+        handleFirestoreError(err, OperationType.LIST, 'authorizedUsers');
       }
-    }
 
-    try {
-      const authUsersSnap = await getDocs(
-        query(collection(db, 'authorizedUsers'), where('tenantId', '==', TENANT_ID))
-      );
-      authUsersSnap.forEach((d) => {
-        if (d.id !== OWNER_EMAIL) {
-          refsToDelete.push(d.ref);
-        }
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'authorizedUsers');
-    }
-
-    try {
-      const devicesSnap = await getDocs(
-        query(collection(db, 'devices'), where('tenantId', '==', TENANT_ID))
-      );
-      devicesSnap.forEach((d) => {
-        if (d.id !== deviceId) {
-          refsToDelete.push(d.ref);
-        }
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'devices');
-    }
-
-    try {
-      const centerSnap = await getDoc(doc(db, 'settings', 'center'));
-      if (centerSnap.exists()) {
-        refsToDelete.push(centerSnap.ref);
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, 'settings/center');
-    }
-
-    // Commit deletes in safe chunks of 400 operations
-    for (let i = 0; i < refsToDelete.length; i += 400) {
-      const chunk = refsToDelete.slice(i, i + 400);
-      const batch = writeBatch(db);
-      for (const ref of chunk) {
-        batch.delete(ref);
-      }
       try {
-        await batch.commit();
+        const devicesSnap = await getDocs(
+          query(collection(db, 'devices'), where('tenantId', '==', TENANT_ID))
+        );
+        devicesSnap.forEach((d) => {
+          if (d.id !== deviceId) {
+            refsToDelete.push(d.ref);
+          }
+        });
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, 'purgeAllOwnerWrittenData');
+        handleFirestoreError(err, OperationType.LIST, 'devices');
       }
-    }
 
-    await clearLocalQueueAndPin();
-    clearCachedDriveToken();
-    setDriveTokenActive(false);
-    setDriveBackups([]);
-    setPinConfig(null);
-    setIsPinLocked(false);
-    setPinCryptoKey(null);
-    setOfflineQueue([]);
+      if (preservedImmutableCount === 0) {
+        try {
+          const centerSnap = await getDoc(doc(db, 'settings', 'center'));
+          if (centerSnap.exists()) {
+            refsToDelete.push(centerSnap.ref);
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, 'settings/center');
+        }
+      }
 
-    lastBillingRunSignatureRef.current = null;
-    initialBootstrapDoneRef.current = false;
-    await ensureInitialBootstrap();
+      // Commit deletes in safe chunks of 400 operations
+      for (let i = 0; i < refsToDelete.length; i += 400) {
+        const chunk = refsToDelete.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const ref of chunk) {
+          batch.delete(ref);
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, 'purgeAllOwnerWrittenData');
+        }
+      }
 
-    return { deletedCount: refsToDelete.length };
-  }, [user, deviceId, isOnline, ensureDeviceRegisteredForWrite, ensureInitialBootstrap]);
+      await clearLocalQueueAndPin();
+      clearCachedDriveToken();
+      setDriveTokenActive(false);
+      setDriveBackups([]);
+      setPinConfig(null);
+      setIsPinLocked(false);
+      setPinCryptoKey(null);
+      setOfflineQueue([]);
+
+      lastBillingRunSignatureRef.current = null;
+      initialBootstrapDoneRef.current = false;
+      await ensureInitialBootstrap();
+
+      await writeAuditLog({
+        actionType: 'PURGE_MUTABLE_DATA',
+        targetCollection: 'settings',
+        targetId: 'center',
+        summary: `Nettoyage sélectif : ${refsToDelete.length} document(s) mutable(s) supprimé(s), ${preservedImmutableCount} archive(s) immuable(s) préservée(s).`,
+      }).catch(() => {});
+
+      return { deletedCount: refsToDelete.length, preservedImmutableCount };
+    },
+    [user, deviceId, isOnline, ensureDeviceRegisteredForWrite, ensureInitialBootstrap, writeAuditLog]
+  );
 
   const deleteTestStudentCascade = useCallback(
     async (studentId: string): Promise<{ deletedCount: number }> => {
@@ -7818,6 +8235,30 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       }
       await ensureDeviceRegisteredForWrite();
 
+      // Vérifier strictement l'absence de toute écriture financière ou historique immuable
+      const immutableStudentCols = [
+        'payments',
+        'paymentAllocations',
+        'refunds',
+        'invoices',
+        'attendanceCorrections',
+        'paymentPromiseHistory',
+        'studentDiscountHistory',
+      ] as const;
+      for (const colName of immutableStudentCols) {
+        const snap = await getDocs(
+          query(collection(db, colName), where('tenantId', '==', TENANT_ID))
+        );
+        const hasLinked = snap.docs.some(
+          (d) => (d.data() as { studentId?: string }).studentId === studentId
+        );
+        if (hasLinked) {
+          throw new Error(
+            'Suppression définitive refusée : cet élève possède des écritures financières, factures ou historiques immuables. Utilisez « Archiver » ou déclarez un départ effectif.'
+          );
+        }
+      }
+
       const stuRef = doc(db, 'students', studentId);
       let initialStuData: Student | null = null;
       try {
@@ -7829,24 +8270,17 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         handleFirestoreError(err, OperationType.GET, `students/${studentId}`);
       }
 
-      const studentCols = [
+      const mutableStudentCols = [
         'attendances',
-        'attendanceCorrections',
-        'paymentAllocations',
-        'refunds',
-        'payments',
-        'invoices',
         'studentCredits',
         'groupAssignments',
         'parentReminders',
-        'paymentPromiseHistory',
         'paymentPromises',
-        'studentDiscountHistory',
         'studentDiscounts',
       ] as const;
 
       const childRefsToDelete: Array<ReturnType<typeof doc>> = [];
-      for (const colName of studentCols) {
+      for (const colName of mutableStudentCols) {
         try {
           const snap = await getDocs(
             query(collection(db, colName), where('tenantId', '==', TENANT_ID))

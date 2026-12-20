@@ -16,8 +16,12 @@ import {
   LogOut,
   MoreHorizontal,
   X,
+  Bell,
   BellRing,
   Search,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronRight,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import {
@@ -27,6 +31,7 @@ import {
 } from '../engine/abidjanDate';
 import { isInvoiceApproachingDue, normalizePreBillingLeadDays } from '../engine/billingEngine';
 import { findUnmarkedSessionsForDate } from '../engine/groupEngine';
+import { buildSmartNotifications, type SmartNotification } from '../engine/notificationsEngine';
 import type { GlobalSearchResult } from '../engine/globalSearch';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -67,7 +72,7 @@ interface AppShellProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   onOpenSyncModal: () => void;
   onOpenApproachingSignals?: () => void;
-  onOpenAttendanceSession?: (date: string, groupId: string) => void;
+  onNavigateNotification?: (notification: SmartNotification) => void;
   onGlobalSearchNavigate?: (result: GlobalSearchResult) => void;
   children: ReactNode;
 }
@@ -77,7 +82,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onSelectTab,
   onOpenSyncModal,
   onOpenApproachingSignals,
-  onOpenAttendanceSession,
+  onNavigateNotification,
   onGlobalSearchNavigate,
   children,
 }) => {
@@ -86,10 +91,18 @@ export const AppShell: React.FC<AppShellProps> = ({
     centerSettings,
     students,
     groups,
+    groupSeats,
     groupScheduleHistory,
     sessions,
     attendances,
     invoices,
+    payments,
+    paymentAllocations,
+    refunds,
+    cashClosings,
+    paymentPromises,
+    financialAdjustments,
+    prospects,
     lastBillingSignal,
     dismissBillingSignal,
     isOnline,
@@ -104,6 +117,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   } = useCapSavoir();
   const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [clockText, setClockText] = useState(() => formatAbidjanHeaderClock());
 
   useEffect(() => {
@@ -137,6 +151,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         e.preventDefault();
         setSearchOpen((v) => !v);
       }
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -157,9 +174,65 @@ export const AppShell: React.FC<AppShellProps> = ({
       }),
     [today, groups, groupScheduleHistory, sessions, attendances, students]
   );
+
+  const notificationsSummary = useMemo(
+    () =>
+      buildSmartNotifications({
+        today,
+        centerSettings,
+        students,
+        groups,
+        groupSeats,
+        groupScheduleHistory,
+        sessions,
+        attendances,
+        invoices,
+        payments,
+        paymentAllocations,
+        refunds,
+        cashClosings,
+        paymentPromises,
+        financialAdjustments,
+        prospects,
+        offlineQueue,
+      }),
+    [
+      today,
+      centerSettings,
+      students,
+      groups,
+      groupSeats,
+      groupScheduleHistory,
+      sessions,
+      attendances,
+      invoices,
+      payments,
+      paymentAllocations,
+      refunds,
+      cashClosings,
+      paymentPromises,
+      financialAdjustments,
+      prospects,
+      offlineQueue,
+    ]
+  );
+
   const conflictCount = offlineQueue.filter((o) => o.status === 'conflict').length;
   const pendingCount = offlineQueue.length;
   const activeItem = NAV_ITEMS.find((i) => i.id === activeTab);
+
+  const handleClickNotification = (n: SmartNotification) => {
+    setNotifOpen(false);
+    if (n.openSyncModal) {
+      onOpenSyncModal();
+      return;
+    }
+    if (onNavigateNotification) {
+      onNavigateNotification(n);
+      return;
+    }
+    onSelectTab(n.targetTab);
+  };
 
   const renderDesktopNavGroup = (section: 'core' | 'manage', heading: string) => (
     <div className="space-y-1">
@@ -249,7 +322,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </>
               )}
             </span>
-            {pendingCount > 0 && (
+            {pendingCount > 0 ? (
               <button
                 type="button"
                 onClick={onOpenSyncModal}
@@ -262,6 +335,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <RefreshCw className={`w-3 h-3 ${isSyncingQueue ? 'animate-spin' : ''}`} />
                 {pendingCount}
               </button>
+            ) : (
+              <span className="text-[11px] font-semibold text-[#27856F]">Synchronisé</span>
             )}
           </div>
 
@@ -312,7 +387,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span className="font-bold text-[#172B46]">{activeItem?.label}</span>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <span className="hidden xl:inline text-xs text-[#29445F]/80 whitespace-nowrap tabular-nums">
               {clockText} · FCFA
             </span>
@@ -330,45 +405,121 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="hidden sm:block">
               <PWAInstallButton variant="compact" />
             </div>
-            {unmarkedToday.length > 0 && (
+
+            {/* Unified Deduplicated Notification Center */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => {
-                  const first = unmarkedToday[0];
-                  if (onOpenAttendanceSession && first) {
-                    onOpenAttendanceSession(first.date, first.group.id);
-                  } else {
-                    onSelectTab('presences');
-                  }
-                }}
-                title={`${unmarkedToday.length} séance(s) du jour non pointée(s)`}
-                aria-label={`${unmarkedToday.length} séance(s) du jour non pointée(s)`}
-                className="relative min-h-[44px] lg:min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
+                onClick={() => setNotifOpen((v) => !v)}
+                aria-label={`Centre de notifications (${notificationsSummary.totalCount})`}
+                title="Centre de notifications"
+                className="relative min-h-[44px] min-w-[44px] lg:min-w-0 lg:min-h-[36px] lg:px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
               >
-                <CalendarClock className="w-4 h-4 text-[#c85e1b]" />
-                <span className="hidden sm:inline">Appel</span>
-                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-[#EEF4F8] border border-[#172B46]/20 text-[#172B46] text-[10px] font-extrabold leading-none">
-                  {unmarkedToday.length}
-                </span>
+                <Bell
+                  className={`w-4 h-4 ${
+                    notificationsSummary.urgentCount > 0 ? 'text-[#c85e1b]' : 'text-[#29445F]'
+                  }`}
+                />
+                <span className="hidden lg:inline">Alertes</span>
+                {notificationsSummary.totalCount > 0 && (
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md text-[10px] font-extrabold leading-none ${
+                      notificationsSummary.urgentCount > 0
+                        ? 'bg-[#F28A45] text-[#172B46]'
+                        : 'bg-[#EEF4F8] border border-[#172B46]/20 text-[#172B46]'
+                    }`}
+                  >
+                    {notificationsSummary.totalCount}
+                  </span>
+                )}
               </button>
-            )}
-            {approachingCount > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenApproachingSignals ? onOpenApproachingSignals() : onSelectTab('finances')
-                }
-                title={`${approachingCount} échéance(s) J-${leadDays} à signaler`}
-                aria-label={`${approachingCount} échéance(s) J-${leadDays} à signaler`}
-                className="relative min-h-[44px] lg:min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-bold text-[#172B46] hover:bg-slate-100 transition-colors cursor-pointer tabular-nums"
-              >
-                <BellRing className="w-4 h-4 text-[#F28A45]" />
-                <span className="hidden sm:inline">J-{leadDays}</span>
-                <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-md bg-[#F28A45] text-[#172B46] text-[10px] font-extrabold leading-none">
-                  {approachingCount}
-                </span>
-              </button>
-            )}
+
+              {notifOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30 bg-[#172B46]/25 lg:bg-transparent"
+                    onClick={() => setNotifOpen(false)}
+                  />
+                  <div className="fixed inset-x-3 top-[50px] sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-[390px] max-h-[75vh] bg-white rounded-2xl border border-[#172B46]/15 shadow-xl z-40 flex flex-col overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 bg-[#F7F8FA]">
+                      <div>
+                        <p className="text-sm font-extrabold text-[#172B46]">
+                          Centre de notifications
+                        </p>
+                        <p className="text-[11px] text-[#29445F] tabular-nums">
+                          {notificationsSummary.totalCount === 0
+                            ? 'Aucune alerte active'
+                            : `${notificationsSummary.totalCount} alerte(s) dédupliquée(s)${
+                                notificationsSummary.urgentCount > 0
+                                  ? ` · ${notificationsSummary.urgentCount} prioritaire(s)`
+                                  : ''
+                              }`}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        aria-label="Fermer les notifications"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#29445F] hover:bg-slate-200/70"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="overflow-y-auto divide-y divide-slate-100">
+                      {notificationsSummary.items.length === 0 ? (
+                        <div className="p-6 text-center space-y-1.5">
+                          <CheckCircle2 className="w-6 h-6 text-[#27856F] mx-auto" />
+                          <p className="text-xs font-bold text-[#172B46]">Tout est en ordre</p>
+                          <p className="text-[11px] text-[#29445F]">
+                            Aucune séance non pointée, relance urgente ou anomalie détectée.
+                          </p>
+                        </div>
+                      ) : (
+                        notificationsSummary.items.map((n) => (
+                          <button
+                            key={n.eventKey}
+                            type="button"
+                            onClick={() => handleClickNotification(n)}
+                            className="w-full text-left px-4 py-3 flex items-start justify-between gap-3 hover:bg-slate-50 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div
+                                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                  n.priority === 'urgent'
+                                    ? 'bg-[#F28A45]/20 text-[#c85e1b]'
+                                    : n.priority === 'action'
+                                      ? 'bg-[#EEF4F8] text-[#172B46]'
+                                      : 'bg-slate-100 text-[#29445F]'
+                                }`}
+                              >
+                                {n.kind === 'coherence' || n.kind === 'sync_hors_ligne' ? (
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                ) : n.kind === 'seance_non_pointee' ? (
+                                  <CalendarClock className="w-3.5 h-3.5" />
+                                ) : (
+                                  <BellRing className="w-3.5 h-3.5" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-[#172B46] truncate">
+                                  {n.title}
+                                </p>
+                                <p className="text-[11px] text-[#29445F] mt-0.5 line-clamp-2">
+                                  {n.description}
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-[#29445F]/70 shrink-0 mt-1" />
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
             {pendingCount > 0 && (
               <button
                 type="button"
@@ -380,14 +531,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
-                <span>{pendingCount} en attente</span>
+                <span className="hidden sm:inline">{pendingCount} en attente</span>
+                <span className="sm:hidden">{pendingCount}</span>
               </button>
             )}
             <span
               className={`lg:hidden inline-flex items-center justify-center min-h-[44px] px-1.5 text-xs font-semibold ${
                 isOnline ? 'text-[#27856F]' : 'text-[#F28A45]'
               }`}
-              title={isOnline ? 'En ligne' : 'Hors ligne'}
+              title={isOnline ? 'En ligne · Synchronisé' : 'Hors ligne'}
               aria-label={isOnline ? 'En ligne' : 'Hors ligne'}
             >
               {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}

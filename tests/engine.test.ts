@@ -29,17 +29,25 @@ import {
   validateStudentDiscountInput,
 } from '../src/engine/billingEngine.ts';
 import {
+  buildTreasuryClosingDocId,
   buildValidatedPaymentPlan,
   computeCashReconciliationSummary,
   computeCollectionRatePercent,
   computeFinancialReport,
   computeNextSequentialCode,
   computePaymentCancellationPlan,
+  computePeriodicTreasurySummary,
+  computeTreasuryPeriodDivergence,
   distributeFundsAcrossInvoicesFifo,
+  findClosedTreasuryPeriodForDate,
   getEffectivePromiseStatus,
   getMaxRefundableAmount,
+  getSuggestedOpeningCashBalance,
+  getSuggestedPeriodicOpeningBalance,
+  listTreasuryPeriods,
   PAYMENT_METHOD_LABELS,
   PAYMENT_PROMISE_STATUS_LABELS,
+  resolveTreasuryPeriodForDate,
   validateFamilyGroupedEntries,
   validatePaymentPromiseInput,
 } from '../src/engine/financeEngine.ts';
@@ -75,8 +83,12 @@ import {
   validateProspectStageTransition,
   verifyGroupSeatsConsistency,
 } from '../src/engine/groupEngine.ts';
+import { runConsistencyChecks } from '../src/engine/consistencyEngine.ts';
+import { buildSmartNotifications } from '../src/engine/notificationsEngine.ts';
+import { buildStudentTimeline } from '../src/engine/timelineEngine.ts';
 import {
   createSignedBackupEnvelope,
+  toCsvString,
   validateAndNormalizeRestoreEnvelope,
 } from '../src/lib/backupEnvelope.ts';
 import {
@@ -96,6 +108,7 @@ import type {
   Invoice,
   OtherRevenue,
   Payment,
+  PaymentAllocation,
   PaymentPromise,
   PaymentPromiseHistory,
   Prospect,
@@ -2468,7 +2481,7 @@ test('LOT A — Détection des séances non pointées (findUnmarkedSessionsForDa
   const students: Student[] = [
     makeStudent({ id: 's1', groupId: g1.id, status: 'actif' }),
     makeStudent({ id: 's2', groupId: g1.id, status: 'inscrit' }),
-    makeStudent({ id: 's3_pause', groupId: g1.id, status: 'en_pause' }), // Exclu de l'appel
+    makeStudent({ id: 's3_pause', groupId: g1.id, status: 'en_pause' }), // Inclus dans l'appel (aligné AttendanceView)
     makeStudent({ id: 's4', groupId: g2.id, status: 'actif' }),
     makeStudent({ id: 's5', groupId: g2.id, status: 'suspendu' }),
     makeStudent({ id: 's6', groupId: g3Cancelled.id, status: 'actif' }),
@@ -2545,8 +2558,8 @@ test('LOT A — Détection des séances non pointées (findUnmarkedSessionsForDa
 
   assert.equal(alerts[1].group.id, g1.id);
   assert.equal(alerts[1].sessionExists, false);
-  assert.equal(alerts[1].totalStudents, 2);
-  assert.equal(alerts[1].unmarkedCount, 2);
+  assert.equal(alerts[1].totalStudents, 3);
+  assert.equal(alerts[1].unmarkedCount, 3);
 });
 
 test('LOT A — Recherche globale multi-domaines (accents, multi-mots, plafonds et ciblage)', () => {
@@ -3347,4 +3360,820 @@ test('LOT B — Remises individuelles par élève (non rétroactives, tarifs fut
   assert.equal(normalizedDisc.ok, true);
   assert.equal(normalizedDisc.normalizedData.studentDiscounts?.length, 1);
   assert.equal(normalizedDisc.normalizedData.studentDiscountHistory?.length, 1);
+});
+
+test('Trésorerie périodique (du 20 au 20) — Périodisation automatique, bornes inclusives et année suivante', () => {
+  // 1ère période : 1er au 20 septembre 2026 inclus
+  const pSep1 = resolveTreasuryPeriodForDate('2026-09-01');
+  const pSep20 = resolveTreasuryPeriodForDate('2026-09-20');
+  assert.equal(pSep1.startDate, '2026-09-01');
+  assert.equal(pSep1.endDate, '2026-09-20');
+  assert.equal(pSep1.isInitialCycle, true);
+  assert.equal(pSep20.key, pSep1.key);
+
+  // Bascule du 21 septembre -> 20 octobre 2026
+  const pSep21 = resolveTreasuryPeriodForDate('2026-09-21');
+  const pOct20 = resolveTreasuryPeriodForDate('2026-10-20');
+  assert.equal(pSep21.startDate, '2026-09-21');
+  assert.equal(pSep21.endDate, '2026-10-20');
+  assert.equal(pSep21.isInitialCycle, false);
+  assert.equal(pOct20.key, pSep21.key);
+
+  // 21 octobre -> 20 novembre 2026
+  const pOct21 = resolveTreasuryPeriodForDate('2026-10-21');
+  assert.equal(pOct21.startDate, '2026-10-21');
+  assert.equal(pOct21.endDate, '2026-11-20');
+
+  // Changement d'année : 21 décembre 2026 -> 20 janvier 2027
+  const pDec21 = resolveTreasuryPeriodForDate('2026-12-21');
+  const pJan05 = resolveTreasuryPeriodForDate('2027-01-05');
+  const pJan20 = resolveTreasuryPeriodForDate('2027-01-20');
+  assert.equal(pDec21.startDate, '2026-12-21');
+  assert.equal(pDec21.endDate, '2027-01-20');
+  assert.equal(pJan05.key, pDec21.key);
+  assert.equal(pJan20.key, pDec21.key);
+
+  // 21 janvier 2027 -> 20 février 2027
+  const pJan21 = resolveTreasuryPeriodForDate('2027-01-21');
+  assert.equal(pJan21.startDate, '2027-01-21');
+  assert.equal(pJan21.endDate, '2027-02-20');
+});
+
+test('Trésorerie périodique — Calcul global multi-canaux, exclusion des factures impayées, report et isolation caisse espèces', () => {
+  const payments: Payment[] = [
+    // P1 (01-20 sept 2026) : Wave + Espèces (dont part payée par crédit élève non recomptée)
+    {
+      id: 'p1',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-001',
+      studentId: 'stu_1',
+      primaryInvoiceId: 'inv_p1',
+      paymentType: 'initial',
+      amountCashReceived: 15000,
+      creditApplied: 5000,
+      totalSettled: 20000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'wave',
+      paymentDate: '2026-09-05',
+      paymentDateTimeAbidjan: '2026-09-05 10:00:00',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_p1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+    // Paiement uniquement par crédit (amountCashReceived = 0 -> aucune entrée de trésorerie)
+    {
+      id: 'p_credit_only',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-002',
+      studentId: 'stu_1',
+      primaryInvoiceId: 'inv_p2',
+      paymentType: 'complementaire',
+      amountCashReceived: 0,
+      creditApplied: 5000,
+      totalSettled: 5000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-09-10',
+      paymentDateTimeAbidjan: '2026-09-10 10:00:00',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_p_cred',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+    // Paiement annulé en P1 -> ignoré
+    {
+      id: 'p_void',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-003',
+      studentId: 'stu_1',
+      primaryInvoiceId: 'inv_p3',
+      paymentType: 'initial',
+      amountCashReceived: 99000,
+      creditApplied: 0,
+      totalSettled: 99000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'orange_money',
+      paymentDate: '2026-09-12',
+      paymentDateTimeAbidjan: '2026-09-12 10:00:00',
+      printCount: 1,
+      status: 'annule',
+      operationId: 'op_p_void',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+    // P2 (21 sept - 20 oct 2026) : Moov Money au 20 oct inclus
+    {
+      id: 'p2',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-004',
+      studentId: 'stu_2',
+      primaryInvoiceId: 'inv_p4',
+      paymentType: 'initial',
+      amountCashReceived: 25000,
+      creditApplied: 0,
+      totalSettled: 25000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'moov_money',
+      paymentDate: '2026-10-20',
+      paymentDateTimeAbidjan: '2026-10-20 16:00:00',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_p2',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const otherRevenues: OtherRevenue[] = [
+    {
+      id: 'rev1',
+      tenantId: 'cap_savoir',
+      reference: 'REC-EXT-01',
+      category: 'Frais dossier',
+      description: 'Inscription',
+      amount: 5000,
+      method: 'mtn_momo',
+      revenueDate: '2026-09-20',
+      status: 'validee',
+      operationId: 'op_rev1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const expenses: Expense[] = [
+    {
+      id: 'exp1',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-01',
+      category: 'Fournitures',
+      description: 'Craies et cahiers',
+      amount: 4000,
+      method: 'especes',
+      expenseDate: '2026-09-15',
+      status: 'validee',
+      operationId: 'op_exp1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+    // Dépense annulée -> ignorée
+    {
+      id: 'exp_void',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-02',
+      category: 'Erreur',
+      description: 'Annulée',
+      amount: 50000,
+      method: 'wave',
+      expenseDate: '2026-09-16',
+      status: 'annulee',
+      operationId: 'op_exp_void',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  const refunds: Refund[] = [
+    {
+      id: 'ref1',
+      tenantId: 'cap_savoir',
+      refundReceiptNumber: 'REMB-01',
+      paymentId: 'p2',
+      studentId: 'stu_2',
+      amount: 3000,
+      method: 'moov_money',
+      reason: 'Trop perçu partiel',
+      refundDate: '2026-10-20',
+      operationId: 'op_ref1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+
+  // Une ancienne clôture caisse espèces physique NE DOIT PAS polluer la trésorerie périodique !
+  const legacyPhysicalClosing: CashClosing = {
+    id: 'clot_legacy',
+    tenantId: 'cap_savoir',
+    reference: 'CLOT-20260919-01',
+    closingDate: '2026-09-19',
+    openingCashBalance: 0,
+    cashInflows: 999999,
+    cashOutflows: 0,
+    theoreticalCashBalance: 999999,
+    countedCashBalance: 888888,
+    variance: -111111,
+    varianceJustification: 'Test physique',
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+
+  // Vérifier que getSuggestedOpeningCashBalance garde bien les clôtures espèces uniquement
+  assert.equal(getSuggestedOpeningCashBalance([legacyPhysicalClosing]), 888888);
+
+  const period1 = resolveTreasuryPeriodForDate('2026-09-10');
+  const period2 = resolveTreasuryPeriodForDate('2026-10-05');
+
+  const summary1 = computePeriodicTreasurySummary({
+    period: period1,
+    closings: [legacyPhysicalClosing],
+    payments,
+    otherRevenues,
+    expenses,
+    refunds,
+  });
+  assert.equal(summary1.openingBalance, 0);
+  assert.equal(summary1.totalInflows, 20000); // 15000 (Wave) + 5000 (MTN)
+  assert.equal(summary1.totalOutflows, 4000); // 4000 (Dépense validée)
+  assert.equal(summary1.theoreticalClosingBalance, 16000);
+
+  // En période 2 sans clôture de période 1, l'ouverture est reportée automatiquement à 16 000 FCFA
+  const summary2Auto = computePeriodicTreasurySummary({
+    period: period2,
+    closings: [legacyPhysicalClosing],
+    payments,
+    otherRevenues,
+    expenses,
+    refunds,
+  });
+  assert.equal(summary2Auto.openingBalance, 16000);
+  assert.equal(summary2Auto.totalInflows, 25000);
+  assert.equal(summary2Auto.totalOutflows, 3000);
+  assert.equal(summary2Auto.theoreticalClosingBalance, 38000);
+
+  // Si période 1 est clôturée en trésorerie globale avec montant déclaré 15 500 (-500 écart),
+  // période 2 doit repartir sur 15 500 !
+  const globalClosing1: CashClosing = {
+    id: 'clot_global_1',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-20260920-01',
+    closingDate: '2026-09-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: period1.key,
+    periodStartDate: period1.startDate,
+    periodEndDate: period1.endDate,
+    totalInflows: 20000,
+    totalOutflows: 4000,
+    openingCashBalance: 0,
+    cashInflows: 20000,
+    cashOutflows: 4000,
+    theoreticalCashBalance: 16000,
+    countedCashBalance: 15500,
+    variance: -500,
+    varianceJustification: 'Monnaie manquante',
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+
+  assert.equal(
+    getSuggestedOpeningCashBalance([legacyPhysicalClosing, globalClosing1]),
+    888888
+  );
+  assert.equal(
+    getSuggestedPeriodicOpeningBalance({
+      period: period2,
+      closings: [legacyPhysicalClosing, globalClosing1],
+      payments,
+      otherRevenues,
+      expenses,
+      refunds,
+    }),
+    15500
+  );
+
+  // La liste continue des périodes démarre bien au 1er sept 2026 jusqu'au cycle courant
+  const periods = listTreasuryPeriods({
+    currentDate: '2026-11-25',
+    payments,
+    otherRevenues,
+    expenses,
+    refunds,
+    cashClosings: [globalClosing1],
+  });
+  assert.equal(periods[periods.length - 1].startDate, '2026-09-01');
+  assert.equal(periods[0].startDate, '2026-11-21');
+  assert.equal(periods[0].endDate, '2026-12-20');
+});
+
+test('Audit fixes — findUnmarkedSessionsForDate inclut en_pause et désactivation remise autorisée malgré baisse de tarif', () => {
+  const grp: Group = {
+    id: 'grp_1',
+    tenantId: 'cap_savoir',
+    code: 'G1',
+    name: 'Groupe 1',
+    levels: ['CM1'],
+    capacity: 20,
+    activeStudentCount: 2,
+    activeDays: [1], // Lundi
+    startTime: '16:00',
+    endTime: '18:00',
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+  const students: Student[] = [
+    makeStudent({ id: 's_act', groupId: 'grp_1', status: 'actif' }),
+    makeStudent({ id: 's_pause', groupId: 'grp_1', status: 'en_pause' }),
+    makeStudent({ id: 's_pre', groupId: 'grp_1', status: 'preinscrit' }),
+  ];
+
+  // Lundi 2026-10-05 (day=1)
+  const alerts = findUnmarkedSessionsForDate({
+    date: '2026-10-05',
+    groups: [grp],
+    groupScheduleHistory: [],
+    sessions: [],
+    attendances: [],
+    students,
+  });
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].totalStudents, 2); // actif + en_pause, hors preinscrit
+
+  // Désactivation d'une remise montant_fixe de 10 000 FCFA même si le tarif de base a été baissé à 5 000 FCFA
+  const resDeactivate = validateStudentDiscountInput({
+    discountType: 'montant_fixe',
+    value: 10000,
+    isActive: false,
+    effectiveFromDate: '2026-10-01',
+    reason: 'Fin de bourse exceptionnelle',
+    referenceBaseAmount: 5000,
+  });
+  assert.equal(resDeactivate.isActive, false);
+  assert.equal(resDeactivate.value, 10000);
+});
+
+test('Chronologie élève, Contrôle de cohérence, Notifications dédupliquées et CSV sécurisé', () => {
+  const student = makeStudent({ id: 'stu_tl', groupId: 'grp_a' });
+  const grp: Group = {
+    id: 'grp_a',
+    tenantId: 'cap_savoir',
+    code: 'GA',
+    name: 'Groupe A',
+    levels: ['CM1'],
+    capacity: 20,
+    activeStudentCount: 5, // Volontairement désynchronisé pour le contrôle de cohérence
+    activeDays: [1, 3],
+    startTime: '16:00',
+    endTime: '18:00',
+    effectiveFromDate: '2026-01-01',
+    isArchived: false,
+    deviceId: 'dev_1',
+  };
+  const inv = makeInvoice({ id: 'inv_tl', studentId: 'stu_tl', generatedDate: '2026-10-05' });
+  const pay: Payment = {
+    id: 'pay_tl',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-TL-1',
+    studentId: 'stu_tl',
+    primaryInvoiceId: 'inv_tl',
+    paymentType: 'initial',
+    amountCashReceived: 5000,
+    creditApplied: 0,
+    totalSettled: 5000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'moov_money',
+    paperReceipt: 'CAH-99',
+    paymentDate: '2026-10-06',
+    paymentDateTimeAbidjan: '2026-10-06 11:00:00',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_pay_tl',
+    createdBy: 'owner@capsavoir.test',
+    deviceId: 'dev_1',
+  };
+  const att: AttendanceRecord = {
+    id: 'att_tl',
+    tenantId: 'cap_savoir',
+    sessionId: 'sess_tl',
+    groupId: 'grp_a',
+    studentId: 'stu_tl',
+    date: '2026-10-07',
+    status: 'absent_non_justifie',
+    version: 1,
+    operationId: 'op_att_tl',
+    deviceId: 'dev_1',
+  };
+
+  const timeline = buildStudentTimeline({
+    student,
+    today: '2026-10-07',
+    groups: [grp],
+    groupAssignments: [],
+    attendances: [att],
+    invoices: [inv],
+    payments: [pay],
+    refunds: [],
+    parentReminders: [],
+    paymentPromises: [],
+    paymentPromiseHistory: [],
+    studentDiscountHistory: [],
+  });
+  assert.ok(timeline.some((e) => e.category === 'academique'));
+  assert.ok(timeline.some((e) => e.category === 'finances' && e.title.includes('REC-TL-1')));
+  assert.ok(timeline.some((e) => e.category === 'presences'));
+
+  // Contrôle de cohérence (lecture seule) détecte l'écart d'effectif + ventilation manquante
+  const report = runConsistencyChecks({
+    students: [student],
+    groups: [grp],
+    groupSeats: [],
+    invoices: [inv],
+    payments: [pay],
+    paymentAllocations: [] as PaymentAllocation[],
+    refunds: [],
+    cashClosings: [],
+    paymentPromises: [],
+    financialAdjustments: [],
+    offlineQueue: [],
+  });
+  assert.ok(report.criticalCount >= 1);
+  assert.ok(report.warningCount >= 1);
+  assert.ok(report.anomalies.some((a) => a.category === 'ventilation_paiement'));
+  assert.ok(report.anomalies.some((a) => a.category === 'places_groupe'));
+
+  // Notifications dédupliquées par eventKey
+  const notifs = buildSmartNotifications({
+    today: '2026-10-07',
+    centerSettings: null,
+    students: [student],
+    groups: [grp],
+    groupSeats: [],
+    groupScheduleHistory: [],
+    sessions: [],
+    attendances: [att],
+    invoices: [inv],
+    payments: [pay],
+    paymentAllocations: [],
+    refunds: [],
+    cashClosings: [],
+    paymentPromises: [],
+    financialAdjustments: [],
+    prospects: [],
+    offlineQueue: [],
+  });
+  const keys = new Set(notifs.items.map((i) => i.eventKey));
+  assert.equal(keys.size, notifs.items.length);
+
+  // Neutralisation formule CSV (anti-CSV injection)
+  const csv = toCsvString(['Col'], [['=SUM(A1:A2)'], ['+cmd'], ['Normal']]);
+  assert.ok(csv.includes("'=SUM(A1:A2)"));
+  assert.ok(csv.includes("'+cmd"));
+});
+
+test('Intégrité post-clôture (du 20 au 20), divergence figé/réel et tri intra-journée timeline', () => {
+  assert.equal(buildTreasuryClosingDocId('2026-09-01__2026-09-20'), 'tres_2026-09-01__2026-09-20');
+
+  const closedSept: CashClosing = {
+    id: 'tres_2026-09-01__2026-09-20',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-20260920-01',
+    closingDate: '2026-09-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: '2026-09-01__2026-09-20',
+    periodStartDate: '2026-09-01',
+    periodEndDate: '2026-09-20',
+    totalInflows: 50000,
+    totalOutflows: 10000,
+    openingCashBalance: 0,
+    cashInflows: 50000,
+    cashOutflows: 10000,
+    theoreticalCashBalance: 40000,
+    countedCashBalance: 40000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.test',
+    deviceId: 'dev_1',
+  };
+
+  // Clôture physique caisse_especes ignorée par findClosedTreasuryPeriodForDate
+  const legacyCashClosing: CashClosing = {
+    ...closedSept,
+    id: 'clot_legacy_oct',
+    reference: 'CLOT-20261005-01',
+    closingDate: '2026-10-05',
+    closingScope: 'caisse_especes',
+    periodKey: undefined,
+    periodStartDate: undefined,
+    periodEndDate: undefined,
+  };
+
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-01', [legacyCashClosing, closedSept])?.id, closedSept.id);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-20', [legacyCashClosing, closedSept])?.id, closedSept.id);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-21', [legacyCashClosing, closedSept]), null);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-10-05', [legacyCashClosing, closedSept]), null);
+
+  // Détection de divergence après correction exceptionnelle post-clôture
+  const septPeriod = resolveTreasuryPeriodForDate('2026-09-10');
+  const payAfterCancel: Payment[] = [
+    {
+      id: 'pay_sept_1',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-2026-0901',
+      studentId: 'stu_tl',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 35000,
+      creditApplied: 0,
+      totalSettled: 35000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-09-10',
+      paymentDateTimeAbidjan: '2026-09-10 15:30:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_s1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+  const summaryWithDiv = computePeriodicTreasurySummary({
+    period: septPeriod,
+    closings: [closedSept],
+    payments: payAfterCancel,
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  const div = computeTreasuryPeriodDivergence(summaryWithDiv);
+  assert.ok(div);
+  assert.equal(div.hasDivergence, true);
+  assert.equal(div.inflowsDelta, -15000);
+  assert.equal(div.outflowsDelta, -10000);
+  assert.equal(div.theoreticalDelta, -5000);
+
+  // consistencyEngine remonte l'anomalie critique en lecture seule
+  const checkReport = runConsistencyChecks({
+    students: [],
+    groups: [],
+    groupSeats: [],
+    invoices: [],
+    payments: [],
+    paymentAllocations: [],
+    refunds: [],
+    expenses: [],
+    otherRevenues: [],
+    cashClosings: [closedSept],
+    paymentPromises: [],
+    financialAdjustments: [],
+    offlineQueue: [],
+  });
+  assert.ok(checkReport.anomalies.some((a) => a.id === `closing_div:${closedSept.id}` && a.severity === 'critique'));
+
+  // Tri intra-journée timeline : paiement "2026-09-10 15:30:00 GMT" doit passer AVANT présence "T12:00:00" et échéance "T10:00:00"
+  const stu: Student = {
+    id: 'stu_tl',
+    tenantId: 'cap_savoir',
+    matricule: 'CS-TL-2',
+    firstName: 'Awa',
+    lastName: 'Koné',
+    fullNameNormalized: 'awa kone',
+    level: 'CM1',
+    status: 'actif',
+    groupId: 'grp_a',
+    enrollmentDate: '2026-09-10',
+    courseStartDate: '2026-09-10',
+    guardianName: 'Parent',
+    guardianPhone: '+2250700000000',
+    deviceId: 'dev_1',
+  };
+  const invSameDay: Invoice = {
+    id: 'inv_1',
+    tenantId: 'cap_savoir',
+    invoiceNumber: 'ECH-TL-SD',
+    studentId: 'stu_tl',
+    levelAtGeneration: 'CM1',
+    cycleStartDate: '2026-09-10',
+    cycleEndDate: '2026-10-09',
+    generatedDate: '2026-09-10',
+    anchorDay: 10,
+    amountDue: 35000,
+    amountPaid: 35000,
+    remainingAmount: 0,
+    status: 'payee',
+    deviceId: 'dev_1',
+  };
+  const attSameDay: AttendanceRecord = {
+    id: 'att_sd',
+    tenantId: 'cap_savoir',
+    sessionId: 'sess_sd',
+    groupId: 'grp_a',
+    studentId: 'stu_tl',
+    date: '2026-09-10',
+    status: 'present',
+    version: 1,
+    operationId: 'op_att_sd',
+    deviceId: 'dev_1',
+  };
+  const tl = buildStudentTimeline({
+    student: stu,
+    today: '2026-09-10',
+    groups: [],
+    groupAssignments: [],
+    attendances: [attSameDay],
+    invoices: [invSameDay],
+    payments: payAfterCancel,
+    refunds: [],
+    parentReminders: [],
+    paymentPromises: [],
+    paymentPromiseHistory: [],
+    studentDiscountHistory: [],
+  });
+  assert.equal(tl[0].id, 'pay:pay_sept_1');
+  assert.equal(tl[1].id, 'att:att_sd');
+  assert.equal(tl[2].id, 'inv:inv_1');
+  assert.equal(tl[3].id, 'enroll:stu_tl');
+});
+test('Intégrité post-clôture (du 20 au 20), divergence figé/réel et tri intra-journée timeline', () => {
+  assert.equal(buildTreasuryClosingDocId('2026-09-01__2026-09-20'), 'tres_2026-09-01__2026-09-20');
+
+  const closedSept: CashClosing = {
+    id: 'tres_2026-09-01__2026-09-20',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-20260920-01',
+    closingDate: '2026-09-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: '2026-09-01__2026-09-20',
+    periodStartDate: '2026-09-01',
+    periodEndDate: '2026-09-20',
+    totalInflows: 50000,
+    totalOutflows: 10000,
+    openingCashBalance: 0,
+    cashInflows: 50000,
+    cashOutflows: 10000,
+    theoreticalCashBalance: 40000,
+    countedCashBalance: 40000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.test',
+    deviceId: 'dev_1',
+  };
+
+  // Clôture physique caisse_especes ignorée par findClosedTreasuryPeriodForDate
+  const legacyCashClosing: CashClosing = {
+    ...closedSept,
+    id: 'clot_legacy_oct',
+    reference: 'CLOT-20261005-01',
+    closingDate: '2026-10-05',
+    closingScope: 'caisse_especes',
+    periodKey: undefined,
+    periodStartDate: undefined,
+    periodEndDate: undefined,
+  };
+
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-01', [legacyCashClosing, closedSept])?.id, closedSept.id);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-20', [legacyCashClosing, closedSept])?.id, closedSept.id);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-09-21', [legacyCashClosing, closedSept]), null);
+  assert.equal(findClosedTreasuryPeriodForDate('2026-10-05', [legacyCashClosing, closedSept]), null);
+
+  // Détection de divergence après correction exceptionnelle post-clôture
+  const septPeriod = resolveTreasuryPeriodForDate('2026-09-10');
+  const payAfterCancel: Payment[] = [
+    {
+      id: 'pay_sept_1',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-2026-0901',
+      studentId: 'stu_tl',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 35000,
+      creditApplied: 0,
+      totalSettled: 35000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-09-10',
+      paymentDateTimeAbidjan: '2026-09-10 15:30:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_s1',
+      createdBy: 'owner@capsavoir.test',
+      deviceId: 'dev_1',
+    },
+  ];
+  const summaryWithDiv = computePeriodicTreasurySummary({
+    period: septPeriod,
+    closings: [closedSept],
+    payments: payAfterCancel,
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  const div = computeTreasuryPeriodDivergence(summaryWithDiv);
+  assert.ok(div);
+  assert.equal(div.hasDivergence, true);
+  assert.equal(div.inflowsDelta, -15000);
+  assert.equal(div.outflowsDelta, -10000);
+  assert.equal(div.theoreticalDelta, -5000);
+
+  // consistencyEngine remonte l'anomalie critique en lecture seule
+  const checkReport = runConsistencyChecks({
+    students: [],
+    groups: [],
+    groupSeats: [],
+    invoices: [],
+    payments: [],
+    paymentAllocations: [],
+    refunds: [],
+    expenses: [],
+    otherRevenues: [],
+    cashClosings: [closedSept],
+    paymentPromises: [],
+    financialAdjustments: [],
+    offlineQueue: [],
+  });
+  assert.ok(checkReport.anomalies.some((a) => a.id === `closing_div:${closedSept.id}` && a.severity === 'critique'));
+
+  // Tri intra-journée timeline : paiement "2026-09-10 15:30:00 GMT" doit passer AVANT présence "T12:00:00" et échéance "T10:00:00"
+  const stu: Student = {
+    id: 'stu_tl',
+    tenantId: 'cap_savoir',
+    matricule: 'CS-TL-2',
+    firstName: 'Awa',
+    lastName: 'Koné',
+    fullNameNormalized: 'awa kone',
+    level: 'CM1',
+    status: 'actif',
+    groupId: 'grp_a',
+    enrollmentDate: '2026-09-10',
+    courseStartDate: '2026-09-10',
+    guardianName: 'Parent',
+    guardianPhone: '+2250700000000',
+    deviceId: 'dev_1',
+  };
+  const invSameDay: Invoice = {
+    id: 'inv_1',
+    tenantId: 'cap_savoir',
+    invoiceNumber: 'ECH-TL-SD',
+    studentId: 'stu_tl',
+    levelAtGeneration: 'CM1',
+    cycleStartDate: '2026-09-10',
+    cycleEndDate: '2026-10-09',
+    generatedDate: '2026-09-10',
+    anchorDay: 10,
+    amountDue: 35000,
+    amountPaid: 35000,
+    remainingAmount: 0,
+    status: 'payee',
+    deviceId: 'dev_1',
+  };
+  const attSameDay: AttendanceRecord = {
+    id: 'att_sd',
+    tenantId: 'cap_savoir',
+    sessionId: 'sess_sd',
+    groupId: 'grp_a',
+    studentId: 'stu_tl',
+    date: '2026-09-10',
+    status: 'present',
+    version: 1,
+    operationId: 'op_att_sd',
+    deviceId: 'dev_1',
+  };
+  const tl = buildStudentTimeline({
+    student: stu,
+    today: '2026-09-10',
+    groups: [],
+    groupAssignments: [],
+    attendances: [attSameDay],
+    invoices: [invSameDay],
+    payments: payAfterCancel,
+    refunds: [],
+    parentReminders: [],
+    paymentPromises: [],
+    paymentPromiseHistory: [],
+    studentDiscountHistory: [],
+  });
+  assert.equal(tl[0].id, 'pay:pay_sept_1');
+  assert.equal(tl[1].id, 'att:att_sd');
+  assert.equal(tl[2].id, 'inv:inv_1');
+  assert.equal(tl[3].id, 'enroll:stu_tl');
 });

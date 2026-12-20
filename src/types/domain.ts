@@ -412,11 +412,19 @@ export interface FinancialAdjustment {
   deviceId: string;
 }
 
+export type ClosingScope = 'caisse_especes' | 'tresorerie_globale';
+
 export interface CashClosing {
   id: string;
   tenantId: string;
   reference: string;
   closingDate: string;
+  closingScope?: ClosingScope;
+  periodKey?: string;
+  periodStartDate?: string;
+  periodEndDate?: string;
+  totalInflows?: number;
+  totalOutflows?: number;
   openingCashBalance: number;
   cashInflows: number;
   cashOutflows: number;

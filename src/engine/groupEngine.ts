@@ -6,6 +6,7 @@ import type {
   GroupScheduleHistory,
   GroupSeat,
   ProspectStage,
+  SessionStatus,
   Student,
   StudentStatus,
 } from '../types/domain';
@@ -960,7 +961,10 @@ export function findUnmarkedSessionsForDate(params: {
     const roster = students.filter(
       (s) =>
         s.groupId === group.id &&
-        (s.status === 'inscrit' || s.status === 'actif' || s.status === 'suspendu')
+        (s.status === 'inscrit' ||
+          s.status === 'actif' ||
+          s.status === 'suspendu' ||
+          s.status === 'en_pause')
     );
     if (roster.length === 0) continue;
 
@@ -1007,3 +1011,116 @@ export function findUnmarkedSessionsForDate(params: {
 
   return alerts.sort((a, b) => a.startTime.localeCompare(b.startTime) || a.group.code.localeCompare(b.group.code));
 }
+
+export interface RecentAbsenceItem {
+  attendance: AttendanceRecord;
+  student: Student;
+  group?: Group;
+}
+
+/**
+ * Retourne les absences récentes (justifiées ou non) sur une fenêtre inclusive [minDate..currentDate],
+ * en excluant les séances annulées ou reportées.
+ */
+export function findRecentAbsences(params: {
+  minDate: string;
+  currentDate: string;
+  attendances: ReadonlyArray<AttendanceRecord>;
+  sessions: ReadonlyArray<CourseSession>;
+  students: ReadonlyArray<Student>;
+  groups: ReadonlyArray<Group>;
+}): RecentAbsenceItem[] {
+  const { minDate, currentDate, attendances, sessions, students, groups } = params;
+  const studentMap = new Map(students.map((s) => [s.id, s]));
+  const groupMap = new Map(groups.map((g) => [g.id, g]));
+  const sessionMap = new Map(sessions.map((s) => [s.id, s]));
+
+  const items: RecentAbsenceItem[] = [];
+  for (const att of attendances) {
+    if (att.date < minDate || att.date > currentDate) continue;
+    if (att.status !== 'absent_non_justifie' && att.status !== 'absent_justifie') continue;
+    const sess = sessionMap.get(att.sessionId);
+    if (sess && (sess.status === 'annulee' || sess.status === 'reportee')) continue;
+    const stu = studentMap.get(att.studentId);
+    if (!stu || stu.status === 'archive' || stu.status === 'parti') continue;
+    items.push({
+      attendance: att,
+      student: stu,
+      group: groupMap.get(att.groupId),
+    });
+  }
+
+  return items.sort(
+    (a, b) =>
+      b.attendance.date.localeCompare(a.attendance.date) ||
+      (a.attendance.status === 'absent_non_justifie' ? -1 : 1)
+  );
+}
+
+export interface ScheduledCoursePreview {
+  date: string;
+  group: Group;
+  startTime: string;
+  endTime: string;
+  room?: string;
+  status: SessionStatus;
+}
+
+/**
+ * Liste les prochains cours (y compris aujourd'hui) sur [startDate..endDate], hors séances annulées/reportées.
+ */
+export function findUpcomingGroupCourses(params: {
+  startDate: string;
+  endDate: string;
+  groups: ReadonlyArray<Group>;
+  groupScheduleHistory: GroupScheduleHistory[];
+  sessions: ReadonlyArray<CourseSession>;
+}): ScheduledCoursePreview[] {
+  const { startDate, endDate, groups, groupScheduleHistory, sessions } = params;
+  if (startDate > endDate) return [];
+
+  const previews: ScheduledCoursePreview[] = [];
+  const activeGroups = groups.filter((g) => !g.isArchived);
+  let cursor = startDate;
+  let guard = 0;
+
+  while (cursor <= endDate && guard < 31) {
+    const dow = new Date(Date.parse(`${cursor}T12:00:00Z`)).getUTCDay();
+    for (const g of activeGroups) {
+      const existing = resolveSessionForGroupDate([...sessions], g.id, cursor);
+      if (existing) {
+        if (existing.status === 'annulee' || existing.status === 'reportee') continue;
+        previews.push({
+          date: cursor,
+          group: g,
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          room: existing.room || g.room,
+          status: existing.status,
+        });
+        continue;
+      }
+      const sched = resolveScheduleForDate(g, groupScheduleHistory, cursor);
+      if (sched.days.includes(dow)) {
+        previews.push({
+          date: cursor,
+          group: g,
+          startTime: sched.startTime,
+          endTime: sched.endTime,
+          room: g.room,
+          status: 'prevue',
+        });
+      }
+    }
+    cursor = addDaysToIsoDate(cursor, 1);
+    guard += 1;
+  }
+
+  return previews.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.startTime.localeCompare(b.startTime) ||
+      a.group.code.localeCompare(b.group.code)
+  );
+}
+

@@ -1068,7 +1068,7 @@ export const SettingsView: React.FC = () => {
           bodyClassName="space-y-3 text-xs"
         >
           <p className="text-[#29445F] leading-relaxed">
-            Supprime définitivement tous les élèves, échéances, paiements, dépenses, présences, prospects, groupes personnalisés, journaux et le cache hors ligne local pour repartir à zéro. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus si vous souhaitez conserver une archive.
+            Supprime uniquement les <strong>données opérationnelles mutables non liées à la comptabilité</strong> et le cache hors ligne local. Par sécurité, les écritures financières immuables (paiements, ventilations, remboursements, dépenses, autres recettes, clôtures, écritures correctives), les historiques, le registre d’opérations, le journal d’audit et les fiches liées ne sont <strong>jamais</strong> supprimés par l’application. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus.
           </p>
 
           {purgeMsg && (
@@ -1120,7 +1120,9 @@ export const SettingsView: React.FC = () => {
                       const res = await purgeAllOwnerWrittenData();
                       setShowPurgeConfirm(false);
                       setPurgeWord('');
-                      setPurgeMsg(`Nettoyage terminé : ${res.deletedCount} document(s) supprimé(s) et cache local réinitialisé.`);
+                      setPurgeMsg(
+                        `Nettoyage sélectif terminé : ${res.deletedCount} document(s) mutable(s) supprimé(s), ${res.preservedImmutableCount} écriture(s)/archive(s) immuable(s) préservée(s) et cache local réinitialisé.`
+                      );
                     } catch (err) {
                       setPurgeErr(err instanceof Error ? err.message : 'Échec du nettoyage complet.');
                     } finally {

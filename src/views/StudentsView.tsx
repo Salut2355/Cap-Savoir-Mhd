@@ -20,6 +20,7 @@ import {
   Users,
   CheckCircle2,
   Percent,
+  Clock,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
@@ -42,6 +43,10 @@ import {
   studentOccupiesGroupSeat,
   validateGroupPlacement,
 } from '../engine/groupEngine';
+import {
+  buildStudentTimeline,
+  type StudentTimelineCategory,
+} from '../engine/timelineEngine';
 import { buildTelUrl, buildWhatsAppUrl } from '../lib/whatsapp';
 import {
   ACADEMIC_LEVELS,
@@ -55,7 +60,7 @@ import {
 } from '../types/domain';
 
 import { PageHeader } from '../components/ui/PageHeader';
-import { UnderlineTabs } from '../components/ui/Tabs';
+import { SegmentedTabs, UnderlineTabs } from '../components/ui/Tabs';
 import { EmptyState } from '../components/ui/EmptyState';
 import { BannerAlert } from '../components/ui/BannerAlert';
 import { ModalShell } from '../components/ui/ModalShell';
@@ -98,6 +103,7 @@ export interface StudentsPreset {
   studentId?: string | null;
   search?: string;
   scope?: 'actifs' | 'a_signaler' | 'tous' | 'impayes' | 'archives';
+  dossierTab?: 'infos' | 'finances' | 'presences' | 'chronologie';
   nonce: number;
 }
 
@@ -122,6 +128,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     payments,
     attendances,
     groupAssignments,
+    refunds,
     parentReminders,
     paymentPromises,
     paymentPromiseHistory,
@@ -157,7 +164,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
   const [showForm, setShowForm] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
-  const [dossierTab, setDossierTab] = useState<'infos' | 'finances' | 'presences'>('infos');
+  const [dossierTab, setDossierTab] = useState<'infos' | 'finances' | 'presences' | 'chronologie'>('infos');
+  const [timelineFilter, setTimelineFilter] = useState<'tous' | StudentTimelineCategory>('tous');
 
   useEffect(() => {
     if (!preset) return;
@@ -171,7 +179,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     }
     if (preset.studentId) {
       setSelectedStudentId(preset.studentId);
-      setDossierTab('infos');
+      setDossierTab(preset.dossierTab || 'infos');
+    } else if (preset.dossierTab) {
+      setDossierTab(preset.dossierTab);
     }
     onConsumePreset?.();
   }, [preset?.nonce]);
@@ -813,10 +823,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     setDiscFeedback(null);
     setDiscSaving(true);
     try {
+      const existingDisc = studentDiscounts.find((d) => d.studentId === selectedStudent.id);
+      const effectiveValue =
+        !targetActive && (!discValue || discValue <= 0) && existingDisc
+          ? existingDisc.value
+          : discValue;
       await saveStudentDiscount({
         studentId: selectedStudent.id,
         discountType: discType,
-        value: discValue,
+        value: effectiveValue,
         isActive: targetActive,
         effectiveFromDate: discEffectiveDate,
         reason: discReason,
@@ -1080,15 +1095,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               </div>
 
               {/* Dossier Tabs */}
-              <UnderlineTabs
-                value={dossierTab}
-                onChange={setDossierTab}
-                tabs={[
-                  { id: 'infos', label: 'Dossier & Groupes' },
-                  { id: 'finances', label: 'Échéances & Reçus' },
-                  { id: 'presences', label: 'Présences' },
-                ]}
-              />
+              <div className="overflow-x-auto no-scrollbar">
+                <UnderlineTabs
+                  value={dossierTab}
+                  onChange={setDossierTab}
+                  tabs={[
+                    { id: 'infos', label: 'Dossier & Groupes' },
+                    { id: 'finances', label: 'Échéances & Reçus' },
+                    { id: 'presences', label: 'Présences' },
+                    { id: 'chronologie', label: 'Chronologie' },
+                  ]}
+                />
+              </div>
 
               {dossierTab === 'infos' && (
                 <div className="space-y-3 text-xs">
@@ -1291,7 +1309,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       confirmDeleteStudentId === selectedStudent.id ? (
                         <div className="w-full rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-2">
                           <p className="text-xs font-semibold text-rose-900">
-                            Supprimer définitivement {selectedStudent.firstName} {selectedStudent.lastName} ainsi que ses échéances, paiements et présences ?
+                            Supprimer définitivement la fiche brouillon {selectedStudent.firstName} {selectedStudent.lastName} ? (Bloqué automatiquement si des factures, paiements ou historiques immuables existent.)
                           </p>
                           <div className="flex flex-wrap gap-2">
                             <button
@@ -1850,6 +1868,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               </button>
                             )}
                           </div>
+                          {discReason.trim().length < 3 && (
+                            <p className="col-span-2 text-[11px] text-[#29445F]">
+                              Saisissez un motif d’au moins 3 caractères pour activer, modifier ou désactiver la remise.
+                            </p>
+                          )}
                         </form>
                       ) : (
                         <p className="text-[11px] text-[#29445F]">
@@ -1979,6 +2002,90 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   )}
                 </div>
               )}
+
+              {dossierTab === 'chronologie' && (() => {
+                const allEvents = buildStudentTimeline({
+                  student: selectedStudent,
+                  today,
+                  groups,
+                  groupAssignments,
+                  attendances,
+                  invoices,
+                  payments,
+                  refunds,
+                  parentReminders,
+                  paymentPromises,
+                  paymentPromiseHistory,
+                  studentDiscountHistory,
+                });
+                const filteredEvents =
+                  timelineFilter === 'tous'
+                    ? allEvents
+                    : allEvents.filter((ev) => ev.category === timelineFilter);
+                const categoryToneBorder: Record<string, string> = {
+                  navy: 'border-l-[#172B46]',
+                  teal: 'border-l-[#27856F]',
+                  orange: 'border-l-[#F28A45]',
+                  danger: 'border-l-rose-600',
+                  neutral: 'border-l-slate-300',
+                };
+                return (
+                  <div className="space-y-3 text-xs">
+                    <div className="overflow-x-auto no-scrollbar pb-1">
+                      <SegmentedTabs
+                        value={timelineFilter}
+                        onChange={setTimelineFilter}
+                        tabs={[
+                          { id: 'tous', label: `Tout (${allEvents.length})` },
+                          { id: 'finances', label: 'Finances' },
+                          { id: 'presences', label: 'Présences' },
+                          { id: 'suivi', label: 'Suivi' },
+                          { id: 'academique', label: 'Scolaire' },
+                        ]}
+                      />
+                    </div>
+                    {filteredEvents.length === 0 ? (
+                      <EmptyState
+                        icon={<Clock className="w-5 h-5" />}
+                        title="Aucun événement sur ce filtre"
+                        description="L’historique complet (inscription, échéances, paiements, présences et relances) apparaît ici."
+                      />
+                    ) : (
+                      <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                        {filteredEvents.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className={`rounded-xl border border-slate-200/85 border-l-4 ${
+                              categoryToneBorder[ev.tone] || 'border-l-slate-300'
+                            } bg-white px-3 py-2.5 flex items-start justify-between gap-3`}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-[#172B46]">{ev.title}</p>
+                              <p className="text-[#29445F] mt-0.5 leading-snug">{ev.subtitle}</p>
+                              <p className="text-[11px] text-[#29445F]/75 mt-1 tabular-nums">
+                                {formatDateFr(ev.date)}
+                              </p>
+                            </div>
+                            {ev.amountLabel && (
+                              <span
+                                className={`font-bold tabular-nums shrink-0 ${
+                                  ev.tone === 'teal'
+                                    ? 'text-[#27856F]'
+                                    : ev.tone === 'danger'
+                                      ? 'text-rose-700'
+                                      : 'text-[#172B46]'
+                                }`}
+                              >
+                                {ev.amountLabel}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

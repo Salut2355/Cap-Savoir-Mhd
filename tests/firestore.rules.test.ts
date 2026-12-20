@@ -10,6 +10,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -1903,4 +1904,623 @@ test('Firestore Rules — List queries tenantId sur groupSeats, parentReminders,
     getDocs(query(collection(staffDb, 'devices'), where('tenantId', '==', TENANT_ID)))
   );
 });
+
+test('Firestore Rules — Lot B : identité acteur (promesses/remises), prefix disc_ et trésorerie périodique', async () => {
+  const ownerDb = ownerCtx().firestore();
+  const staffDb = staffCtx().firestore();
+  const ts = serverTimestamp();
+
+  // Promesse avec createdBy/updatedBy usurpés -> refusée
+  await assertFails(
+    setDoc(doc(staffDb, 'paymentPromises', 'prom_spoof_1'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      promisedAmount: 10000,
+      promisedDate: '2026-10-15',
+      status: 'a_venir',
+      createdBy: OWNER_EMAIL,
+      updatedBy: OWNER_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Promesse sans updatedBy -> refusée
+  await assertFails(
+    setDoc(doc(staffDb, 'paymentPromises', 'prom_missing_updated_by'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      promisedAmount: 10000,
+      promisedDate: '2026-10-15',
+      status: 'a_venir',
+      createdBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Promesse valide avec createdBy == updatedBy == authEmailLower -> acceptée
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'paymentPromises', 'prom_ok_1'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      promisedAmount: 10000,
+      promisedDate: '2026-10-15',
+      status: 'a_venir',
+      createdBy: STAFF_EMAIL,
+      updatedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Remise individuelle avec mauvais ID (pas disc_${studentId}) -> refusée même pour owner
+  await assertFails(
+    setDoc(doc(ownerDb, 'studentDiscounts', 'bad_id_stu_1'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      discountType: 'pourcentage',
+      value: 15,
+      isActive: true,
+      effectiveFromDate: '2026-10-01',
+      reason: 'Fratrie',
+      updatedBy: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Remise valide disc_stu_1 par owner -> acceptée ; par staff -> refusée
+  await assertFails(
+    setDoc(doc(staffDb, 'studentDiscounts', 'disc_stu_1'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      discountType: 'pourcentage',
+      value: 15,
+      isActive: true,
+      effectiveFromDate: '2026-10-01',
+      reason: 'Fratrie',
+      updatedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(ownerDb, 'studentDiscounts', 'disc_stu_1'), {
+      tenantId: TENANT_ID,
+      studentId: 'stu_1',
+      discountType: 'pourcentage',
+      value: 15,
+      isActive: true,
+      effectiveFromDate: '2026-10-01',
+      reason: 'Fratrie',
+      updatedBy: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Clôture périodique avec identifiant aléatoire -> refusée (identifiant déterministe tres_${periodKey} requis)
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_tres_bad'), {
+      tenantId: TENANT_ID,
+      reference: 'TRES-20260920-99',
+      closingDate: '2026-09-20',
+      closingScope: 'tresorerie_globale',
+      periodKey: '2026-09-01__2026-09-20',
+      periodStartDate: '2026-09-01',
+      periodEndDate: '2026-09-20',
+      totalInflows: 50000,
+      totalOutflows: 10000,
+      openingCashBalance: 0,
+      cashInflows: 50000,
+      cashOutflows: 10000,
+      theoreticalCashBalance: 40000,
+      countedCashBalance: 40000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      moovTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+    })
+  );
+
+  // Clôture périodique valide avec ID déterministe tres_2026-09-01__2026-09-20 -> acceptée et immuable
+  const tresId = 'tres_2026-09-01__2026-09-20';
+  await assertSucceeds(
+    setDoc(doc(staffDb, 'cashClosings', tresId), {
+      tenantId: TENANT_ID,
+      reference: 'TRES-20260920-01',
+      closingDate: '2026-09-20',
+      closingScope: 'tresorerie_globale',
+      periodKey: '2026-09-01__2026-09-20',
+      periodStartDate: '2026-09-01',
+      periodEndDate: '2026-09-20',
+      totalInflows: 50000,
+      totalOutflows: 10000,
+      openingCashBalance: 0,
+      cashInflows: 50000,
+      cashOutflows: 10000,
+      theoreticalCashBalance: 40000,
+      countedCashBalance: 40000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      moovTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: STAFF_EMAIL,
+      deviceId: STAFF_DEVICE,
+      createdAt: ts,
+    })
+  );
+
+  // Double clôture de la même période -> refusée
+  await assertFails(
+    setDoc(doc(ownerDb, 'cashClosings', tresId), {
+      tenantId: TENANT_ID,
+      reference: 'TRES-20260920-02',
+      closingDate: '2026-09-20',
+      closingScope: 'tresorerie_globale',
+      periodKey: '2026-09-01__2026-09-20',
+      periodStartDate: '2026-09-01',
+      periodEndDate: '2026-09-20',
+      totalInflows: 50000,
+      totalOutflows: 10000,
+      openingCashBalance: 0,
+      cashInflows: 50000,
+      cashOutflows: 10000,
+      theoreticalCashBalance: 40000,
+      countedCashBalance: 40000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      moovTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: ts,
+    })
+  );
+
+  // Modification d'une clôture -> refusée
+  await assertFails(
+    updateDoc(doc(ownerDb, 'cashClosings', tresId), {
+      countedCashBalance: 35000,
+    })
+  );
+});
+
+test('Firestore Rules — Immutabilité absolue : propriétaire ne peut supprimer paiements, clôtures ni audits', async () => {
+  const ownerDb = ownerCtx().firestore();
+  const ts = serverTimestamp();
+
+  // Semer un paiement, une clôture et un log d'audit
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const now = Timestamp.now();
+    await setDoc(doc(adminDb, 'payments', 'pay_imm_1'), {
+      tenantId: TENANT_ID,
+      receiptNumber: 'REC-IMM-0001',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 20000,
+      creditApplied: 0,
+      totalSettled: 20000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-11-05',
+      paymentDateTimeAbidjan: '2026-11-05 10:00:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_imm_pay_1',
+      deviceId: OWNER_DEVICE,
+      createdBy: OWNER_EMAIL,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(adminDb, 'cashClosings', 'clot_imm_1'), {
+      tenantId: TENANT_ID,
+      reference: 'CLOT-20261105-01',
+      closingDate: '2026-11-05',
+      openingCashBalance: 10000,
+      cashInflows: 20000,
+      cashOutflows: 5000,
+      theoreticalCashBalance: 25000,
+      countedCashBalance: 25000,
+      variance: 0,
+      waveTotal: 0,
+      orangeTotal: 0,
+      mtnTotal: 0,
+      transferTotal: 0,
+      checkTotal: 0,
+      closedBy: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: now,
+    });
+    await setDoc(doc(adminDb, 'auditLogs', 'aud_imm_1'), {
+      tenantId: TENANT_ID,
+      actionType: 'CREATE_PAYMENT',
+      actorEmail: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      targetCollection: 'payments',
+      targetId: 'pay_imm_1',
+      summary: 'Log immuable',
+      createdAt: now,
+    });
+    await setDoc(doc(adminDb, 'refunds', 'ref_imm_1'), {
+      tenantId: TENANT_ID,
+      refundReceiptNumber: 'RMB-2026-0001',
+      studentId: 'stu_1',
+      paymentId: 'pay_imm_1',
+      amount: 5000,
+      method: 'especes',
+      reason: 'Trop-perçu',
+      refundDate: '2026-11-05',
+      operationId: 'op_imm_ref_1',
+      deviceId: OWNER_DEVICE,
+      createdBy: OWNER_EMAIL,
+      createdAt: now,
+    });
+    await setDoc(doc(adminDb, 'financialAdjustments', 'adj_imm_1'), {
+      tenantId: TENANT_ID,
+      reference: 'CORR-2026-0001',
+      targetCollection: 'expenses',
+      targetId: 'exp_1',
+      adjustmentType: 'annulation_depense',
+      amountDelta: 1000,
+      reason: 'Erreur saisie',
+      authorEmail: OWNER_EMAIL,
+      deviceId: OWNER_DEVICE,
+      createdAt: now,
+    });
+    await setDoc(doc(adminDb, 'operations', 'op_imm_1'), {
+      tenantId: TENANT_ID,
+      operationId: 'op_imm_1',
+      operationType: 'payment_create',
+      targetCollection: 'payments',
+      targetId: 'pay_imm_1',
+      deviceId: OWNER_DEVICE,
+      actorUid: OWNER_UID,
+      clientTimestamp: '2026-11-05 10:00:00 GMT',
+      createdAt: now,
+    });
+  });
+
+  // Aucune suppression autorisée, même pour le propriétaire principal
+  await assertFails(deleteDoc(doc(ownerDb, 'payments', 'pay_imm_1')));
+  await assertFails(deleteDoc(doc(ownerDb, 'cashClosings', 'clot_imm_1')));
+  await assertFails(deleteDoc(doc(ownerDb, 'auditLogs', 'aud_imm_1')));
+  await assertFails(deleteDoc(doc(ownerDb, 'refunds', 'ref_imm_1')));
+  await assertFails(deleteDoc(doc(ownerDb, 'financialAdjustments', 'adj_imm_1')));
+  await assertFails(deleteDoc(doc(ownerDb, 'operations', 'op_imm_1')));
+
+  // Rejeu d'opération idempotente existante -> refusé
+  await assertFails(
+    setDoc(doc(ownerDb, 'operations', 'op_imm_1'), {
+      tenantId: TENANT_ID,
+      operationId: 'op_imm_1',
+      operationType: 'payment_create',
+      targetCollection: 'payments',
+      targetId: 'pay_imm_duplicate',
+      deviceId: OWNER_DEVICE,
+      actorUid: OWNER_UID,
+      clientTimestamp: '2026-11-05 10:05:00 GMT',
+      createdAt: ts,
+    })
+  );
+});
+
+test('Firestore Rules — Accès refusés (non autorisé, utilisateur révoqué, appareil révoqué, élévation rôle)', async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const outsiderDb = testEnv
+    .authenticatedContext('uid_outsider', {
+      email: 'intrus@gmail.com',
+      email_verified: true,
+      auth_time: 1_800_000_000,
+    })
+    .firestore();
+  const revokedUserEmail = 'revoque@capsavoir.ci';
+  const revokedUserDb = testEnv
+    .authenticatedContext('uid_revoked_user', {
+      email: revokedUserEmail,
+      email_verified: true,
+      auth_time: 1_800_000_000,
+    })
+    .firestore();
+  const staffDb = staffCtx().firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const now = Timestamp.now();
+    await setDoc(doc(adminDb, 'authorizedUsers', revokedUserEmail), {
+      tenantId: TENANT_ID,
+      email: revokedUserEmail,
+      displayName: 'Ancien Secrétaire',
+      role: 'staff',
+      status: 'revoked',
+      addedBy: OWNER_EMAIL,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await setDoc(doc(adminDb, 'devices', 'dev_revoked_test'), {
+      tenantId: TENANT_ID,
+      deviceId: 'dev_revoked_test',
+      label: 'Poste volé',
+      ownerUid: STAFF_UID,
+      ownerEmail: STAFF_EMAIL,
+      status: 'revoked',
+      sessionEpoch: 2,
+      lastSeenAt: '2026-11-05T10:00:00Z',
+      revokedAt: '2026-11-05T10:05:00Z',
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Lecture refusée aux utilisateurs non authentifiés ou hors liste blanche
+  await assertFails(getDoc(doc(unauthDb, 'payments', 'pay_imm_1')));
+  await assertFails(getDoc(doc(outsiderDb, 'students', 'stu_1')));
+  await assertFails(
+    getDocs(query(collection(outsiderDb, 'payments'), where('tenantId', '==', TENANT_ID)))
+  );
+
+  // Écriture refusée à un utilisateur révoqué
+  await assertFails(
+    setDoc(doc(revokedUserDb, 'expenses', 'exp_revoked_user'), {
+      tenantId: TENANT_ID,
+      reference: 'DEP-2026-9991',
+      category: 'Test',
+      description: 'Refus attendu',
+      amount: 1000,
+      method: 'especes',
+      expenseDate: '2026-11-05',
+      status: 'validee',
+      operationId: 'op_rev_u',
+      deviceId: STAFF_DEVICE,
+      createdBy: revokedUserEmail,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Écriture refusée depuis un appareil révoqué
+  await assertFails(
+    setDoc(doc(staffDb, 'expenses', 'exp_revoked_dev'), {
+      tenantId: TENANT_ID,
+      reference: 'DEP-2026-9992',
+      category: 'Test',
+      description: 'Refus attendu',
+      amount: 1000,
+      method: 'especes',
+      expenseDate: '2026-11-05',
+      status: 'validee',
+      operationId: 'op_rev_d',
+      deviceId: 'dev_revoked_test',
+      createdBy: STAFF_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Un staff ne peut pas s'attribuer le rôle owner
+  await assertFails(
+    updateDoc(doc(staffDb, 'authorizedUsers', STAFF_EMAIL), {
+      role: 'owner',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(staffDb, 'authorizedUsers', 'nouveau_owner@capsavoir.ci'), {
+      tenantId: TENANT_ID,
+      email: 'nouveau_owner@capsavoir.ci',
+      displayName: 'Usurpateur',
+      role: 'owner',
+      status: 'active',
+      addedBy: STAFF_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test('Firestore Rules — Clôtures financières infalsifiables et verrouillage post-clôture (du 20 au 20)', async () => {
+  const ownerDb = ownerCtx().firestore();
+  const staffDb = staffCtx().firestore();
+  const ts = serverTimestamp();
+
+  const validClosingBase = {
+    tenantId: TENANT_ID,
+    reference: 'CLOT-20261110-01',
+    closingDate: '2026-11-10',
+    openingCashBalance: 10000,
+    cashInflows: 25000,
+    cashOutflows: 5000,
+    theoreticalCashBalance: 30000,
+    countedCashBalance: 30000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: STAFF_EMAIL,
+    deviceId: STAFF_DEVICE,
+    createdAt: ts,
+  };
+
+  // closedBy usurpé -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_spoof_by'), {
+      ...validClosingBase,
+      closedBy: OWNER_EMAIL,
+    })
+  );
+
+  // theoreticalCashBalance falsifié -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_bad_theo'), {
+      ...validClosingBase,
+      theoreticalCashBalance: 99000,
+    })
+  );
+
+  // variance falsifiée -> refusée
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_bad_var'), {
+      ...validClosingBase,
+      countedCashBalance: 29000,
+      variance: 0,
+      varianceJustification: 'Écart masqué',
+    })
+  );
+
+  // Écart avec justification composée uniquement d'espaces -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_blank_justif'), {
+      ...validClosingBase,
+      countedCashBalance: 29000,
+      variance: -1000,
+      varianceJustification: '   ',
+    })
+  );
+
+  // Format de date non-ISO -> refusé
+  await assertFails(
+    setDoc(doc(staffDb, 'cashClosings', 'clot_bad_date'), {
+      ...validClosingBase,
+      closingDate: '10/11/2026',
+    })
+  );
+
+  // Clôture caisse espèces valide -> acceptée
+  await assertSucceeds(setDoc(doc(staffDb, 'cashClosings', 'clot_valid_ok'), validClosingBase));
+
+  // Opération datée dans une période tresorerie_globale clôturée (2026-09-01__2026-09-20) -> refusée
+  await assertFails(
+    setDoc(doc(ownerDb, 'expenses', 'exp_in_closed_period'), {
+      tenantId: TENANT_ID,
+      reference: 'DEP-2026-0915',
+      category: 'Test',
+      description: 'Dépense antidatée',
+      amount: 5000,
+      method: 'especes',
+      expenseDate: '2026-09-15',
+      status: 'validee',
+      operationId: 'op_exp_closed',
+      deviceId: OWNER_DEVICE,
+      createdBy: OWNER_EMAIL,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    setDoc(doc(ownerDb, 'payments', 'pay_in_closed_period'), {
+      tenantId: TENANT_ID,
+      receiptNumber: 'REC-2026-0915',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 10000,
+      creditApplied: 0,
+      totalSettled: 10000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-09-15',
+      paymentDateTimeAbidjan: '2026-09-15 10:00:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_pay_closed',
+      deviceId: OWNER_DEVICE,
+      createdBy: OWNER_EMAIL,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Semer un paiement dans la période clôturée pour vérifier : staff refusé en annulation, owner autorisé, duplicata autorisé
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const now = Timestamp.now();
+    await setDoc(doc(adminDb, 'payments', 'pay_sept_hist'), {
+      tenantId: TENANT_ID,
+      receiptNumber: 'REC-2026-0905',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_1',
+      amountCashReceived: 15000,
+      creditApplied: 0,
+      totalSettled: 15000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      paymentDate: '2026-09-05',
+      paymentDateTimeAbidjan: '2026-09-05 10:00:00 GMT',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_pay_sept_hist',
+      deviceId: OWNER_DEVICE,
+      createdBy: OWNER_EMAIL,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // Réimpression DUPLICATA autorisée même sur période clôturée
+  await assertSucceeds(
+    updateDoc(doc(staffDb, 'payments', 'pay_sept_hist'), {
+      printCount: 2,
+      deviceId: STAFF_DEVICE,
+      updatedAt: ts,
+    })
+  );
+
+  // Annulation par staff sur période clôturée -> refusée
+  await assertFails(
+    updateDoc(doc(staffDb, 'payments', 'pay_sept_hist'), {
+      status: 'annule',
+      correctionRefId: 'adj_staff_attempt',
+      deviceId: STAFF_DEVICE,
+      updatedAt: ts,
+    })
+  );
+
+  // Annulation exceptionnelle par propriétaire sur période clôturée -> autorisée
+  await assertSucceeds(
+    updateDoc(doc(ownerDb, 'payments', 'pay_sept_hist'), {
+      status: 'annule',
+      correctionRefId: 'adj_owner_exc',
+      deviceId: OWNER_DEVICE,
+      updatedAt: ts,
+    })
+  );
+
+  // Remboursement interdit sur un paiement déjà annulé
+  await assertFails(
+    updateDoc(doc(ownerDb, 'payments', 'pay_sept_hist'), {
+      refundedAmount: 5000,
+      deviceId: OWNER_DEVICE,
+      updatedAt: ts,
+    })
+  );
+});
+
+
 
