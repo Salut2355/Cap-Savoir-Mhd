@@ -398,12 +398,20 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
         title="Groupes"
         subtitle={`${groups.filter((g) => !g.isArchived).length} groupe(s) actif(s)`}
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreate}
+              className="cs-btn-cta min-h-[44px] px-5 text-sm"
+            >
+              <Plus className="w-4 h-4" />
+              Nouveau groupe
+            </button>
             <button
               type="button"
               disabled={generatingPlanning}
               onClick={handleGenerateWeekSessions}
-              className="cs-btn-secondary min-h-[44px] px-3.5 text-sm"
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
             >
               <CalendarPlus className="w-4 h-4" />
               {generatingPlanning ? 'Création...' : 'Créer séances'}
@@ -415,20 +423,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({ preset, onConsumePreset 
                 setClosureError(null);
                 setShowClosureModal(true);
               }}
-              className="cs-btn-secondary min-h-[44px] px-3.5 text-sm"
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
             >
               <CalendarX2 className="w-4 h-4" />
               Fermeture
             </button>
-            <button
-              type="button"
-              onClick={openCreate}
-              className="cs-btn-cta min-h-[44px] px-5 text-sm"
-            >
-              <Plus className="w-4 h-4" />
-              Nouveau groupe
-            </button>
-          </>
+          </div>
         }
       />
 

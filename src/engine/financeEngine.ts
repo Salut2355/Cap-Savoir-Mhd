@@ -4,6 +4,7 @@ import type {
   Invoice,
   OtherRevenue,
   Payment,
+  PaymentAllocation,
   PaymentMethod,
   PaymentPromise,
   PaymentPromiseStatus,
@@ -782,16 +783,101 @@ export interface PeriodicTreasuryLedgerItem {
 
 export interface PeriodicTreasurySummary {
   period: TreasuryPeriod;
+  /** Solde d'ouverture uniquement si fourni explicitement (0 par défaut — jamais reporté dans le résultat du cycle). */
   openingBalance: number;
+  /** Solde d'ouverture enregistré sur une ancienne clôture historique (consultation uniquement). */
+  historicalOpeningBalance: number;
   tuitionInflows: number;
   otherRevenueInflows: number;
   totalInflows: number;
   expenseOutflows: number;
   refundOutflows: number;
   totalOutflows: number;
+  /** Résultat net autonome du cycle : entrées réelles − sorties réelles (sans aucun report). */
+  cycleNetResult: number;
+  /** Pour compatibilité ascendante : égal à cycleNetResult lorsque openingBalance vaut 0. */
   theoreticalClosingBalance: number;
   closedRecord: CashClosing | null;
   entries: PeriodicTreasuryLedgerItem[];
+}
+
+export interface GlobalTreasuryRangeSummary {
+  startDate: string;
+  endDate: string;
+  tuitionInflows: number;
+  otherRevenueInflows: number;
+  totalInflows: number;
+  expenseOutflows: number;
+  refundOutflows: number;
+  totalOutflows: number;
+  netResult: number;
+  channelTotals: {
+    especes: { inflows: number; outflows: number; net: number };
+    mobileMoney: { inflows: number; outflows: number; net: number };
+    banque: { inflows: number; outflows: number; net: number };
+  };
+  entries: PeriodicTreasuryLedgerItem[];
+}
+
+/**
+ * Agrège une seule fois les mouvements réels validés sur une plage de dates libre (Vue globale).
+ * Ne double jamais un paiement multi-échéances et exclut tout crédit interne ou opération annulée.
+ */
+export function computeGlobalTreasuryRangeSummary(params: {
+  startDate: string;
+  endDate: string;
+  payments: ReadonlyArray<Payment>;
+  otherRevenues: ReadonlyArray<OtherRevenue>;
+  expenses: ReadonlyArray<Expense>;
+  refunds: ReadonlyArray<Refund>;
+}): GlobalTreasuryRangeSummary {
+  const { startDate, endDate, payments, otherRevenues, expenses, refunds } = params;
+  const flows = computeRawPeriodFlows({
+    startDate,
+    endDate,
+    payments,
+    otherRevenues,
+    expenses,
+    refunds,
+  });
+
+  const channelTotals = {
+    especes: { inflows: 0, outflows: 0, net: 0 },
+    mobileMoney: { inflows: 0, outflows: 0, net: 0 },
+    banque: { inflows: 0, outflows: 0, net: 0 },
+  };
+
+  for (const entry of flows.entries) {
+    const bucket =
+      entry.method === 'especes'
+        ? channelTotals.especes
+        : entry.method === 'wave' ||
+            entry.method === 'orange_money' ||
+            entry.method === 'mtn_momo' ||
+            entry.method === 'moov_money'
+          ? channelTotals.mobileMoney
+          : channelTotals.banque;
+    if (entry.direction === 'entree') {
+      bucket.inflows += entry.amount;
+    } else {
+      bucket.outflows += entry.amount;
+    }
+    bucket.net = bucket.inflows - bucket.outflows;
+  }
+
+  return {
+    startDate,
+    endDate,
+    tuitionInflows: flows.tuitionInflows,
+    otherRevenueInflows: flows.otherRevenueInflows,
+    totalInflows: flows.totalInflows,
+    expenseOutflows: flows.expenseOutflows,
+    refundOutflows: flows.refundOutflows,
+    totalOutflows: flows.totalOutflows,
+    netResult: flows.totalInflows - flows.totalOutflows,
+    channelTotals,
+    entries: flows.entries,
+  };
 }
 
 function computeRawPeriodFlows(params: {
@@ -889,7 +975,8 @@ function computeRawPeriodFlows(params: {
 }
 
 /**
- * Calcule le solde d'ouverture global d'une période fixe.
+ * Calcule le solde d'ouverture global cumulé à partir des cycles précédents (utilitaire d'estimation historique uniquement).
+ * N'est plus injecté dans le résultat indépendant des cycles.
  * GARDE-FOU CRITIQUE : ignore strictement les anciennes clôtures caisse espèces (closingScope !== 'tresorerie_globale').
  */
 export function getSuggestedPeriodicOpeningBalance(params: {
@@ -944,6 +1031,10 @@ export function getSuggestedPeriodicOpeningBalance(params: {
   return runningBalance;
 }
 
+/**
+ * Calcule le résultat indépendant d'un cycle financier (20 → 20, et cycle initial 01/09/2026 → 20/09/2026).
+ * Aucun solde d'ouverture ni report de cycle précédent n'est ajouté au résultat du cycle.
+ */
 export function computePeriodicTreasurySummary(params: {
   period: TreasuryPeriod;
   openingBalanceOverride?: number;
@@ -961,19 +1052,9 @@ export function computePeriodicTreasurySummary(params: {
       (c) => c.closingScope === 'tresorerie_globale' && c.periodKey === period.key
     ) || null;
 
+  const historicalOpeningBalance = closedRecord ? closedRecord.openingCashBalance : 0;
   const openingBalance =
-    typeof openingBalanceOverride === 'number'
-      ? openingBalanceOverride
-      : closedRecord
-        ? closedRecord.openingCashBalance
-        : getSuggestedPeriodicOpeningBalance({
-            period,
-            closings,
-            payments,
-            otherRevenues,
-            expenses,
-            refunds,
-          });
+    typeof openingBalanceOverride === 'number' ? openingBalanceOverride : 0;
 
   const flows = computeRawPeriodFlows({
     startDate: period.startDate,
@@ -984,17 +1065,20 @@ export function computePeriodicTreasurySummary(params: {
     refunds,
   });
 
-  const theoreticalClosingBalance = openingBalance + flows.totalInflows - flows.totalOutflows;
+  const cycleNetResult = flows.totalInflows - flows.totalOutflows;
+  const theoreticalClosingBalance = openingBalance + cycleNetResult;
 
   return {
     period,
     openingBalance,
+    historicalOpeningBalance,
     tuitionInflows: flows.tuitionInflows,
     otherRevenueInflows: flows.otherRevenueInflows,
     totalInflows: flows.totalInflows,
     expenseOutflows: flows.expenseOutflows,
     refundOutflows: flows.refundOutflows,
     totalOutflows: flows.totalOutflows,
+    cycleNetResult,
     theoreticalClosingBalance,
     closedRecord,
     entries: flows.entries,
@@ -1079,3 +1163,669 @@ export function computeTreasuryPeriodDivergence(
     theoreticalDelta,
   };
 }
+
+// --- Suivi financier par cycle scolaire (basé sur les échéances et paymentAllocations) ---
+
+const TREASURY_MONTHS_LONG = [
+  'Janvier',
+  'Février',
+  'Mars',
+  'Avril',
+  'Mai',
+  'Juin',
+  'Juillet',
+  'Août',
+  'Septembre',
+  'Octobre',
+  'Novembre',
+  'Décembre',
+];
+
+/**
+ * Libellé court d'un cycle scolaire (ex. "Septembre" pour 1er–20 sept. 2026,
+ * "Octobre" pour 21 sept. – 20 oct. 2026, "Novembre" pour 21 oct. – 20 nov. 2026).
+ */
+export function getShortSchoolCycleLabel(period: TreasuryPeriod): string {
+  const monthIdx = Number(period.endDate.slice(5, 7)) - 1;
+  return TREASURY_MONTHS_LONG[monthIdx] || period.label;
+}
+
+/**
+ * Liste tous les cycles scolaires pertinents (échéances, opérations et cycle courant)
+ * dans l'ordre antéchronologique, en respectant le calendrier officiel (1er–20 sept. 2026 puis 21→20).
+ */
+export function listSchoolCycles(params: {
+  currentDate: string;
+  invoices: ReadonlyArray<Invoice>;
+  payments: ReadonlyArray<Payment>;
+  otherRevenues: ReadonlyArray<OtherRevenue>;
+  expenses: ReadonlyArray<Expense>;
+  refunds: ReadonlyArray<Refund>;
+  cashClosings: ReadonlyArray<CashClosing>;
+}): TreasuryPeriod[] {
+  const base = listTreasuryPeriods({
+    currentDate: params.currentDate,
+    payments: params.payments,
+    otherRevenues: params.otherRevenues,
+    expenses: params.expenses,
+    refunds: params.refunds,
+    cashClosings: params.cashClosings,
+  });
+  const map = new Map<string, TreasuryPeriod>(base.map((p) => [p.key, p]));
+  for (const inv of params.invoices) {
+    if (inv.status === 'annulee') continue;
+    const d = inv.cycleStartDate?.trim().slice(0, 10);
+    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    const p = resolveTreasuryPeriodForDate(d);
+    map.set(p.key, p);
+  }
+  return Array.from(map.values()).sort((a, b) => b.startDate.localeCompare(a.startDate));
+}
+
+/**
+ * Total des crédits élèves déjà encaissés mais NON encore affectés à une échéance/cycle.
+ * Ne doit jamais être compté comme règlement d'un cycle ni comme nouvelle entrée de trésorerie.
+ */
+export function computeUnallocatedStudentCreditTotal(
+  studentCredits: ReadonlyArray<StudentCredit>
+): number {
+  return studentCredits
+    .filter((c) => c.status === 'disponible' && c.remainingAmount > 0)
+    .reduce((acc, c) => acc + c.remainingAmount, 0);
+}
+
+export interface SchoolCycleInvoiceRow {
+  invoice: Invoice;
+  grossAllocated: number;
+  refundedAllocated: number;
+  netSettled: number;
+  remainingDue: number;
+  isLate: boolean;
+  effectiveStatus: 'payee' | 'partielle' | 'en_retard' | 'a_venir';
+}
+
+export interface SchoolCyclePaymentAllocationRow {
+  allocationId: string;
+  paymentId: string;
+  receiptNumber: string;
+  studentId: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  paymentDate: string;
+  paymentCycleKey: string;
+  isDifferentCashCycle: boolean;
+  method: PaymentMethod;
+  amountAllocated: number;
+  refundedPortion: number;
+  netAllocated: number;
+  creditAppliedOnPayment: number;
+  cashReceivedOnPayment: number;
+  isCreditOnly: boolean;
+}
+
+export interface SchoolCycleCancelledAllocationRow {
+  allocationId: string;
+  paymentId: string;
+  receiptNumber: string;
+  studentId: string;
+  invoiceNumber: string;
+  paymentDate: string;
+  amountAllocated: number;
+}
+
+export interface SchoolCycleStudentRow {
+  studentId: string;
+  expectedAmount: number;
+  netSettled: number;
+  remainingDue: number;
+  refundedAllocated: number;
+  invoiceCount: number;
+  effectiveStatus: 'payee' | 'partielle' | 'en_retard' | 'a_venir';
+}
+
+export interface SchoolCycleFinancialSummary {
+  period: TreasuryPeriod;
+  shortLabel: string;
+  totalExpected: number;
+  grossSettled: number;
+  refundedOnCycle: number;
+  netSettled: number;
+  remainingDue: number;
+  settlementRatePercent: number | null;
+  lateInvoicesCount: number;
+  cancelledAllocationsCount: number;
+  cancelledAllocationsAmount: number;
+  invoiceRows: SchoolCycleInvoiceRow[];
+  studentRows: SchoolCycleStudentRow[];
+  allocatedPaymentRows: SchoolCyclePaymentAllocationRow[];
+  cancelledAllocationRows: SchoolCycleCancelledAllocationRow[];
+}
+
+/**
+ * Distribue un montant entier de remboursement au prorata sur les affectations d'un paiement.
+ * Garantit la somme exacte sans perte d'arrondi (le reliquat est affecté à la dernière ligne).
+ */
+function distributeRefundAcrossAllocations(
+  allocs: ReadonlyArray<{ id: string; amount: number }>,
+  refundPool: number
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (refundPool <= 0 || allocs.length === 0) return result;
+  const totalAlloc = allocs.reduce((acc, a) => acc + a.amount, 0);
+  if (totalAlloc <= 0) return result;
+  const cappedPool = Math.min(refundPool, totalAlloc);
+  let remaining = cappedPool;
+  for (let i = 0; i < allocs.length; i += 1) {
+    const alloc = allocs[i];
+    if (i === allocs.length - 1) {
+      result.set(alloc.id, Math.min(alloc.amount, remaining));
+    } else {
+      const share = Math.min(alloc.amount, Math.floor((cappedPool * alloc.amount) / totalAlloc));
+      result.set(alloc.id, share);
+      remaining -= share;
+    }
+  }
+  return result;
+}
+
+/**
+ * Calcule le suivi financier d'un cycle scolaire (ce qui était dû, ce qui a été réglé et ce qui reste à régler).
+ * RÈGLE FONDAMENTALE :
+ * - Chaque échéance est rattachée au cycle de sa `cycleStartDate`.
+ * - Les règlements proviennent STRICTEMENT de `paymentAllocations` (jamais de `payment.paymentDate`).
+ * - Un crédit élève non affecté n'est compté dans aucun cycle.
+ * - Un crédit élève utilisé ultérieurement compte comme règlement du cycle visé (via son allocation).
+ * - Un remboursement réduit le règlement net des affectations concernées (après absorption du trop-perçu non affecté).
+ * - Rétrocompatibilité : un paiement historique valide sans doc `paymentAllocations` mais avec `primaryInvoiceId`
+ *   est projeté virtuellement sur cette échéance.
+ */
+export function computeSchoolCycleFinancialSummary(params: {
+  period: TreasuryPeriod;
+  currentDate: string;
+  invoices: ReadonlyArray<Invoice>;
+  payments: ReadonlyArray<Payment>;
+  paymentAllocations: ReadonlyArray<PaymentAllocation>;
+  refunds: ReadonlyArray<Refund>;
+}): SchoolCycleFinancialSummary {
+  const { period, currentDate, invoices, payments, paymentAllocations, refunds } = params;
+
+  const cycleInvoices = invoices
+    .filter((inv) => {
+      if (inv.status === 'annulee') return false;
+      const d = inv.cycleStartDate?.trim().slice(0, 10);
+      if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+      return resolveTreasuryPeriodForDate(d).key === period.key;
+    })
+    .sort((a, b) => a.cycleStartDate.localeCompare(b.cycleStartDate) || a.invoiceNumber.localeCompare(b.invoiceNumber));
+
+  const invoiceById = new Map(invoices.map((inv) => [inv.id, inv]));
+  const cycleInvoiceIds = new Set(cycleInvoices.map((inv) => inv.id));
+  const paymentById = new Map(payments.map((p) => [p.id, p]));
+
+  // Construire la liste effective d'affectations (vraies + fallback rétrocompatible si un paiement n'a aucune allocation)
+  const realAllocsByPayment = new Map<string, PaymentAllocation[]>();
+  for (const alloc of paymentAllocations) {
+    const list = realAllocsByPayment.get(alloc.paymentId);
+    if (list) list.push(alloc);
+    else realAllocsByPayment.set(alloc.paymentId, [alloc]);
+  }
+
+  const effectiveAllocs: PaymentAllocation[] = [...paymentAllocations];
+  for (const pay of payments) {
+    if (pay.status !== 'valide') continue;
+    if ((realAllocsByPayment.get(pay.id) || []).length > 0) continue;
+    if (!pay.primaryInvoiceId) continue;
+    const targetInv = invoiceById.get(pay.primaryInvoiceId);
+    if (!targetInv || targetInv.status === 'annulee') continue;
+    const inferredAmount = Math.max(0, Math.min(targetInv.amountDue, pay.totalSettled));
+    if (inferredAmount <= 0) continue;
+    const fallbackAlloc: PaymentAllocation = {
+      id: `legacy_alloc_${pay.id}`,
+      tenantId: pay.tenantId,
+      paymentId: pay.id,
+      invoiceId: targetInv.id,
+      studentId: pay.studentId,
+      amountAllocated: inferredAmount,
+      allocationSource: 'payment',
+      deviceId: pay.deviceId,
+    };
+    effectiveAllocs.push(fallbackAlloc);
+    realAllocsByPayment.set(pay.id, [fallbackAlloc]);
+  }
+
+  // Remboursements cumulés par paiement
+  const refundSumByPayment = new Map<string, number>();
+  for (const ref of refunds) {
+    refundSumByPayment.set(ref.paymentId, (refundSumByPayment.get(ref.paymentId) || 0) + ref.amount);
+  }
+
+  // Part remboursée attribuée à chaque affectation (absorbe d'abord le trop-perçu non affecté)
+  const refundedByAllocId = new Map<string, number>();
+  for (const [paymentId, allocs] of realAllocsByPayment.entries()) {
+    const pay = paymentById.get(paymentId);
+    if (!pay || pay.status !== 'valide') continue;
+    const totalRefunded = Math.max(pay.refundedAmount || 0, refundSumByPayment.get(paymentId) || 0);
+    if (totalRefunded <= 0) continue;
+    const refundPoolForAllocs = Math.max(0, totalRefunded - Math.max(0, pay.overpaymentCreditGenerated || 0));
+    if (refundPoolForAllocs <= 0) continue;
+    const shares = distributeRefundAcrossAllocations(
+      allocs.map((a) => ({ id: a.id, amount: a.amountAllocated })),
+      refundPoolForAllocs
+    );
+    for (const [allocId, val] of shares.entries()) {
+      refundedByAllocId.set(allocId, val);
+    }
+  }
+
+  const grossByInvoice = new Map<string, number>();
+  const refundedByInvoice = new Map<string, number>();
+  const allocatedPaymentRows: SchoolCyclePaymentAllocationRow[] = [];
+  const cancelledAllocationRows: SchoolCycleCancelledAllocationRow[] = [];
+
+  for (const alloc of effectiveAllocs) {
+    if (!cycleInvoiceIds.has(alloc.invoiceId)) continue;
+    const pay = paymentById.get(alloc.paymentId);
+    const inv = invoiceById.get(alloc.invoiceId);
+    if (!pay || !inv) continue;
+
+    if (pay.status === 'annule') {
+      cancelledAllocationRows.push({
+        allocationId: alloc.id,
+        paymentId: pay.id,
+        receiptNumber: pay.receiptNumber,
+        studentId: pay.studentId,
+        invoiceNumber: inv.invoiceNumber,
+        paymentDate: pay.paymentDate,
+        amountAllocated: alloc.amountAllocated,
+      });
+      continue;
+    }
+
+    const refundedPortion = refundedByAllocId.get(alloc.id) || 0;
+    const netAllocated = Math.max(0, alloc.amountAllocated - refundedPortion);
+    grossByInvoice.set(alloc.invoiceId, (grossByInvoice.get(alloc.invoiceId) || 0) + alloc.amountAllocated);
+    refundedByInvoice.set(alloc.invoiceId, (refundedByInvoice.get(alloc.invoiceId) || 0) + refundedPortion);
+
+    const paymentCycleKey =
+      pay.paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(pay.paymentDate)
+        ? resolveTreasuryPeriodForDate(pay.paymentDate).key
+        : period.key;
+
+    allocatedPaymentRows.push({
+      allocationId: alloc.id,
+      paymentId: pay.id,
+      receiptNumber: pay.receiptNumber,
+      studentId: pay.studentId,
+      invoiceId: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      paymentDate: pay.paymentDate,
+      paymentCycleKey,
+      isDifferentCashCycle: paymentCycleKey !== period.key,
+      method: pay.method,
+      amountAllocated: alloc.amountAllocated,
+      refundedPortion,
+      netAllocated,
+      creditAppliedOnPayment: pay.creditApplied,
+      cashReceivedOnPayment: pay.amountCashReceived,
+      isCreditOnly: pay.amountCashReceived <= 0 && pay.creditApplied > 0,
+    });
+  }
+
+  allocatedPaymentRows.sort(
+    (a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.receiptNumber.localeCompare(a.receiptNumber)
+  );
+  cancelledAllocationRows.sort(
+    (a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.receiptNumber.localeCompare(a.receiptNumber)
+  );
+
+  let totalExpected = 0;
+  let grossSettled = 0;
+  let refundedOnCycle = 0;
+  let netSettled = 0;
+  let remainingDue = 0;
+  let lateInvoicesCount = 0;
+
+  const studentAggMap = new Map<
+    string,
+    {
+      studentId: string;
+      expectedAmount: number;
+      netSettled: number;
+      remainingDue: number;
+      refundedAllocated: number;
+      invoiceCount: number;
+      hasLate: boolean;
+    }
+  >();
+
+  const invoiceRows: SchoolCycleInvoiceRow[] = cycleInvoices.map((inv) => {
+    const gross = grossByInvoice.get(inv.id) || 0;
+    const refunded = refundedByInvoice.get(inv.id) || 0;
+    const net = Math.min(inv.amountDue, Math.max(0, gross - refunded));
+    const rem = Math.max(0, inv.amountDue - net);
+    const isLate = rem > 0 && inv.cycleEndDate < currentDate;
+    const effectiveStatus: SchoolCycleInvoiceRow['effectiveStatus'] =
+      rem === 0 ? 'payee' : isLate ? 'en_retard' : net > 0 ? 'partielle' : 'a_venir';
+
+    totalExpected += inv.amountDue;
+    grossSettled += gross;
+    refundedOnCycle += refunded;
+    netSettled += net;
+    remainingDue += rem;
+    if (isLate) lateInvoicesCount += 1;
+
+    const existingStu = studentAggMap.get(inv.studentId);
+    if (existingStu) {
+      existingStu.expectedAmount += inv.amountDue;
+      existingStu.netSettled += net;
+      existingStu.remainingDue += rem;
+      existingStu.refundedAllocated += refunded;
+      existingStu.invoiceCount += 1;
+      if (isLate) existingStu.hasLate = true;
+    } else {
+      studentAggMap.set(inv.studentId, {
+        studentId: inv.studentId,
+        expectedAmount: inv.amountDue,
+        netSettled: net,
+        remainingDue: rem,
+        refundedAllocated: refunded,
+        invoiceCount: 1,
+        hasLate: isLate,
+      });
+    }
+
+    return {
+      invoice: inv,
+      grossAllocated: gross,
+      refundedAllocated: refunded,
+      netSettled: net,
+      remainingDue: rem,
+      isLate,
+      effectiveStatus,
+    };
+  });
+
+  const studentRows: SchoolCycleStudentRow[] = Array.from(studentAggMap.values()).map((s) => ({
+    studentId: s.studentId,
+    expectedAmount: s.expectedAmount,
+    netSettled: s.netSettled,
+    remainingDue: s.remainingDue,
+    refundedAllocated: s.refundedAllocated,
+    invoiceCount: s.invoiceCount,
+    effectiveStatus:
+      s.remainingDue === 0
+        ? 'payee'
+        : s.hasLate
+          ? 'en_retard'
+          : s.netSettled > 0
+            ? 'partielle'
+            : 'a_venir',
+  }));
+
+  const settlementRatePercent =
+    totalExpected > 0 ? Math.max(0, Math.min(100, Math.round((netSettled / totalExpected) * 100))) : null;
+
+  return {
+    period,
+    shortLabel: getShortSchoolCycleLabel(period),
+    totalExpected,
+    grossSettled,
+    refundedOnCycle,
+    netSettled,
+    remainingDue,
+    settlementRatePercent,
+    lateInvoicesCount,
+    cancelledAllocationsCount: cancelledAllocationRows.length,
+    cancelledAllocationsAmount: cancelledAllocationRows.reduce((acc, r) => acc + r.amountAllocated, 0),
+    invoiceRows,
+    studentRows,
+    allocatedPaymentRows,
+    cancelledAllocationRows,
+  };
+}
+
+export interface TreasuryBreakdownRow {
+  key: string;
+  label: string;
+  amount: number;
+  kind: 'cycle' | 'autre_recette' | 'credit_non_affecte' | 'non_affecte' | 'depense' | 'remboursement';
+}
+
+export interface GlobalTreasuryOverview extends GlobalTreasuryRangeSummary {
+  allCyclesMode: boolean;
+  initialBalance: number;
+  availableBalance: number;
+  inflowBreakdownByCycle: TreasuryBreakdownRow[];
+  outflowBreakdownByCategory: TreasuryBreakdownRow[];
+  closingBaselineReference: string | null;
+}
+
+function addOneDayIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Calcule la vue « Trésorerie globale » exacte sans double comptabilisation :
+ * availableBalance = initialBalance + totalInflows − totalOutflows
+ * - `inflowBreakdownByCycle` additionne EXACTEMENT à `totalInflows`
+ * - `outflowBreakdownByCategory` additionne EXACTEMENT à `totalOutflows`
+ */
+export function computeGlobalTreasuryOverview(params: {
+  allCyclesMode: boolean;
+  startDate: string;
+  endDate: string;
+  invoices: ReadonlyArray<Invoice>;
+  payments: ReadonlyArray<Payment>;
+  paymentAllocations: ReadonlyArray<PaymentAllocation>;
+  otherRevenues: ReadonlyArray<OtherRevenue>;
+  expenses: ReadonlyArray<Expense>;
+  refunds: ReadonlyArray<Refund>;
+  cashClosings: ReadonlyArray<CashClosing>;
+}): GlobalTreasuryOverview {
+  const {
+    allCyclesMode,
+    startDate,
+    endDate,
+    invoices,
+    payments,
+    paymentAllocations,
+    otherRevenues,
+    expenses,
+    refunds,
+    cashClosings,
+  } = params;
+
+  const globalClosings = cashClosings
+    .filter((c) => c.closingScope === 'tresorerie_globale' && Boolean(c.periodEndDate))
+    .sort((a, b) => a.periodEndDate!.localeCompare(b.periodEndDate!));
+
+  let initialBalance = 0;
+  let effectiveStartDate = allCyclesMode ? '0000-01-01' : startDate;
+  const effectiveEndDate = allCyclesMode ? '9999-12-31' : endDate;
+  let closingBaselineReference: string | null = null;
+
+  if (allCyclesMode) {
+    if (globalClosings.length > 0) {
+      const latest = globalClosings[globalClosings.length - 1];
+      initialBalance = latest.countedCashBalance;
+      effectiveStartDate = addOneDayIso(latest.periodEndDate!);
+      closingBaselineReference = latest.reference;
+    }
+  } else {
+    const priorClosings = globalClosings.filter((c) => c.periodEndDate! < startDate);
+    let priorOpsStart = '0000-01-01';
+    if (priorClosings.length > 0) {
+      const latestPrior = priorClosings[priorClosings.length - 1];
+      initialBalance = latestPrior.countedCashBalance;
+      priorOpsStart = addOneDayIso(latestPrior.periodEndDate!);
+      closingBaselineReference = latestPrior.reference;
+    }
+    const dayBeforeStart = (() => {
+      const [y, m, d] = startDate.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d - 1));
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    })();
+    if (dayBeforeStart >= priorOpsStart) {
+      const priorFlows = computeRawPeriodFlows({
+        startDate: priorOpsStart,
+        endDate: dayBeforeStart,
+        payments,
+        otherRevenues,
+        expenses,
+        refunds,
+      });
+      initialBalance += priorFlows.totalInflows - priorFlows.totalOutflows;
+    }
+  }
+
+  const baseSummary = computeGlobalTreasuryRangeSummary({
+    startDate: effectiveStartDate,
+    endDate: effectiveEndDate,
+    payments,
+    otherRevenues,
+    expenses,
+    refunds,
+  });
+
+  // Ventilation exacte des encaissements par cycle scolaire réglé (somme === baseSummary.totalInflows)
+  const invoiceById = new Map(invoices.map((i) => [i.id, i]));
+  const allocsByPayment = new Map<string, PaymentAllocation[]>();
+  for (const alloc of paymentAllocations) {
+    const list = allocsByPayment.get(alloc.paymentId);
+    if (list) list.push(alloc);
+    else allocsByPayment.set(alloc.paymentId, [alloc]);
+  }
+
+  const cycleBuckets = new Map<string, { label: string; sortDate: string; amount: number }>();
+  let unallocatedOverpayAmount = 0;
+  let unlinkedCashAmount = 0;
+
+  const addCycleBucket = (period: TreasuryPeriod, amount: number) => {
+    if (amount <= 0) return;
+    const existing = cycleBuckets.get(period.key);
+    if (existing) {
+      existing.amount += amount;
+    } else {
+      cycleBuckets.set(period.key, {
+        label: `Cycle ${getShortSchoolCycleLabel(period)}`,
+        sortDate: period.startDate,
+        amount,
+      });
+    }
+  };
+
+  const inRange = (d: string) => d >= effectiveStartDate && d <= effectiveEndDate;
+
+  for (const p of payments) {
+    if (p.status !== 'valide' || !inRange(p.paymentDate) || p.amountCashReceived <= 0) continue;
+
+    const overpayCash = Math.min(p.amountCashReceived, Math.max(0, p.overpaymentCreditGenerated || 0));
+    const cashForAllocs = p.amountCashReceived - overpayCash;
+    unallocatedOverpayAmount += overpayCash;
+
+    if (cashForAllocs <= 0) continue;
+
+    const realAllocs = (allocsByPayment.get(p.id) || []).filter((a) => a.amountAllocated > 0);
+    if (realAllocs.length > 0) {
+      const totalAlloc = realAllocs.reduce((acc, a) => acc + a.amountAllocated, 0);
+      let remaining = cashForAllocs;
+      for (let i = 0; i < realAllocs.length; i += 1) {
+        const alloc = realAllocs[i];
+        const share =
+          i === realAllocs.length - 1
+            ? remaining
+            : Math.min(remaining, Math.floor((cashForAllocs * alloc.amountAllocated) / totalAlloc));
+        remaining -= share;
+        const inv = invoiceById.get(alloc.invoiceId);
+        if (inv && inv.cycleStartDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.cycleStartDate)) {
+          addCycleBucket(resolveTreasuryPeriodForDate(inv.cycleStartDate), share);
+        } else {
+          unlinkedCashAmount += share;
+        }
+      }
+    } else if (p.primaryInvoiceId) {
+      const inv = invoiceById.get(p.primaryInvoiceId);
+      if (inv && inv.cycleStartDate && /^\d{4}-\d{2}-\d{2}$/.test(inv.cycleStartDate)) {
+        addCycleBucket(resolveTreasuryPeriodForDate(inv.cycleStartDate), cashForAllocs);
+      } else {
+        unlinkedCashAmount += cashForAllocs;
+      }
+    } else {
+      unlinkedCashAmount += cashForAllocs;
+    }
+  }
+
+  const inflowBreakdownByCycle: TreasuryBreakdownRow[] = Array.from(cycleBuckets.entries())
+    .sort((a, b) => a[1].sortDate.localeCompare(b[1].sortDate))
+    .map(([key, val]) => ({
+      key: `cycle_${key}`,
+      label: val.label,
+      amount: val.amount,
+      kind: 'cycle' as const,
+    }));
+
+  if (baseSummary.otherRevenueInflows > 0) {
+    inflowBreakdownByCycle.push({
+      key: 'autres_recettes',
+      label: 'Autres recettes',
+      amount: baseSummary.otherRevenueInflows,
+      kind: 'autre_recette',
+    });
+  }
+  if (unallocatedOverpayAmount > 0) {
+    inflowBreakdownByCycle.push({
+      key: 'trop_percus',
+      label: 'Trop-perçus / crédits élèves',
+      amount: unallocatedOverpayAmount,
+      kind: 'credit_non_affecte',
+    });
+  }
+  if (unlinkedCashAmount > 0) {
+    inflowBreakdownByCycle.push({
+      key: 'non_affecte',
+      label: 'Paiements non affectés',
+      amount: unlinkedCashAmount,
+      kind: 'non_affecte',
+    });
+  }
+
+  // Ventilation exacte des sorties par catégorie de dépense + remboursements (somme === baseSummary.totalOutflows)
+  const expenseCatMap = new Map<string, number>();
+  for (const exp of expenses) {
+    if (exp.status !== 'validee' || !inRange(exp.expenseDate)) continue;
+    const cat = exp.category.trim() || 'Autres dépenses';
+    expenseCatMap.set(cat, (expenseCatMap.get(cat) || 0) + exp.amount);
+  }
+
+  const outflowBreakdownByCategory: TreasuryBreakdownRow[] = Array.from(expenseCatMap.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([cat, amount]) => ({
+      key: `cat_${cat.toLowerCase()}`,
+      label: cat,
+      amount,
+      kind: 'depense' as const,
+    }));
+
+  if (baseSummary.refundOutflows > 0) {
+    outflowBreakdownByCategory.push({
+      key: 'remboursements',
+      label: 'Remboursements',
+      amount: baseSummary.refundOutflows,
+      kind: 'remboursement',
+    });
+  }
+
+  return {
+    ...baseSummary,
+    allCyclesMode,
+    initialBalance,
+    availableBalance: initialBalance + baseSummary.totalInflows - baseSummary.totalOutflows,
+    inflowBreakdownByCycle,
+    outflowBreakdownByCategory,
+    closingBaselineReference,
+  };
+}
+
+

@@ -34,16 +34,22 @@ import {
   computeCashReconciliationSummary,
   computeCollectionRatePercent,
   computeFinancialReport,
+  computeGlobalTreasuryOverview,
+  computeGlobalTreasuryRangeSummary,
   computeNextSequentialCode,
   computePaymentCancellationPlan,
   computePeriodicTreasurySummary,
+  computeSchoolCycleFinancialSummary,
   computeTreasuryPeriodDivergence,
+  computeUnallocatedStudentCreditTotal,
   distributeFundsAcrossInvoicesFifo,
   findClosedTreasuryPeriodForDate,
   getEffectivePromiseStatus,
   getMaxRefundableAmount,
+  getShortSchoolCycleLabel,
   getSuggestedOpeningCashBalance,
   getSuggestedPeriodicOpeningBalance,
+  listSchoolCycles,
   listTreasuryPeriods,
   PAYMENT_METHOD_LABELS,
   PAYMENT_PROMISE_STATUS_LABELS,
@@ -3599,7 +3605,7 @@ test('Trésorerie périodique — Calcul global multi-canaux, exclusion des fact
   assert.equal(summary1.totalOutflows, 4000); // 4000 (Dépense validée)
   assert.equal(summary1.theoreticalClosingBalance, 16000);
 
-  // En période 2 sans clôture de période 1, l'ouverture est reportée automatiquement à 16 000 FCFA
+  // En période 2 sans clôture de période 1, le résultat du cycle reste indépendant (aucun report d'ouverture)
   const summary2Auto = computePeriodicTreasurySummary({
     period: period2,
     closings: [legacyPhysicalClosing],
@@ -3608,10 +3614,11 @@ test('Trésorerie périodique — Calcul global multi-canaux, exclusion des fact
     expenses,
     refunds,
   });
-  assert.equal(summary2Auto.openingBalance, 16000);
+  assert.equal(summary2Auto.openingBalance, 0);
   assert.equal(summary2Auto.totalInflows, 25000);
   assert.equal(summary2Auto.totalOutflows, 3000);
-  assert.equal(summary2Auto.theoreticalClosingBalance, 38000);
+  assert.equal(summary2Auto.cycleNetResult, 22000);
+  assert.equal(summary2Auto.theoreticalClosingBalance, 22000);
 
   // Si période 1 est clôturée en trésorerie globale avec montant déclaré 15 500 (-500 écart),
   // période 2 doit repartir sur 15 500 !
@@ -4008,3 +4015,876 @@ test('Intégrité post-clôture (du 20 au 20), divergence figé/réel et tri int
   assert.equal(tl[2].id, 'inv:inv_1');
   assert.equal(tl[3].id, 'enroll:stu_tl');
 });
+
+test('Refonte financière — Cycles indépendants, bornes 20/21, paiements anticipés, crédit interne, remboursements et vue globale unique', () => {
+  const c1 = resolveTreasuryPeriodForDate('2026-09-01');
+  const c2 = resolveTreasuryPeriodForDate('2026-10-20');
+  const c3 = resolveTreasuryPeriodForDate('2026-10-21');
+
+  assert.equal(c1.startDate, '2026-09-01');
+  assert.equal(c1.endDate, '2026-09-20');
+  assert.equal(c2.startDate, '2026-09-21');
+  assert.equal(c2.endDate, '2026-10-20');
+  assert.equal(c3.startDate, '2026-10-21');
+  assert.equal(c3.endDate, '2026-11-20');
+
+  // 1. Cycle 1 vide : 0 / 0 / 0 sans solde d'ouverture
+  const emptyC1 = computePeriodicTreasurySummary({
+    period: c1,
+    closings: [],
+    payments: [],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(emptyC1.openingBalance, 0);
+  assert.equal(emptyC1.totalInflows, 0);
+  assert.equal(emptyC1.totalOutflows, 0);
+  assert.equal(emptyC1.cycleNetResult, 0);
+
+  // 2 & 3. Cycle 2 (20 000 / 0 -> 20 000) et Cycle 3 (25 000 / 10 000 -> 15 000 sans addition du cycle 2)
+  const basePayments: Payment[] = [
+    {
+      id: 'p_c2',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-C2',
+      studentId: 'stu_1',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_nov',
+      paymentDate: '2026-10-05',
+      paymentDateTimeAbidjan: '2026-10-05T10:00:00Z',
+      amountCashReceived: 20000,
+      creditApplied: 0,
+      totalSettled: 20000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'wave',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_c2',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+    {
+      id: 'p_c3_multi',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-C3',
+      studentId: 'stu_2',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_oct_2',
+      paymentDate: '2026-11-02',
+      paymentDateTimeAbidjan: '2026-11-02T09:00:00Z',
+      amountCashReceived: 25000,
+      creditApplied: 5000, // crédit interne NON recompté comme entrée
+      totalSettled: 30000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_c3_multi',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+    {
+      id: 'p_credit_only',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-CRD',
+      studentId: 'stu_3',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_crd',
+      paymentDate: '2026-10-12',
+      paymentDateTimeAbidjan: '2026-10-12T10:00:00Z',
+      amountCashReceived: 0,
+      creditApplied: 12000,
+      totalSettled: 12000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'especes',
+      printCount: 1,
+      status: 'valide',
+      operationId: 'op_crd',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+    {
+      id: 'p_cancelled',
+      tenantId: 'cap_savoir',
+      receiptNumber: 'REC-ANN',
+      studentId: 'stu_4',
+      paymentType: 'initial',
+      primaryInvoiceId: 'inv_ann',
+      paymentDate: '2026-10-15',
+      paymentDateTimeAbidjan: '2026-10-15T10:00:00Z',
+      amountCashReceived: 50000,
+      creditApplied: 0,
+      totalSettled: 50000,
+      overpaymentCreditGenerated: 0,
+      refundedAmount: 0,
+      method: 'virement',
+      printCount: 1,
+      status: 'annule',
+      operationId: 'op_ann',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+  ];
+  const baseExpenses: Expense[] = [
+    {
+      id: 'exp_c3',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-C3',
+      category: 'Fournitures',
+      description: 'Craies et marqueurs',
+      amount: 10000,
+      method: 'especes',
+      expenseDate: '2026-10-21', // borne exacte du cycle 3
+      status: 'validee',
+      operationId: 'op_exp_c3',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+    {
+      id: 'exp_cancelled',
+      tenantId: 'cap_savoir',
+      reference: 'DEP-ANN',
+      category: 'Divers',
+      description: 'Annulée',
+      amount: 99000,
+      method: 'especes',
+      expenseDate: '2026-10-22',
+      status: 'annulee',
+      operationId: 'op_exp_ann',
+      deviceId: 'dev_1',
+      createdBy: 'owner@capsavoir.ci',
+    },
+  ];
+
+  const sumC2 = computePeriodicTreasurySummary({
+    period: c2,
+    closings: [],
+    payments: basePayments,
+    otherRevenues: [],
+    expenses: baseExpenses,
+    refunds: [],
+  });
+  const sumC3 = computePeriodicTreasurySummary({
+    period: c3,
+    closings: [],
+    payments: basePayments,
+    otherRevenues: [],
+    expenses: baseExpenses,
+    refunds: [],
+  });
+  assert.equal(sumC2.totalInflows, 20000);
+  assert.equal(sumC2.totalOutflows, 0);
+  assert.equal(sumC2.cycleNetResult, 20000);
+  assert.equal(sumC3.openingBalance, 0);
+  assert.equal(sumC3.totalInflows, 25000); // paiement multi-échéances compté 1 fois, crédit exclu
+  assert.equal(sumC3.totalOutflows, 10000); // dépense du 21/10 incluse, annulée exclue
+  assert.equal(sumC3.cycleNetResult, 15000); // sans addition du cycle 2
+
+  // 4 & 5. Bornes exactes 20 octobre vs 21 octobre
+  const expBoundary20: Expense = {
+    ...baseExpenses[0],
+    id: 'exp_20',
+    reference: 'DEP-20',
+    amount: 3000,
+    expenseDate: '2026-10-20',
+  };
+  const sumC2WithBoundary = computePeriodicTreasurySummary({
+    period: c2,
+    closings: [],
+    payments: [],
+    otherRevenues: [],
+    expenses: [expBoundary20, baseExpenses[0]],
+    refunds: [],
+  });
+  const sumC3WithBoundary = computePeriodicTreasurySummary({
+    period: c3,
+    closings: [],
+    payments: [],
+    otherRevenues: [],
+    expenses: [expBoundary20, baseExpenses[0]],
+    refunds: [],
+  });
+  assert.equal(sumC2WithBoundary.totalOutflows, 3000);
+  assert.equal(sumC3WithBoundary.totalOutflows, 10000);
+
+  // 6 & 9. Paiement anticipé reçu le 18 oct affecté à nov + remboursement compté à sa refundDate
+  const anticipated: Payment = {
+    ...basePayments[0],
+    id: 'p_ant',
+    receiptNumber: 'REC-ANT',
+    primaryInvoiceId: 'inv_nov_future',
+    paymentDate: '2026-10-18',
+    amountCashReceived: 18000,
+    totalSettled: 18000,
+    method: 'orange_money',
+    operationId: 'op_ant',
+  };
+  const refNov: Refund = {
+    id: 'ref_1',
+    tenantId: 'cap_savoir',
+    refundReceiptNumber: 'RMB-1',
+    paymentId: 'p_ant',
+    studentId: 'stu_1',
+    amount: 4000,
+    method: 'virement',
+    reason: 'Trop-perçu',
+    refundDate: '2026-11-05',
+    operationId: 'op_ref_1',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+  const sumOctAnt = computePeriodicTreasurySummary({
+    period: c2,
+    closings: [],
+    payments: [anticipated],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [refNov],
+  });
+  const sumNovRef = computePeriodicTreasurySummary({
+    period: c3,
+    closings: [],
+    payments: [anticipated],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [refNov],
+  });
+  assert.equal(sumOctAnt.totalInflows, 18000);
+  assert.equal(sumOctAnt.totalOutflows, 0);
+  assert.equal(anticipated.primaryInvoiceId, 'inv_nov_future');
+  assert.equal(sumNovRef.totalInflows, 0);
+  assert.equal(sumNovRef.refundOutflows, 4000);
+  assert.equal(sumNovRef.cycleNetResult, -4000);
+
+  // 8. Vue globale sur source unique + ventilation par canal sans double comptabilisation
+  const globalSummary = computeGlobalTreasuryRangeSummary({
+    startDate: '2026-09-01',
+    endDate: '2026-11-20',
+    payments: [...basePayments, anticipated],
+    otherRevenues: [],
+    expenses: baseExpenses,
+    refunds: [refNov],
+  });
+  assert.equal(globalSummary.totalInflows, 63000); // 20000 + 25000 + 18000 (crédit & annulé exclus)
+  assert.equal(globalSummary.totalOutflows, 14000); // 10000 + 4000
+  assert.equal(globalSummary.netResult, 49000);
+  assert.equal(globalSummary.channelTotals.especes.inflows, 25000);
+  assert.equal(globalSummary.channelTotals.especes.outflows, 10000);
+  assert.equal(globalSummary.channelTotals.mobileMoney.inflows, 38000); // 20000 Wave + 18000 OM
+  assert.equal(globalSummary.channelTotals.banque.outflows, 4000);
+
+  // 12. Ancienne clôture historique avec openingCashBalance conservée sans polluer cycleNetResult
+  const oldGlobalClosing: CashClosing = {
+    id: 'tres_old',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-OLD',
+    closingDate: '2026-10-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: c2.key,
+    periodStartDate: c2.startDate,
+    periodEndDate: c2.endDate,
+    totalInflows: 20000,
+    totalOutflows: 0,
+    openingCashBalance: 117000,
+    cashInflows: 20000,
+    cashOutflows: 0,
+    theoreticalCashBalance: 137000,
+    countedCashBalance: 137000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const sumWithOldClosing = computePeriodicTreasurySummary({
+    period: c2,
+    closings: [oldGlobalClosing],
+    payments: [basePayments[0]],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(sumWithOldClosing.historicalOpeningBalance, 117000);
+  assert.equal(sumWithOldClosing.openingBalance, 0);
+  assert.equal(sumWithOldClosing.cycleNetResult, 20000);
+});
+
+test('Architecture séparée : Trésorerie globale (dates réelles) vs Suivi par cycle scolaire (paymentAllocations)', () => {
+  const cSept = resolveTreasuryPeriodForDate('2026-09-10'); // 1er–20 sept. 2026
+  const cOct = resolveTreasuryPeriodForDate('2026-10-05'); // 21 sept.–20 oct. 2026
+  const cNov = resolveTreasuryPeriodForDate('2026-11-05'); // 21 oct.–20 nov. 2026
+  const cDec = resolveTreasuryPeriodForDate('2026-11-25'); // 21 nov.–20 déc. 2026
+
+  // 9. Libellés courts officiels
+  assert.equal(getShortSchoolCycleLabel(cSept), 'Septembre');
+  assert.equal(getShortSchoolCycleLabel(cOct), 'Octobre');
+  assert.equal(getShortSchoolCycleLabel(cNov), 'Novembre');
+  assert.equal(getShortSchoolCycleLabel(cDec), 'Décembre');
+
+  const invOct = makeInvoice({
+    id: 'inv_oct',
+    invoiceNumber: 'ECH-OCT',
+    cycleStartDate: '2026-09-21',
+    cycleEndDate: '2026-10-20',
+    amountDue: 10000,
+    remainingAmount: 10000,
+  });
+  const invNov = makeInvoice({
+    id: 'inv_nov',
+    invoiceNumber: 'ECH-NOV',
+    cycleStartDate: '2026-10-21',
+    cycleEndDate: '2026-11-20',
+    amountDue: 10000,
+    remainingAmount: 10000,
+  });
+  const invPartial = makeInvoice({
+    id: 'inv_part',
+    invoiceNumber: 'ECH-PART',
+    cycleStartDate: '2026-09-21',
+    cycleEndDate: '2026-10-20',
+    amountDue: 10000,
+    remainingAmount: 10000,
+  });
+
+  // 9b. listSchoolCycles inclut un cycle qui n'a que des échéances (aucun paiement)
+  const listed = listSchoolCycles({
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+    cashClosings: [],
+  });
+  assert.ok(listed.some((p) => p.key === cOct.key));
+  assert.ok(listed.some((p) => p.key === cNov.key));
+
+  // Helper paiement
+  const mkPay = (overrides: Partial<Payment>): Payment => ({
+    id: 'p_x',
+    tenantId: 'cap_savoir',
+    receiptNumber: 'REC-X',
+    studentId: 'stu_1',
+    paymentType: 'initial',
+    primaryInvoiceId: 'inv_oct',
+    amountCashReceived: 10000,
+    creditApplied: 0,
+    totalSettled: 10000,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'especes',
+    paymentDate: '2026-11-25',
+    paymentDateTimeAbidjan: '2026-11-25 10:00:00 GMT',
+    printCount: 1,
+    status: 'valide',
+    operationId: 'op_x',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+    ...overrides,
+  });
+  const mkAlloc = (overrides: Partial<PaymentAllocation>): PaymentAllocation => ({
+    id: 'a_x',
+    tenantId: 'cap_savoir',
+    paymentId: 'p_x',
+    invoiceId: 'inv_oct',
+    studentId: 'stu_1',
+    amountAllocated: 10000,
+    allocationSource: 'payment',
+    deviceId: 'dev_1',
+    ...overrides,
+  });
+
+  // 1. Paiement tardif : échéance Octobre payée réellement le 25 novembre
+  const pLate = mkPay({ id: 'p_late', receiptNumber: 'REC-LATE', paymentDate: '2026-11-25', amountCashReceived: 10000, totalSettled: 10000 });
+  const aLate = mkAlloc({ id: 'a_late', paymentId: 'p_late', invoiceId: 'inv_oct', amountAllocated: 10000 });
+
+  const globalOctOnly = computeGlobalTreasuryRangeSummary({
+    startDate: cOct.startDate,
+    endDate: cOct.endDate,
+    payments: [pLate],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  const globalDecOnly = computeGlobalTreasuryRangeSummary({
+    startDate: cDec.startDate,
+    endDate: cDec.endDate,
+    payments: [pLate],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(globalOctOnly.totalInflows, 0);
+  assert.equal(globalDecOnly.totalInflows, 10000);
+
+  const cycleOctLate = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [pLate],
+    paymentAllocations: [aLate],
+    refunds: [],
+  });
+  const cycleDecLate = computeSchoolCycleFinancialSummary({
+    period: cDec,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [pLate],
+    paymentAllocations: [aLate],
+    refunds: [],
+  });
+  assert.equal(cycleOctLate.netSettled, 10000);
+  assert.equal(cycleOctLate.remainingDue, 0);
+  assert.equal(cycleOctLate.settlementRatePercent, 100);
+  assert.equal(cycleOctLate.allocatedPaymentRows[0].isDifferentCashCycle, true);
+  assert.equal(cycleDecLate.netSettled, 0);
+  assert.equal(cycleDecLate.totalExpected, 0);
+
+  // 2. Paiements partiels : 4 000 le 25 nov + 6 000 le 2 déc
+  const pPart1 = mkPay({ id: 'p_pt1', receiptNumber: 'REC-PT1', primaryInvoiceId: 'inv_part', paymentDate: '2026-11-25', amountCashReceived: 4000, totalSettled: 4000 });
+  const pPart2 = mkPay({ id: 'p_pt2', receiptNumber: 'REC-PT2', primaryInvoiceId: 'inv_part', paymentType: 'complementaire', paymentDate: '2026-12-02', amountCashReceived: 6000, totalSettled: 6000 });
+  const aPart1 = mkAlloc({ id: 'a_pt1', paymentId: 'p_pt1', invoiceId: 'inv_part', amountAllocated: 4000 });
+  const aPart2 = mkAlloc({ id: 'a_pt2', paymentId: 'p_pt2', invoiceId: 'inv_part', amountAllocated: 6000 });
+
+  const globalPart = computeGlobalTreasuryRangeSummary({
+    startDate: '2026-11-21',
+    endDate: '2026-12-20',
+    payments: [pPart1, pPart2],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(globalPart.entries.length, 2);
+  assert.equal(globalPart.totalInflows, 10000);
+
+  const cyclePart = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-05',
+    invoices: [invPartial],
+    payments: [pPart1, pPart2],
+    paymentAllocations: [aPart1, aPart2],
+    refunds: [],
+  });
+  assert.equal(cyclePart.netSettled, 10000);
+  assert.equal(cyclePart.remainingDue, 0);
+
+  // 3. Paiement multi-cycles : 1 seul encaissement de 20 000 réparti 10k Octobre + 10k Novembre
+  const pMulti = mkPay({ id: 'p_multi', receiptNumber: 'REC-MULTI', paymentDate: '2026-11-10', amountCashReceived: 20000, totalSettled: 20000 });
+  const aMultiOct = mkAlloc({ id: 'a_m_oct', paymentId: 'p_multi', invoiceId: 'inv_oct', amountAllocated: 10000 });
+  const aMultiNov = mkAlloc({ id: 'a_m_nov', paymentId: 'p_multi', invoiceId: 'inv_nov', amountAllocated: 10000 });
+
+  const globalMulti = computeGlobalTreasuryRangeSummary({
+    startDate: '2026-09-01',
+    endDate: '2026-12-31',
+    payments: [pMulti],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(globalMulti.entries.length, 1);
+  assert.equal(globalMulti.totalInflows, 20000);
+
+  const cycleOctMulti = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [pMulti],
+    paymentAllocations: [aMultiOct, aMultiNov],
+    refunds: [],
+  });
+  const cycleNovMulti = computeSchoolCycleFinancialSummary({
+    period: cNov,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [pMulti],
+    paymentAllocations: [aMultiOct, aMultiNov],
+    refunds: [],
+  });
+  assert.equal(cycleOctMulti.netSettled, 10000);
+  assert.equal(cycleNovMulti.netSettled, 10000);
+
+  // 4 & 5. Trop-perçu (crédit non affecté) puis utilisation ultérieure du crédit sans nouvelle entrée caisse
+  const pOver = mkPay({
+    id: 'p_over',
+    receiptNumber: 'REC-OVER',
+    paymentDate: '2026-10-10',
+    amountCashReceived: 15000,
+    creditApplied: 0,
+    totalSettled: 10000,
+    overpaymentCreditGenerated: 5000,
+  });
+  const aOver = mkAlloc({ id: 'a_over', paymentId: 'p_over', invoiceId: 'inv_oct', amountAllocated: 10000 });
+  const creditAvail: StudentCredit = {
+    id: 'cred_ov',
+    tenantId: 'cap_savoir',
+    studentId: 'stu_1',
+    sourcePaymentId: 'p_over',
+    initialAmount: 5000,
+    remainingAmount: 5000,
+    status: 'disponible',
+    deviceId: 'dev_1',
+  };
+  assert.equal(computeUnallocatedStudentCreditTotal([creditAvail]), 5000);
+
+  const pUseCredit = mkPay({
+    id: 'p_cred',
+    receiptNumber: 'REC-CRED',
+    primaryInvoiceId: 'inv_nov',
+    paymentDate: '2026-11-12',
+    amountCashReceived: 0,
+    creditApplied: 5000,
+    totalSettled: 5000,
+    overpaymentCreditGenerated: 0,
+  });
+  const aUseCredit = mkAlloc({ id: 'a_cred', paymentId: 'p_cred', invoiceId: 'inv_nov', amountAllocated: 5000, allocationSource: 'credit' });
+
+  const globalWithCredit = computeGlobalTreasuryRangeSummary({
+    startDate: '2026-09-01',
+    endDate: '2026-12-31',
+    payments: [pOver, pUseCredit],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  assert.equal(globalWithCredit.totalInflows, 15000); // jamais 20 000 !
+  assert.equal(globalWithCredit.entries.length, 1);
+
+  const cycleOctOver = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [pOver, pUseCredit],
+    paymentAllocations: [aOver, aUseCredit],
+    refunds: [],
+  });
+  const cycleNovCredit = computeSchoolCycleFinancialSummary({
+    period: cNov,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [pOver, pUseCredit],
+    paymentAllocations: [aOver, aUseCredit],
+    refunds: [],
+  });
+  assert.equal(cycleOctOver.netSettled, 10000); // trop-perçu non compté dans le cycle
+  assert.equal(cycleNovCredit.netSettled, 5000);
+  assert.equal(cycleNovCredit.remainingDue, 5000);
+  assert.equal(cycleNovCredit.allocatedPaymentRows[0].isCreditOnly, true);
+
+  // 6. Remboursements : absorbe d'abord le trop-perçu, puis prorata exact sur multi-cycles
+  const refOver3k: Refund = {
+    id: 'ref_ov3k',
+    tenantId: 'cap_savoir',
+    refundReceiptNumber: 'RMB-OV3',
+    studentId: 'stu_1',
+    paymentId: 'p_over',
+    amount: 3000,
+    method: 'especes',
+    reason: 'Trop-perçu',
+    refundDate: '2026-10-15',
+    operationId: 'op_rov3',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+  const cycleOctRef3k = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [{ ...pOver, refundedAmount: 3000 }],
+    paymentAllocations: [aOver],
+    refunds: [refOver3k],
+  });
+  assert.equal(cycleOctRef3k.refundedOnCycle, 0);
+  assert.equal(cycleOctRef3k.netSettled, 10000);
+
+  const refOver7k: Refund = { ...refOver3k, id: 'ref_ov7k', amount: 7000 };
+  const cycleOctRef7k = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [{ ...pOver, refundedAmount: 7000 }],
+    paymentAllocations: [aOver],
+    refunds: [refOver7k],
+  });
+  assert.equal(cycleOctRef7k.refundedOnCycle, 2000);
+  assert.equal(cycleOctRef7k.netSettled, 8000);
+  assert.equal(cycleOctRef7k.remainingDue, 2000);
+
+  const refMulti6k: Refund = {
+    id: 'ref_m6k',
+    tenantId: 'cap_savoir',
+    refundReceiptNumber: 'RMB-M6',
+    studentId: 'stu_1',
+    paymentId: 'p_multi',
+    amount: 6000,
+    method: 'virement',
+    reason: 'Remboursement partiel',
+    refundDate: '2026-11-28',
+    operationId: 'op_rm6',
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  };
+  const globalRefMulti = computeGlobalTreasuryRangeSummary({
+    startDate: '2026-11-21',
+    endDate: '2026-12-20',
+    payments: [{ ...pMulti, refundedAmount: 6000 }],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [refMulti6k],
+  });
+  assert.equal(globalRefMulti.refundOutflows, 6000);
+  const octAfterRef = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [{ ...pMulti, refundedAmount: 6000 }],
+    paymentAllocations: [aMultiOct, aMultiNov],
+    refunds: [refMulti6k],
+  });
+  const novAfterRef = computeSchoolCycleFinancialSummary({
+    period: cNov,
+    currentDate: '2026-12-01',
+    invoices: [invOct, invNov],
+    payments: [{ ...pMulti, refundedAmount: 6000 }],
+    paymentAllocations: [aMultiOct, aMultiNov],
+    refunds: [refMulti6k],
+  });
+  assert.equal(octAfterRef.refundedOnCycle, 3000);
+  assert.equal(octAfterRef.netSettled, 7000);
+  assert.equal(novAfterRef.refundedOnCycle, 3000);
+  assert.equal(novAfterRef.netSettled, 7000);
+
+  // 7. Affectation d'un paiement annulé exclue du réglé et affichée en transparence
+  const pCancelled = mkPay({ id: 'p_can', receiptNumber: 'REC-CAN', status: 'annule', amountCashReceived: 5000, totalSettled: 5000 });
+  const aCancelled = mkAlloc({ id: 'a_can', paymentId: 'p_can', invoiceId: 'inv_oct', amountAllocated: 5000 });
+  const cycleWithCancelled = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [pCancelled],
+    paymentAllocations: [aCancelled],
+    refunds: [],
+  });
+  assert.equal(cycleWithCancelled.netSettled, 0);
+  assert.equal(cycleWithCancelled.cancelledAllocationsCount, 1);
+  assert.equal(cycleWithCancelled.cancelledAllocationsAmount, 5000);
+
+  // 8. Rétrocompatibilité : paiement valide historique sans doc paymentAllocations -> repli primaryInvoiceId
+  const pLegacy = mkPay({ id: 'p_leg', receiptNumber: 'REC-LEG', primaryInvoiceId: 'inv_oct', paymentDate: '2026-11-28', amountCashReceived: 4000, totalSettled: 4000 });
+  const cycleLegacy = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices: [invOct],
+    payments: [pLegacy],
+    paymentAllocations: [],
+    refunds: [],
+  });
+  assert.equal(cycleLegacy.netSettled, 4000);
+  assert.equal(cycleLegacy.remainingDue, 6000);
+  assert.equal(cycleLegacy.allocatedPaymentRows[0].isDifferentCashCycle, true);
+
+  // 10. Clôtures financières et détection de divergence toujours exactes
+  const closedDoc: CashClosing = {
+    id: 'tres_closed',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-CLOSED',
+    closingDate: '2026-10-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: cOct.key,
+    periodStartDate: cOct.startDate,
+    periodEndDate: cOct.endDate,
+    totalInflows: 10000,
+    totalOutflows: 0,
+    openingCashBalance: 0,
+    cashInflows: 10000,
+    cashOutflows: 0,
+    theoreticalCashBalance: 10000,
+    countedCashBalance: 10000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+  const sumClosedOk = computePeriodicTreasurySummary({
+    period: cOct,
+    closings: [closedDoc],
+    payments: [mkPay({ id: 'p_oct_ok', paymentDate: '2026-10-05', amountCashReceived: 10000, totalSettled: 10000 })],
+    otherRevenues: [],
+    expenses: [],
+    refunds: [],
+  });
+  const divOk = computeTreasuryPeriodDivergence(sumClosedOk);
+  assert.equal(divOk?.hasDivergence, false);
+});
+
+test('Vue Trésorerie globale (solde initial + ventilation cycles/catégories) et détail par élève par cycle', () => {
+  const cSept = resolveTreasuryPeriodForDate('2026-09-10');
+  const cOct = resolveTreasuryPeriodForDate('2026-10-05');
+  const cNov = resolveTreasuryPeriodForDate('2026-11-05');
+
+  const priorClosing: CashClosing = {
+    id: 'tres_init',
+    tenantId: 'cap_savoir',
+    reference: 'TRES-INIT',
+    closingDate: '2026-10-20',
+    closingScope: 'tresorerie_globale',
+    periodKey: cOct.key,
+    periodStartDate: cOct.startDate,
+    periodEndDate: cOct.endDate,
+    totalInflows: 117000,
+    totalOutflows: 0,
+    openingCashBalance: 0,
+    cashInflows: 117000,
+    cashOutflows: 0,
+    theoreticalCashBalance: 117000,
+    countedCashBalance: 117000,
+    variance: 0,
+    waveTotal: 0,
+    orangeTotal: 0,
+    mtnTotal: 0,
+    moovTotal: 0,
+    transferTotal: 0,
+    checkTotal: 0,
+    closedBy: 'owner@capsavoir.ci',
+    deviceId: 'dev_1',
+  };
+
+  const invoices: Invoice[] = [
+    makeInvoice({ id: 'inv_s', studentId: 'stu_a', cycleStartDate: '2026-09-01', cycleEndDate: '2026-09-20', amountDue: 10000, remainingAmount: 0 }),
+    makeInvoice({ id: 'inv_o1', studentId: 'stu_a', cycleStartDate: '2026-09-21', cycleEndDate: '2026-10-20', amountDue: 10000, remainingAmount: 0 }),
+    makeInvoice({ id: 'inv_o2', studentId: 'stu_b', cycleStartDate: '2026-09-21', cycleEndDate: '2026-10-20', amountDue: 10000, remainingAmount: 5000 }),
+    makeInvoice({ id: 'inv_o3', studentId: 'stu_c', cycleStartDate: '2026-09-21', cycleEndDate: '2026-10-20', amountDue: 10000, remainingAmount: 0 }),
+    makeInvoice({ id: 'inv_o4', studentId: 'stu_d', cycleStartDate: '2026-09-21', cycleEndDate: '2026-10-20', amountDue: 10000, remainingAmount: 10000 }),
+    makeInvoice({ id: 'inv_n', studentId: 'stu_a', cycleStartDate: '2026-10-21', cycleEndDate: '2026-11-20', amountDue: 15000, remainingAmount: 0 }),
+  ];
+
+  const mkPay = (id: string, studentId: string, primaryInvoiceId: string, paymentDate: string, amount: number): Payment => ({
+    id,
+    tenantId: 'cap_savoir',
+    receiptNumber: `REC-${id}`,
+    studentId,
+    paymentType: 'initial',
+    primaryInvoiceId,
+    amountCashReceived: amount,
+    creditApplied: 0,
+    totalSettled: amount,
+    overpaymentCreditGenerated: 0,
+    refundedAmount: 0,
+    method: 'especes',
+    paymentDate,
+    paymentDateTimeAbidjan: `${paymentDate} 10:00:00 GMT`,
+    printCount: 1,
+    status: 'valide',
+    operationId: `op_${id}`,
+    deviceId: 'dev_1',
+    createdBy: 'owner@capsavoir.ci',
+  });
+
+  // Paiements après clôture du 2026-10-20 : 10k Sept + 25k Oct + 15k Nov = 50k
+  const payments: Payment[] = [
+    mkPay('p_before', 'stu_a', 'inv_s', '2026-10-10', 99000), // déjà dans la clôture, ne doit PAS être recompté !
+    mkPay('p_s', 'stu_a', 'inv_s', '2026-10-25', 10000),
+    mkPay('p_o1', 'stu_a', 'inv_o1', '2026-11-25', 10000),
+    mkPay('p_o2', 'stu_b', 'inv_o2', '2026-11-28', 5000),
+    mkPay('p_o3', 'stu_c', 'inv_o3', '2026-11-29', 10000),
+    mkPay('p_n', 'stu_a', 'inv_n', '2026-11-30', 15000),
+  ];
+
+  const allocations: PaymentAllocation[] = [
+    { id: 'al_s', tenantId: 'cap_savoir', paymentId: 'p_s', invoiceId: 'inv_s', studentId: 'stu_a', amountAllocated: 10000, allocationSource: 'payment', deviceId: 'dev_1' },
+    { id: 'al_o1', tenantId: 'cap_savoir', paymentId: 'p_o1', invoiceId: 'inv_o1', studentId: 'stu_a', amountAllocated: 10000, allocationSource: 'payment', deviceId: 'dev_1' },
+    { id: 'al_o2', tenantId: 'cap_savoir', paymentId: 'p_o2', invoiceId: 'inv_o2', studentId: 'stu_b', amountAllocated: 5000, allocationSource: 'payment', deviceId: 'dev_1' },
+    { id: 'al_o3', tenantId: 'cap_savoir', paymentId: 'p_o3', invoiceId: 'inv_o3', studentId: 'stu_c', amountAllocated: 10000, allocationSource: 'payment', deviceId: 'dev_1' },
+    { id: 'al_n', tenantId: 'cap_savoir', paymentId: 'p_n', invoiceId: 'inv_n', studentId: 'stu_a', amountAllocated: 15000, allocationSource: 'payment', deviceId: 'dev_1' },
+  ];
+
+  const expenses: Expense[] = [
+    { id: 'e1', tenantId: 'cap_savoir', reference: 'DEP-1', category: 'Fournitures', description: 'Craies', amount: 10000, method: 'especes', expenseDate: '2026-11-05', status: 'validee', operationId: 'op_e1', deviceId: 'dev_1', createdBy: 'owner@capsavoir.ci' },
+    { id: 'e2', tenantId: 'cap_savoir', reference: 'DEP-2', category: 'Transport', description: 'Déplacement', amount: 8000, method: 'especes', expenseDate: '2026-11-06', status: 'validee', operationId: 'op_e2', deviceId: 'dev_1', createdBy: 'owner@capsavoir.ci' },
+    { id: 'e3', tenantId: 'cap_savoir', reference: 'DEP-3', category: 'Autres dépenses', description: 'Divers', amount: 12000, method: 'especes', expenseDate: '2026-11-07', status: 'validee', operationId: 'op_e3', deviceId: 'dev_1', createdBy: 'owner@capsavoir.ci' },
+  ];
+
+  const overview = computeGlobalTreasuryOverview({
+    allCyclesMode: true,
+    startDate: '2026-09-01',
+    endDate: '2026-12-31',
+    invoices,
+    payments,
+    paymentAllocations: allocations,
+    otherRevenues: [],
+    expenses,
+    refunds: [],
+    cashClosings: [priorClosing],
+  });
+
+  assert.equal(overview.initialBalance, 117000);
+  assert.equal(overview.totalInflows, 50000);
+  assert.equal(overview.totalOutflows, 30000);
+  assert.equal(overview.availableBalance, 137000);
+  assert.equal(overview.closingBaselineReference, 'TRES-INIT');
+
+  // Somme exacte des ventilations === totaux globaux
+  assert.equal(
+    overview.inflowBreakdownByCycle.reduce((acc, r) => acc + r.amount, 0),
+    overview.totalInflows
+  );
+  assert.equal(
+    overview.outflowBreakdownByCategory.reduce((acc, r) => acc + r.amount, 0),
+    overview.totalOutflows
+  );
+  assert.deepEqual(
+    overview.inflowBreakdownByCycle.map((r) => [r.label, r.amount]),
+    [
+      [`Cycle ${getShortSchoolCycleLabel(cSept)}`, 10000],
+      [`Cycle ${getShortSchoolCycleLabel(cOct)}`, 25000],
+      [`Cycle ${getShortSchoolCycleLabel(cNov)}`, 15000],
+    ]
+  );
+  assert.deepEqual(
+    overview.outflowBreakdownByCategory.map((r) => [r.label, r.amount]),
+    [
+      ['Autres dépenses', 12000],
+      ['Fournitures', 10000],
+      ['Transport', 8000],
+    ]
+  );
+
+  // Vérification du détail par élève sur le cycle Octobre (40k attendu, 25k réglé, 15k reste, 63%)
+  const octCycle = computeSchoolCycleFinancialSummary({
+    period: cOct,
+    currentDate: '2026-12-01',
+    invoices,
+    payments,
+    paymentAllocations: allocations,
+    refunds: [],
+  });
+  assert.equal(octCycle.totalExpected, 40000);
+  assert.equal(octCycle.netSettled, 25000);
+  assert.equal(octCycle.remainingDue, 15000);
+  assert.equal(octCycle.settlementRatePercent, 63);
+  assert.equal(octCycle.studentRows.length, 4);
+  const byStu = new Map(octCycle.studentRows.map((r) => [r.studentId, r]));
+  assert.equal(byStu.get('stu_a')?.netSettled, 10000);
+  assert.equal(byStu.get('stu_a')?.remainingDue, 0);
+  assert.equal(byStu.get('stu_b')?.netSettled, 5000);
+  assert.equal(byStu.get('stu_b')?.remainingDue, 5000);
+  assert.equal(byStu.get('stu_c')?.netSettled, 10000);
+  assert.equal(byStu.get('stu_c')?.remainingDue, 0);
+  assert.equal(byStu.get('stu_d')?.netSettled, 0);
+  assert.equal(byStu.get('stu_d')?.remainingDue, 10000);
+});
+
+
+

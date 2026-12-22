@@ -304,7 +304,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
     <div className="space-y-5">
       <PageHeader
         title="Prospects"
-        subtitle={`${prospects.length} dossier(s) · ${
+        subtitle={`${
           prospects.filter(
             (p) =>
               p.nextFollowUpDate &&
@@ -312,7 +312,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               p.stage !== 'converti' &&
               !isAbandonedProspectStage(p.stage)
           ).length
-        } à rappeler`}
+        } à rappeler · ${prospects.length} au total`}
         actions={
           <button
             type="button"

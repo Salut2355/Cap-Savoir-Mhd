@@ -315,6 +315,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
         } · ${formatDateFr(selectedDate)}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {canMarkSession && groupStudents.length > 0 && (
+              <button
+                type="button"
+                disabled={markingAll}
+                onClick={handleMarkAll}
+                className="cs-btn min-h-[44px] bg-[#0C7516] hover:bg-[#0C5E14] px-4 text-sm text-white"
+              >
+                <CheckCheck className="w-4 h-4" />
+                {markingAll ? 'Pointage...' : 'Tous présents'}
+              </button>
+            )}
             {activeSession && groupStudents.length > 0 && (
               <button
                 type="button"
@@ -342,21 +353,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
                     `Feuille exportée pour ${activeSession.groupCode} (${formatDateFr(activeSession.date)}).`
                   );
                 }}
-                className="cs-btn-secondary min-h-[44px] px-3.5 text-sm"
+                aria-label="Exporter la feuille de présence en CSV"
+                title="Exporter en CSV"
+                className="cs-btn-secondary min-h-[44px] min-w-[44px] px-3 text-xs"
               >
                 <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" />
-                CSV
-              </button>
-            )}
-            {canMarkSession && groupStudents.length > 0 && (
-              <button
-                type="button"
-                disabled={markingAll}
-                onClick={handleMarkAll}
-                className="cs-btn min-h-[44px] bg-[#0C7516] hover:bg-[#0C5E14] px-4 text-sm text-white"
-              >
-                <CheckCheck className="w-4 h-4" />
-                {markingAll ? 'Pointage...' : 'Tous présents'}
+                <span className="hidden sm:inline">Exporter</span>
               </button>
             )}
           </div>
@@ -443,7 +445,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
 
       {isFutureSelectedDate && (
         <BannerAlert tone="warning">
-          <strong>Séance future ({formatDateFr(selectedDate)}) :</strong> le pointage des présences est bloqué pour toute date postérieure à aujourd’hui ({formatDateFr(today)}). Vous pouvez planifier les séances à venir dans <strong>Groupes &amp; Séances</strong>.
+          <strong>Date future :</strong> l’appel ne peut pas être fait avant le {formatDateFr(selectedDate)}.
         </BannerAlert>
       )}
 
@@ -451,12 +453,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
         <div className="cs-panel">
           <EmptyState
             icon={<CalendarClock className="w-5 h-5" />}
-            title={`Aucune séance initialisée pour ${currentGroup?.code || 'ce groupe'} le ${formatDateFr(selectedDate)}`}
+            title={`Aucune séance ouverte pour ${currentGroup?.code || 'ce groupe'}`}
             description={
               regularScheduleInfo
                 ? regularScheduleInfo.isRegularDay
-                  ? `Séance régulière prévue selon l’horaire (${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}).`
-                  : 'Jour hors horaire régulier : vous pouvez tout de même ouvrir une séance exceptionnelle ou de rattrapage.'
+                  ? `Cours prévu : ${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}.`
+                  : 'Jour hors horaire habituel (vous pouvez ouvrir une séance de rattrapage).'
                 : undefined
             }
             action={

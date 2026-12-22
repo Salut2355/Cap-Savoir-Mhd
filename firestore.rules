@@ -103,38 +103,37 @@ service cloud.firestore {
       return status in ['inscrit', 'actif', 'suspendu', 'en_pause'];
     }
 
-    function isOwnerEmail() {
+    function hasVerifiedEmail() {
       return isSignedIn()
-        && request.auth.token.email_verified == true
         && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmail() {
+      return hasVerifiedEmail()
         && authEmailLower() == 'mb853724@gmail.com';
     }
 
-    // Contrôle autorisation serveur (uniquement pour get/create/update/delete, jamais dans allow list)
+    // Contrôle autorisation serveur (uniquement pour get/create/update/delete, ou chemin constant O(1) en list)
     function isAuthorizedAccount() {
-      let email = authEmailLower();
-      let authPath = /databases/$(database)/documents/authorizedUsers/$(email);
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email != null
+      return hasVerifiedEmail()
         && (
-          email == 'mb853724@gmail.com'
-          || (exists(authPath) && get(authPath).data.status == 'active')
+          authEmailLower() == 'mb853724@gmail.com'
+          || (
+            exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
+            && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.status == 'active'
+          )
         );
     }
 
     function isOwnerRole() {
-      let email = authEmailLower();
-      let authPath = /databases/$(database)/documents/authorizedUsers/$(email);
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email != null
+      return hasVerifiedEmail()
         && (
-          email == 'mb853724@gmail.com'
+          authEmailLower() == 'mb853724@gmail.com'
           || (
-            exists(authPath)
-            && get(authPath).data.status == 'active'
-            && get(authPath).data.role == 'owner'
+            exists(/databases/$(database)/documents/authorizedUsers/$(authEmailLower()))
+            && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.status == 'active'
+            && get(/databases/$(database)/documents/authorizedUsers/$(authEmailLower())).data.role == 'owner'
           )
         );
     }

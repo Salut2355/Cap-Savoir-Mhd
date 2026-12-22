@@ -32,6 +32,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { StatCard } from '../components/ui/StatCard';
 import { SectionCard } from '../components/ui/SectionCard';
 import { BannerAlert } from '../components/ui/BannerAlert';
+import { Disclosure } from '../components/ui/Disclosure';
 
 export const ReportsView: React.FC = () => {
   const {
@@ -489,27 +490,29 @@ export const ReportsView: React.FC = () => {
       {/* Unified 4-Column Financial Report KPI Grid */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <StatCard
-          label="Résultat d’exploitation"
+          label="Résultat"
           value={formatFCFA(fin.operatingResult)}
-          hint="Net + autres recettes − dépenses"
+          hint="Entrées − sorties"
           tone={fin.operatingResult >= 0 ? 'teal' : 'danger'}
           icon={<TrendingUp className="w-5 h-5" />}
         />
         <StatCard
-          label="Total facturé (période)"
+          label="Facturé"
           value={formatFCFA(fin.totalBilled)}
           tone="navy"
           icon={<Receipt className="w-5 h-5" />}
         />
         <StatCard
-          label="Initial / Complémentaire"
-          value={`${formatFCFA(fin.initialCashIn)} / ${formatFCFA(fin.complementaryCashIn)}`}
+          label="Encaissé"
+          value={formatFCFA(fin.initialCashIn + fin.complementaryCashIn)}
+          hint={`Initial ${formatFCFA(fin.initialCashIn)}`}
           tone="teal"
           icon={<Wallet className="w-5 h-5" />}
         />
         <StatCard
-          label="Remboursements / Net"
-          value={`-${formatFCFA(fin.totalRefunds)} / ${formatFCFA(fin.netTuitionCashIn)}`}
+          label="Net après remboursements"
+          value={formatFCFA(fin.netTuitionCashIn)}
+          hint={`Remboursé : ${formatFCFA(fin.totalRefunds)}`}
           tone="neutral"
           icon={<RotateCcw className="w-5 h-5" />}
         />
@@ -762,12 +765,11 @@ export const ReportsView: React.FC = () => {
         })()}
       </SectionCard>
 
-      {/* Manual Exports & Printable Reports */}
-      <SectionCard
-        title="Exports manuels & impressions (A4 / CSV / JSON)"
-        subtitle="Les fichiers exportés ne contiennent aucun jeton d’authentification ni secret technique."
+      {/* Manual Exports & Printable Reports (collapsed by default on mobile) */}
+      <Disclosure
+        title="Exports & impressions"
+        subtitle="Listes A4, fichiers CSV et sauvegarde complète"
         icon={<Download className="w-4 h-4" />}
-        bodyClassName="space-y-4"
       >
         {exportMsg && (
           <BannerAlert
@@ -880,7 +882,7 @@ export const ReportsView: React.FC = () => {
             </div>
           </button>
         </div>
-      </SectionCard>
+      </Disclosure>
     </div>
   );
 };

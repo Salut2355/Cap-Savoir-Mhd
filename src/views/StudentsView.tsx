@@ -877,15 +877,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
       />
 
       {/* Search & Filters */}
-      <div className="cs-panel px-4 pt-4 pb-1 space-y-2">
-        <div className="flex flex-col md:flex-row gap-2.5">
+      <div className="cs-panel px-4 pt-4 pb-1 space-y-2.5">
+        <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-[#525B76] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Nom, matricule ou téléphone..."
+              placeholder="Rechercher un élève..."
               className="cs-input w-full min-h-[44px] pl-10 pr-3 text-sm"
             />
           </div>
@@ -894,9 +894,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <select
               value={filterLevel}
               onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
+              aria-label="Filtrer par niveau"
               className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#202A55]"
             >
-              <option value="ALL">Niveaux</option>
+              <option value="ALL">Tous niveaux</option>
               {ACADEMIC_LEVELS.map((l) => (
                 <option key={l} value={l}>
                   {l}
@@ -907,9 +908,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <select
               value={filterGroupId}
               onChange={(e) => setFilterGroupId(e.target.value)}
+              aria-label="Filtrer par groupe"
               className="cs-input min-h-[44px] px-3 text-xs font-semibold text-[#202A55]"
             >
-              <option value="ALL">Groupes</option>
+              <option value="ALL">Tous groupes</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -925,8 +927,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           className="border-b-0 border-t border-[#DFE0E1]/70 pt-1"
           tabs={[
             { id: 'actifs', label: 'Actifs' },
-            { id: 'a_signaler', label: `J-${leadDays}` },
             { id: 'impayes', label: 'Impayés' },
+            { id: 'a_signaler', label: 'À venir' },
             { id: 'archives', label: 'Archivés' },
             { id: 'tous', label: 'Tous' },
           ]}

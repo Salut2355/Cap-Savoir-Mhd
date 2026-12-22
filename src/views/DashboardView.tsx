@@ -642,7 +642,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   }
                   className="w-full px-4 sm:px-5 py-3 text-left text-xs font-semibold text-[#063199] hover:bg-[#F5F6F9] flex items-center justify-between cursor-pointer min-h-[44px]"
                 >
-                  <span>Voir toutes les échéances J-{leadDays} ({approachingRows.length})</span>
+                  <span>Voir toutes les échéances à venir ({approachingRows.length})</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
@@ -944,9 +944,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <HardDrive className="w-4 h-4" />
           </span>
           <div className="min-w-0">
-            <p className="text-xs font-bold text-[#202A55]">Sauvegarde des données</p>
+            <p className="text-xs font-bold text-[#202A55]">Sauvegarde de sécurité</p>
             <p className="text-xs text-[#525B76] tabular-nums truncate">
-              {centerSettings?.lastSuccessfulBackupAt || (driveTokenActive ? 'Google Drive prêt' : 'Locale JSON')}
+              {centerSettings?.lastSuccessfulBackupAt
+                ? `Dernière copie : ${centerSettings.lastSuccessfulBackupAt}`
+                : driveTokenActive
+                  ? 'Google Drive prêt'
+                  : 'Aucune copie enregistrée'}
             </p>
           </div>
         </div>

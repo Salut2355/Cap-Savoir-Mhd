@@ -835,14 +835,36 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             .map((d) => d.deviceId);
         }
 
-        const res = await fetch('/api/auth/device/enroll', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify(payload),
-        });
+        let res: Response;
+        try {
+          res = await fetch('/api/auth/device/enroll', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify(payload),
+          });
+        } catch (fetchErr) {
+          if (!isSameSignedInUser()) return;
+          if (!(fetchErr instanceof TypeError)) throw fetchErr;
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          if (!isSameSignedInUser()) return;
+          try {
+            res = await fetch('/api/auth/device/enroll', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify(payload),
+            });
+          } catch {
+            throw new Error(
+              'Impossible de joindre le serveur pour vérifier cet appareil. Vérifiez votre connexion réseau et réessayez.'
+            );
+          }
+        }
 
         if (!isSameSignedInUser()) return;
 
@@ -1580,29 +1602,37 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               handleFirestoreError(err, OperationType.CREATE, `groups/${seed.id}`);
             }
             if (!isSameSignedInUser()) return;
+            const gshId = `gsh_init_${seed.code}`;
+            const gshRef = doc(db, 'groupScheduleHistory', gshId);
+            let gshSnap;
             try {
-              await setDoc(doc(db, 'groupScheduleHistory', `gsh_init_${seed.code}`), {
-                tenantId: TENANT_ID,
-                groupId: seed.id,
-                groupCode: seed.code,
-                days: seed.activeDays,
-                startTime: seed.startTime,
-                endTime: seed.endTime,
-                capacity: seed.capacity,
-                room: seed.room,
-                effectiveFromDate: today,
-                reason: 'Configuration initiale automatique CAP SAVOIR',
-                changedBy: email,
-                deviceId,
-                createdAt: serverTimestamp(),
-              });
+              gshSnap = await getDoc(gshRef);
             } catch (err) {
               if (!isSameSignedInUser()) return;
-              handleFirestoreError(
-                err,
-                OperationType.CREATE,
-                `groupScheduleHistory/gsh_init_${seed.code}`
-              );
+              handleFirestoreError(err, OperationType.GET, `groupScheduleHistory/${gshId}`);
+            }
+            if (!isSameSignedInUser()) return;
+            if (!gshSnap.exists()) {
+              try {
+                await setDoc(gshRef, {
+                  tenantId: TENANT_ID,
+                  groupId: seed.id,
+                  groupCode: seed.code,
+                  days: seed.activeDays,
+                  startTime: seed.startTime,
+                  endTime: seed.endTime,
+                  capacity: seed.capacity,
+                  room: seed.room,
+                  effectiveFromDate: today,
+                  reason: 'Configuration initiale automatique CAP SAVOIR',
+                  changedBy: email,
+                  deviceId,
+                  createdAt: serverTimestamp(),
+                });
+              } catch (err) {
+                if (!isSameSignedInUser()) return;
+                handleFirestoreError(err, OperationType.CREATE, `groupScheduleHistory/${gshId}`);
+              }
             }
           }
         }
@@ -1699,8 +1729,38 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           markSnapshotLoaded(colName);
         },
         (err) => {
-          if (!auth.currentUser) return;
-          handleFirestoreError(err, OperationType.LIST, colName);
+          if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+          const code = (err as { code?: string })?.code;
+          if (code === 'permission-denied') {
+            console.warn(`Firestore permission denied on list "${colName}" for ${user.email || user.uid}`);
+            void (async () => {
+              try {
+                const secSnap = await getDoc(doc(db, 'settings', 'security'));
+                if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+                if (secSnap.exists()) {
+                  const pol = secSnap.data() as SecurityPolicy;
+                  const tokenRes = await auth.currentUser.getIdTokenResult();
+                  if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+                  const authTimeSec = Math.floor(new Date(tokenRes.authTime).getTime() / 1000);
+                  if (authTimeSec < pol.minAuthTimeSeconds) {
+                    setAccessDeniedReason(
+                      'Votre session a été coupée suite à une révocation d’urgence. Veuillez vous reconnecter avec Google.'
+                    );
+                    await signOut(auth);
+                  }
+                }
+              } catch {
+                // Ne pas masquer le code permission-denied initial
+              }
+            })();
+            markSnapshotLoaded(colName);
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.LIST, colName);
+          } catch {
+            // Erreur déjà journalisée par handleFirestoreError sans crash du listener
+          }
         }
       );
       unsubs.push(u);
@@ -1715,8 +1775,18 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           markSnapshotLoaded('settings/center');
         },
         (err) => {
-          if (!auth.currentUser) return;
-          handleFirestoreError(err, OperationType.GET, 'settings/center');
+          if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+          const code = (err as { code?: string })?.code;
+          if (code === 'permission-denied') {
+            console.warn('Firestore permission denied on get "settings/center"');
+            markSnapshotLoaded('settings/center');
+            return;
+          }
+          try {
+            handleFirestoreError(err, OperationType.GET, 'settings/center');
+          } catch {
+            // Déjà journalisé
+          }
         }
       )
     );
@@ -1725,11 +1795,31 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       onSnapshot(
         doc(db, 'settings', 'security'),
         (snap) => {
-          setSecurityPolicy(snap.exists() ? ({ ...(snap.data() as SecurityPolicy), id: snap.id }) : null);
+          const pol = snap.exists() ? ({ ...(snap.data() as SecurityPolicy), id: snap.id }) : null;
+          setSecurityPolicy(pol);
+          if (pol && pol.minAuthTimeSeconds > 0 && auth.currentUser && auth.currentUser.uid === user.uid) {
+            void auth.currentUser
+              .getIdTokenResult()
+              .then((tokenRes) => {
+                if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+                const authTimeSec = Math.floor(new Date(tokenRes.authTime).getTime() / 1000);
+                if (authTimeSec < pol.minAuthTimeSeconds) {
+                  setAccessDeniedReason(
+                    'Votre session a été coupée suite à une révocation d’urgence. Veuillez vous reconnecter avec Google.'
+                  );
+                  return signOut(auth);
+                }
+              })
+              .catch(() => {});
+          }
         },
         (err) => {
-          if (!auth.currentUser) return;
-          handleFirestoreError(err, OperationType.GET, 'settings/security');
+          if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+          try {
+            handleFirestoreError(err, OperationType.GET, 'settings/security');
+          } catch {
+            // Déjà journalisé
+          }
         }
       )
     );
@@ -1949,6 +2039,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       createdAt: serverTimestamp(),
     });
     await batch.commit();
+    setAccessDeniedReason(
+      'Coupure globale appliquée : toutes les sessions précédentes ont été invalidées. Veuillez vous reconnecter avec Google.'
+    );
+    await signOut(auth);
   }, [user, deviceId, deviceSessionToken, isOnline, ensureDeviceRegisteredForWrite]);
 
   // Authorized users management

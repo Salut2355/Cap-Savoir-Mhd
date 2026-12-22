@@ -34,6 +34,7 @@ import { ACADEMIC_LEVELS, type AcademicLevel } from '../types/domain';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SectionCard } from '../components/ui/SectionCard';
 import { BannerAlert } from '../components/ui/BannerAlert';
+import { Disclosure } from '../components/ui/Disclosure';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -537,13 +538,15 @@ export const SettingsView: React.FC = () => {
         )}
       </SectionCard>
 
-      {/* SECTION 2: Security, Devices, Recovery & Local PIN */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <SectionCard
+      {/* SECTION 2: Advanced Settings as Clean Collapsible Accordions */}
+      <div className="space-y-3">
+        <Disclosure
           title="Appareils & Sécurité"
+          subtitle="Comptes autorisés, appareils connectés et coupure des sessions"
           icon={<Shield className="w-4 h-4" />}
-          bodyClassName="space-y-4 text-xs"
+          badge={`${devices.filter((d) => d.status === 'active').length} actif(s)`}
         >
+          <div className="space-y-4 text-xs">
 
           <div className="divide-y divide-[#DFE0E1]/70 max-h-56 overflow-y-auto">
             {devices.map((d) => (
@@ -720,15 +723,16 @@ export const SettingsView: React.FC = () => {
             {secMsg && <p className="text-[#0C7516] font-semibold">{secMsg}</p>}
             {secErr && <p className="text-rose-700 font-semibold">{secErr}</p>}
           </div>
-        </SectionCard>
+          </div>
+        </Disclosure>
 
-        {/* Local PIN & PWA Install & Center Details */}
-        <div className="space-y-6">
-          <SectionCard
-            title="Code PIN local & Application PWA"
-            icon={<Lock className="w-4 h-4" />}
-            bodyClassName="space-y-3 text-xs"
-          >
+        <Disclosure
+          title="Code PIN & installation"
+          subtitle="Verrouillage par code, notifications et ajout sur l’écran d’accueil"
+          icon={<Lock className="w-4 h-4" />}
+          badge={pinConfig?.enabled ? 'Activé' : 'Désactivé'}
+        >
+          <div className="space-y-3 text-xs">
             <form onSubmit={handleConfigurePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="password"
@@ -854,13 +858,15 @@ export const SettingsView: React.FC = () => {
                 {notifMsg && <p className="text-[11px] font-semibold text-[#202A55]">{notifMsg}</p>}
               </div>
             </div>
-          </SectionCard>
+          </div>
+        </Disclosure>
 
-          <SectionCard
-            title="Identité du centre & Délais"
-            icon={<Building2 className="w-4 h-4" />}
-          >
-            <form onSubmit={handleSaveCenter} className="space-y-3 text-xs">
+        <Disclosure
+          title="Identité du centre & délais"
+          subtitle="Nom, téléphone, adresse et règles de retard"
+          icon={<Building2 className="w-4 h-4" />}
+        >
+          <form onSubmit={handleSaveCenter} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block font-semibold text-[#202A55] mb-1">Nom du centre</label>
@@ -959,20 +965,19 @@ export const SettingsView: React.FC = () => {
                   {savingCenter ? 'Enregistrement...' : 'Enregistrer les paramètres'}
                 </button>
               ) : (
-                <p className="text-[#525B76]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
-              )}
-            </form>
-          </SectionCard>
-        </div>
+              <p className="text-[#525B76]">Seul un responsable autorisé peut modifier l’identité du centre.</p>
+            )}
+          </form>
+        </Disclosure>
       </div>
 
       {/* SECTION 3: Tuition Rates by Level */}
-      <SectionCard
+      <Disclosure
         title="Tarifs mensuels par niveau"
-        subtitle="Les modifications s’appliquent uniquement aux futurs cycles."
+        subtitle="Les changements s’appliquent aux prochains cycles uniquement"
         icon={<Wallet className="w-4 h-4" />}
-        bodyClassName="space-y-4 text-xs"
       >
+        <div className="space-y-4 text-xs">
         <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
           {ACADEMIC_LEVELS.map((lvl) => {
             const current = tuitionRates.find((r) => r.level === lvl)?.monthlyAmount ?? INITIAL_TUITION_RATES[lvl];
@@ -1037,16 +1042,17 @@ export const SettingsView: React.FC = () => {
             ))}
           </div>
         )}
-      </SectionCard>
+        </div>
+      </Disclosure>
 
       {/* SECTION 3B: Owner-only Group Seats Consistency & Legacy Migration */}
       {isOwner && (
-        <SectionCard
-          title="Places et effectifs des groupes"
-          subtitle="Vérification et synchronisation manuelle des places disponibles par groupe."
+        <Disclosure
+          title="Vérifier les places des groupes"
+          subtitle="Synchroniser les effectifs si un compteur paraît décalé"
           icon={<Users className="w-4 h-4" />}
-          bodyClassName="space-y-3 text-xs"
-          action={
+        >
+          <div className="space-y-3 text-xs">
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -1091,8 +1097,6 @@ export const SettingsView: React.FC = () => {
                 {seatMigrating ? 'Synchronisation...' : 'Synchroniser les places'}
               </button>
             </div>
-          }
-        >
           {seatMigrationMsg && (
             <BannerAlert tone="success" onClose={() => setSeatMigrationMsg(null)}>
               {seatMigrationMsg}
@@ -1103,17 +1107,19 @@ export const SettingsView: React.FC = () => {
               {seatMigrationErr}
             </BannerAlert>
           )}
-        </SectionCard>
+          </div>
+        </Disclosure>
       )}
 
       {/* SECTION 4: Owner Full Data Cleanup */}
       {isPrimaryOwner && (
-        <SectionCard
+        <Disclosure
           title="Réinitialisation des données"
+          subtitle="Effacer les données opérationnelles de test et le cache local"
           icon={<Trash2 className="w-4 h-4" />}
-          className="border-rose-200"
-          bodyClassName="space-y-3 text-xs"
+          tone="danger"
         >
+          <div className="space-y-3 text-xs">
           <p className="text-[#525B76] leading-relaxed">
             Supprime uniquement les <strong>données opérationnelles mutables non liées à la comptabilité</strong> et le cache hors ligne local. Par sécurité, les écritures financières immuables (paiements, ventilations, remboursements, dépenses, autres recettes, clôtures, écritures correctives), les historiques, le registre d’opérations, le journal d’audit et les fiches liées ne sont <strong>jamais</strong> supprimés par l’application. Téléchargez d’abord un <strong>Export JSON complet</strong> ci-dessus.
           </p>
@@ -1194,7 +1200,8 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
           )}
-        </SectionCard>
+          </div>
+        </Disclosure>
       )}
     </div>
   );
