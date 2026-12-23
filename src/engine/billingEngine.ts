@@ -31,6 +31,34 @@ export interface CycleDraft {
   levelAtGeneration: AcademicLevel;
 }
 
+function getRateHistoryTimestampMs(entry: RateHistory): number {
+  const raw = (entry as RateHistory & { createdAt?: unknown }).createdAt;
+  if (!raw) return 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (raw instanceof Date) {
+    const ms = raw.getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof raw === 'string') {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as { toMillis?: unknown; seconds?: unknown; nanoseconds?: unknown };
+    if (typeof obj.toMillis === 'function') {
+      const ms = Number((obj.toMillis as () => number)());
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const nanos = typeof obj.nanoseconds === 'number' && Number.isFinite(obj.nanoseconds)
+        ? obj.nanoseconds
+        : 0;
+      return obj.seconds * 1000 + Math.floor(nanos / 1_000_000);
+    }
+  }
+  return 0;
+}
+
 /**
  * Résout le tarif mensuel applicable à un niveau donné à une date précise sans modifier les cycles antérieurs.
  */
@@ -42,7 +70,13 @@ export function resolveRateForDate(
 ): number {
   const applicableHistory = rateHistory
     .filter((h) => h.level === level && h.effectiveFromDate <= targetDate)
-    .sort((a, b) => b.effectiveFromDate.localeCompare(a.effectiveFromDate));
+    .sort((a, b) => {
+      const dateCmp = b.effectiveFromDate.localeCompare(a.effectiveFromDate);
+      if (dateCmp !== 0) return dateCmp;
+      const tsCmp = getRateHistoryTimestampMs(b) - getRateHistoryTimestampMs(a);
+      if (tsCmp !== 0) return tsCmp;
+      return b.id.localeCompare(a.id);
+    });
 
   if (applicableHistory.length > 0) {
     return applicableHistory[0].newAmount;

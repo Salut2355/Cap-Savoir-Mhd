@@ -81,6 +81,11 @@ const CapSavoirWorkspace: React.FC = () => {
     setActiveTab('finances');
   };
 
+  const handleOpenCycleTracking = () => {
+    setFinancesPreset({ tab: 'caisse', nonce: Date.now() });
+    setActiveTab('finances');
+  };
+
   const handleNavigateNotification = (n: SmartNotification) => {
     const nonce = Date.now();
     if (n.openSyncModal) {
@@ -254,6 +259,7 @@ const CapSavoirWorkspace: React.FC = () => {
             onOpenExpensesTab={handleOpenExpensesTab}
             onOpenNewStudent={handleOpenNewStudent}
             onOpenUnpaid={handleOpenUnpaid}
+            onOpenCycleTracking={handleOpenCycleTracking}
           />
         )}
         {activeTab === 'eleves' && (
@@ -267,6 +273,8 @@ const CapSavoirWorkspace: React.FC = () => {
           <GroupsView
             preset={groupsPreset}
             onConsumePreset={() => setGroupsPreset(null)}
+            onOpenAttendanceSession={handleOpenAttendanceSession}
+            onOpenStudentDossier={handleOpenStudentDossier}
           />
         )}
         {activeTab === 'presences' && (

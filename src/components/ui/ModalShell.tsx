@@ -1,4 +1,4 @@
-import React, { type ReactNode } from 'react';
+import React, { useEffect, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
@@ -30,6 +30,15 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   footer,
   children,
 }) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
@@ -40,12 +49,15 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       aria-modal="true"
     >
       <div
-        className={`w-full ${SIZE_CLASSES[size]} bg-white border border-[#DFE0E1] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92vh]`}
+        className={`w-full ${SIZE_CLASSES[size]} bg-white border border-[#DFE0E1] rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[92dvh]`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="no-print flex items-start justify-between gap-3 px-5 py-4 border-b border-[#DFE0E1] bg-white shrink-0">
+        <div className="no-print sm:hidden pt-2.5 pb-0.5 flex justify-center bg-white shrink-0">
+          <div className="w-10 h-1 rounded-full bg-[#DFE0E1]" aria-hidden="true" />
+        </div>
+        <div className="no-print flex items-start justify-between gap-3 px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#DFE0E1] bg-white shrink-0">
           <div className="min-w-0">
-            <h3 className="text-[17px] font-bold text-[#202A55] truncate">{title}</h3>
+            <h3 className="text-[17px] font-bold text-[#202A55] leading-snug line-clamp-2">{title}</h3>
             {subtitle && (
               <p className="text-xs text-[#525B76] mt-0.5 leading-relaxed">{subtitle}</p>
             )}
@@ -60,10 +72,10 @@ export const ModalShell: React.FC<ModalShellProps> = ({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1">{children}</div>
 
         {footer && (
-          <div className="no-print px-5 py-3.5 border-t border-[#DFE0E1] bg-[#F5F6F9] flex flex-wrap items-center justify-end gap-2 shrink-0">
+          <div className="no-print px-4 sm:px-5 py-3 sm:py-3.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-3.5 border-t border-[#DFE0E1] bg-[#F5F6F9] flex flex-wrap items-center justify-end gap-2 shrink-0">
             {footer}
           </div>
         )}

@@ -16,7 +16,6 @@ import {
   MessageCircle,
   TrendingUp,
   Wallet,
-  Percent,
   CalendarClock,
   ShieldCheck,
   Download,
@@ -24,6 +23,8 @@ import {
   ArrowDownRight,
   History,
   X,
+  ChevronDown,
+  ArrowRight,
 } from 'lucide-react';
 import { PageHeader } from '../components/ui/PageHeader';
 import { SegmentedTabs } from '../components/ui/Tabs';
@@ -51,8 +52,6 @@ import {
 import { runConsistencyChecks, type ConsistencySeverity } from '../engine/consistencyEngine';
 import {
   computeCashReconciliationSummary,
-  computeCollectionRatePercent,
-  computeFinancialReport,
   computeGlobalTreasuryOverview,
   computeGlobalTreasuryRangeSummary,
   computePeriodicTreasurySummary,
@@ -70,6 +69,8 @@ import {
   PAYMENT_METHOD_LABELS,
   PAYMENT_PROMISE_STATUS_LABELS,
   resolveTreasuryPeriodForDate,
+  type SchoolCycleInstallmentStatus,
+  type SchoolCycleMatchMode,
 } from '../engine/financeEngine';
 import { toCsvString, triggerFileDownload } from '../lib/driveBackup';
 import { buildWhatsAppUrl } from '../lib/whatsapp';
@@ -137,6 +138,9 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     paymentPromises,
     paymentPromiseHistory,
     offlineQueue,
+    tuitionRates,
+    rateHistory,
+    studentDiscounts,
     centerSettings,
     recordPayment,
     recordFamilyGroupedPayment,
@@ -183,6 +187,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [payError, setPayError] = useState<string | null>(null);
   const [paySuccess, setPaySuccess] = useState<string | null>(null);
   const [submittingPay, setSubmittingPay] = useState(false);
+  const [payStudentSearch, setPayStudentSearch] = useState('');
   const [paymentSearch, setPaymentSearch] = useState('');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<PaymentMethod | 'ALL'>('ALL');
   const [unpaidFilter, setUnpaidFilter] = useState<UnpaidFilter>('tous');
@@ -285,6 +290,21 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       }),
     [today, payments, otherRevenues, expenses, refunds, cashClosings]
   );
+  const [cycleMatchMode, setCycleMatchMode] = useState<SchoolCycleMatchMode>('cycleEndDate');
+  const [cycleInstallmentFilter, setCycleInstallmentFilter] = useState<
+    'toutes' | SchoolCycleInstallmentStatus
+  >('toutes');
+  const [expandedCycleInstallmentId, setExpandedCycleInstallmentId] = useState<string | null>(null);
+  const cycleProjection = useMemo(
+    () => ({
+      students,
+      tuitionRates,
+      rateHistory,
+      studentDiscounts,
+      preBillingLeadDays: centerSettings?.preBillingLeadDays,
+    }),
+    [students, tuitionRates, rateHistory, studentDiscounts, centerSettings?.preBillingLeadDays]
+  );
   const schoolCycles = useMemo(
     () =>
       listSchoolCycles({
@@ -295,8 +315,20 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         expenses,
         refunds,
         cashClosings,
+        matchBy: cycleMatchMode,
+        projection: cycleProjection,
       }),
-    [today, invoices, payments, otherRevenues, expenses, refunds, cashClosings]
+    [
+      today,
+      invoices,
+      payments,
+      otherRevenues,
+      expenses,
+      refunds,
+      cashClosings,
+      cycleMatchMode,
+      cycleProjection,
+    ]
   );
   const currentTreasuryPeriod = useMemo(() => resolveTreasuryPeriodForDate(today), [today]);
   const [selectedTreasuryPeriodKey, setSelectedTreasuryPeriodKey] = useState<string>(
@@ -354,7 +386,11 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
   const [histTypeFilter, setHistTypeFilter] = useState<
     'tous' | 'encaissement_eleve' | 'autre_recette' | 'depense' | 'remboursement'
   >('tous');
+  const [histStudentFilter, setHistStudentFilter] = useState('ALL');
+  const [histCycleFilter, setHistCycleFilter] = useState('ALL');
+  const [histMethodFilter, setHistMethodFilter] = useState<PaymentMethod | 'ALL'>('ALL');
   const [histSearch, setHistSearch] = useState('');
+  const [exportsMenuOpen, setExportsMenuOpen] = useState(false);
 
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
@@ -873,21 +909,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     [openingCash, payments, refunds, expenses, otherRevenues, closingStartDate, closingEndDate]
   );
 
-  const financeSummaryReport = useMemo(
-    () =>
-      computeFinancialReport({
-        invoices,
-        payments,
-        refunds,
-        expenses,
-        otherRevenues,
-        dateStart: summaryStartDate,
-        dateEnd: summaryEndDate,
-      }),
-    [invoices, payments, refunds, expenses, otherRevenues, summaryStartDate, summaryEndDate]
-  );
-  const summaryCollectionRate = computeCollectionRatePercent(financeSummaryReport);
-
   const handleConfirmCashClosing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingClosing) return;
@@ -963,10 +984,65 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     [histStartDate, histEndDate, payments, otherRevenues, expenses, refunds]
   );
 
+  const { settledCyclesByPaymentId, settledCycleKeysByPaymentId } = useMemo(() => {
+    const labelMap = new Map<string, string[]>();
+    const keyMap = new Map<string, string[]>();
+    const addEntry = (paymentId: string, rawDate: string) => {
+      const p = resolveTreasuryPeriodForDate(rawDate);
+      const label = getShortSchoolCycleLabel(p);
+      const existingLabels = labelMap.get(paymentId);
+      if (existingLabels) {
+        if (!existingLabels.includes(label)) existingLabels.push(label);
+      } else {
+        labelMap.set(paymentId, [label]);
+      }
+      const existingKeys = keyMap.get(paymentId);
+      if (existingKeys) {
+        if (!existingKeys.includes(p.key)) existingKeys.push(p.key);
+      } else {
+        keyMap.set(paymentId, [p.key]);
+      }
+    };
+    const pickInvDate = (inv: { cycleStartDate?: string; cycleEndDate?: string }) =>
+      cycleMatchMode === 'cycleEndDate'
+        ? inv.cycleEndDate || inv.cycleStartDate
+        : inv.cycleStartDate;
+
+    for (const alloc of paymentAllocations) {
+      const inv = invoiceById.get(alloc.invoiceId);
+      const d = inv ? pickInvDate(inv) : undefined;
+      if (!d) continue;
+      addEntry(alloc.paymentId, d);
+    }
+    for (const p of payments) {
+      if (labelMap.has(p.id) || !p.primaryInvoiceId) continue;
+      const inv = invoiceById.get(p.primaryInvoiceId);
+      const d = inv ? pickInvDate(inv) : undefined;
+      if (d) {
+        addEntry(p.id, d);
+      }
+    }
+    return {
+      settledCyclesByPaymentId: labelMap,
+      settledCycleKeysByPaymentId: keyMap,
+    };
+  }, [paymentAllocations, payments, invoiceById, cycleMatchMode]);
+
   const filteredHistoryEntries = useMemo(() => {
     const q = histSearch.trim().toLowerCase();
     return historyRangeSummary.entries.filter((entry) => {
       if (histTypeFilter !== 'tous' && entry.kind !== histTypeFilter) return false;
+      if (histMethodFilter !== 'ALL' && entry.method !== histMethodFilter) return false;
+      if (histStudentFilter !== 'ALL' && entry.studentId !== histStudentFilter) return false;
+      if (histCycleFilter !== 'ALL') {
+        if (entry.kind === 'encaissement_eleve') {
+          const paymentId = entry.id.replace(/^pay_/, '');
+          const keys = settledCycleKeysByPaymentId.get(paymentId) || [];
+          if (!keys.includes(histCycleFilter)) return false;
+        } else {
+          if (resolveTreasuryPeriodForDate(entry.date).key !== histCycleFilter) return false;
+        }
+      }
       if (!q) return true;
       const stu = entry.studentId ? studentById.get(entry.studentId) : undefined;
       const stuText = stu ? `${stu.firstName} ${stu.lastName} ${stu.matricule}` : '';
@@ -974,7 +1050,16 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         .toLowerCase()
         .includes(q);
     });
-  }, [historyRangeSummary.entries, histTypeFilter, histSearch, studentById]);
+  }, [
+    historyRangeSummary.entries,
+    histTypeFilter,
+    histMethodFilter,
+    histStudentFilter,
+    histCycleFilter,
+    histSearch,
+    settledCycleKeysByPaymentId,
+    studentById,
+  ]);
 
   const treasuryOverview = useMemo(
     () =>
@@ -989,6 +1074,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         expenses,
         refunds,
         cashClosings,
+        ignoreClosings: true,
       }),
     [
       summaryAllCyclesMode,
@@ -1014,31 +1100,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
     return { inflows, outflows, net: inflows - outflows };
   }, [filteredHistoryEntries]);
 
-  const settledCyclesByPaymentId = useMemo(() => {
-    const map = new Map<string, string[]>();
-    const addLabel = (paymentId: string, label: string) => {
-      const existing = map.get(paymentId);
-      if (existing) {
-        if (!existing.includes(label)) existing.push(label);
-      } else {
-        map.set(paymentId, [label]);
-      }
-    };
-    for (const alloc of paymentAllocations) {
-      const inv = invoiceById.get(alloc.invoiceId);
-      if (!inv || !inv.cycleStartDate) continue;
-      addLabel(alloc.paymentId, getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(inv.cycleStartDate)));
-    }
-    for (const p of payments) {
-      if (map.has(p.id) || !p.primaryInvoiceId) continue;
-      const inv = invoiceById.get(p.primaryInvoiceId);
-      if (inv?.cycleStartDate) {
-        addLabel(p.id, getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(inv.cycleStartDate)));
-      }
-    }
-    return map;
-  }, [paymentAllocations, payments, invoiceById]);
-
   const schoolCycleSummary = useMemo(
     () =>
       computeSchoolCycleFinancialSummary({
@@ -1048,8 +1109,71 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         payments,
         paymentAllocations,
         refunds,
+        matchBy: cycleMatchMode,
+        projection: cycleProjection,
       }),
-    [selectedSchoolCycle, today, invoices, payments, paymentAllocations, refunds]
+    [
+      selectedSchoolCycle,
+      today,
+      invoices,
+      payments,
+      paymentAllocations,
+      refunds,
+      cycleMatchMode,
+      cycleProjection,
+    ]
+  );
+
+  const cycleCombinedInstallments = useMemo(() => {
+    const emitted = schoolCycleSummary.invoiceRows.map((row) => ({
+      id: row.invoice.id,
+      studentId: row.invoice.studentId,
+      invoiceNumber: row.invoice.invoiceNumber,
+      cycleStartDate: row.invoice.cycleStartDate,
+      cycleEndDate: row.invoice.cycleEndDate,
+      triggerDate: row.invoice.generatedDate,
+      expected: row.invoice.amountDue,
+      settled: row.netSettled,
+      remaining: row.remainingDue,
+      refunded: row.refundedAllocated,
+      status: row.effectiveStatus,
+      isProjected: false as const,
+      hasDiscount: false,
+      payments: row.payments,
+    }));
+    const projected = schoolCycleSummary.projectedRows.map((p) => ({
+      id: p.id,
+      studentId: p.studentId,
+      invoiceNumber: null as string | null,
+      cycleStartDate: p.cycleStartDate,
+      cycleEndDate: p.cycleEndDate,
+      triggerDate: p.triggerDate,
+      expected: p.amountDue,
+      settled: 0,
+      remaining: p.amountDue,
+      refunded: 0,
+      status: p.effectiveStatus,
+      isProjected: true as const,
+      hasDiscount: p.hasDiscount,
+      payments: [] as typeof schoolCycleSummary.allocatedPaymentRows,
+    }));
+    return [...emitted, ...projected].sort((a, b) => {
+      const dateCmp = a.cycleEndDate.localeCompare(b.cycleEndDate);
+      if (dateCmp !== 0) return dateCmp;
+      const sa = studentById.get(a.studentId);
+      const sb = studentById.get(b.studentId);
+      const na = sa ? `${sa.lastName} ${sa.firstName}` : a.studentId;
+      const nb = sb ? `${sb.lastName} ${sb.firstName}` : b.studentId;
+      return na.localeCompare(nb);
+    });
+  }, [schoolCycleSummary.invoiceRows, schoolCycleSummary.projectedRows, studentById]);
+
+  const filteredCycleInstallments = useMemo(
+    () =>
+      cycleInstallmentFilter === 'toutes'
+        ? cycleCombinedInstallments
+        : cycleCombinedInstallments.filter((it) => it.status === cycleInstallmentFilter),
+    [cycleCombinedInstallments, cycleInstallmentFilter]
   );
 
   const unallocatedStudentCredit = useMemo(
@@ -1442,51 +1566,43 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       )}
 
       {(() => {
-        const isHistoryGroup =
-          tab === 'historique' || tab === 'echeances' || tab === 'coherence';
+        const isCycleGroup = tab === 'caisse' || tab === 'echeances';
+        const isExpensesReportsGroup =
+          tab === 'depenses' || tab === 'historique' || tab === 'coherence';
         const navItems: Array<{
           id: FinanceTab;
           title: string;
           desc: string;
           icon: React.ReactNode;
           active: boolean;
-          spanFullMobile?: boolean;
         }> = [
           {
             id: 'synthese',
             title: 'Trésorerie globale',
-            desc: 'Argent réellement disponible et mouvements réels.',
+            desc: 'Solde disponible réel et flux encaissés/payés.',
             icon: <Wallet className="w-4 h-4 shrink-0" />,
             active: tab === 'synthese',
           },
           {
             id: 'caisse',
             title: 'Suivi par cycle',
-            desc: 'Montants dus, réglés et restant à payer.',
+            desc: 'Attendus, réglés, restes et impayés élèves.',
             icon: <CalendarClock className="w-4 h-4 shrink-0" />,
-            active: tab === 'caisse',
+            active: isCycleGroup,
           },
           {
             id: 'encaissements',
             title: 'Encaissements',
-            desc: 'Enregistrer un paiement et générer un reçu.',
+            desc: 'Enregistrer un paiement et éditer un reçu.',
             icon: <Receipt className="w-4 h-4 shrink-0" />,
             active: tab === 'encaissements',
           },
           {
             id: 'depenses',
-            title: 'Dépenses',
-            desc: 'Enregistrer les sorties d’argent.',
+            title: 'Dépenses et rapports',
+            desc: 'Sorties, autres recettes, historique et exports.',
             icon: <ArrowDownRight className="w-4 h-4 shrink-0" />,
-            active: tab === 'depenses',
-          },
-          {
-            id: 'historique',
-            title: 'Historique et rapports',
-            desc: 'Consulter et exporter les opérations.',
-            icon: <History className="w-4 h-4 shrink-0" />,
-            active: isHistoryGroup,
-            spanFullMobile: true,
+            active: isExpensesReportsGroup,
           },
         ];
 
@@ -1494,7 +1610,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           <div className="space-y-3">
             <nav
               aria-label="Sections Finances"
-              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-2"
             >
               {navItems.map((item) => (
                 <button
@@ -1502,9 +1618,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   type="button"
                   onClick={() => setTab(item.id)}
                   aria-current={item.active ? 'page' : undefined}
-                  className={`text-left rounded-xl border p-3 min-h-[58px] transition-colors cursor-pointer flex flex-col justify-start gap-1 ${
-                    item.spanFullMobile ? 'col-span-2 sm:col-span-1' : ''
-                  } ${
+                  className={`text-left rounded-xl border p-3 min-h-[60px] transition-colors cursor-pointer flex flex-col justify-start gap-1 ${
                     item.active
                       ? 'border-[#202A55] bg-[#202A55] text-white shadow-[0_2px_8px_rgba(32,42,85,0.14)]'
                       : 'border-[#DFE0E1] bg-white text-[#202A55] hover:border-[#202A55]/40 hover:bg-[#F7F8FA]'
@@ -1527,14 +1641,26 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               ))}
             </nav>
 
-            {isHistoryGroup && (
+            {isCycleGroup && (
               <SegmentedTabs
                 value={tab}
                 onChange={setTab}
                 className="overflow-x-auto no-scrollbar max-w-full"
                 tabs={[
-                  { id: 'historique', label: 'Opérations & exports' },
+                  { id: 'caisse', label: 'Cycle' },
                   { id: 'echeances', label: `Impayés (${allUnpaidStudents.length})` },
+                ]}
+              />
+            )}
+
+            {isExpensesReportsGroup && (
+              <SegmentedTabs
+                value={tab}
+                onChange={setTab}
+                className="overflow-x-auto no-scrollbar max-w-full"
+                tabs={[
+                  { id: 'depenses', label: 'Dépenses & recettes' },
+                  { id: 'historique', label: 'Historique & exports' },
                   {
                     id: 'coherence',
                     label:
@@ -1574,6 +1700,41 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               )}
             </div>
+
+            {payMode === 'individuel' && (() => {
+              const step1Done = Boolean(selectedStudentId);
+              const step2Done = step1Done && (selectedInvoiceIds.length > 0 || studentUnpaidInvoices.length === 0);
+              const step3Done = step1Done && indivPreview.totalEntered > 0;
+              const steps = [
+                { num: 1, label: 'Élève', done: step1Done },
+                { num: 2, label: 'Échéances', done: step2Done },
+                { num: 3, label: 'Montant & mode', done: step3Done },
+              ];
+              return (
+                <div className="grid grid-cols-3 gap-1.5 pb-1 border-b border-[#DFE0E1]/70">
+                  {steps.map((s) => (
+                    <div key={s.num} className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                          s.done
+                            ? 'bg-[#129D20] text-white'
+                            : 'bg-[#F0F2F7] text-[#525B76]'
+                        }`}
+                      >
+                        {s.num}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold truncate ${
+                          s.done ? 'text-[#202A55]' : 'text-[#525B76]'
+                        }`}
+                      >
+                        {s.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             {payMode === 'fratrie' ? (
               <div className="space-y-3">
@@ -1686,26 +1847,51 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
             ) : (
               <>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#202A55]">
                     1. Choisir l’élève *
                   </label>
-                  <select
-                    required
-                    value={selectedStudentId}
-                    onChange={(e) => handleSelectStudent(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  >
-                    <option value="">Sélectionner un élève...</option>
-                    {students
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-[#525B76]/60 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={payStudentSearch}
+                      onChange={(e) => setPayStudentSearch(e.target.value)}
+                      placeholder="Rechercher par nom, matricule ou niveau..."
+                      className="cs-input w-full min-h-[44px] pl-9 pr-3 text-sm"
+                    />
+                  </div>
+                  {(() => {
+                    const q = payStudentSearch.trim().toLowerCase();
+                    const candidates = students
                       .filter((s) => s.status !== 'preinscrit')
-                      .sort((a, b) => a.lastName.localeCompare(b.lastName))
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.lastName.toUpperCase()} {s.firstName} ({s.matricule} · {s.level})
+                      .filter((s) => {
+                        if (!q || s.id === selectedStudentId) return true;
+                        return `${s.lastName} ${s.firstName} ${s.matricule} ${s.level} ${s.guardianPhone || ''}`
+                          .toLowerCase()
+                          .includes(q);
+                      })
+                      .sort((a, b) => a.lastName.localeCompare(b.lastName));
+                    return (
+                      <select
+                        required
+                        value={selectedStudentId}
+                        onChange={(e) => handleSelectStudent(e.target.value)}
+                        className="cs-input w-full min-h-[44px] px-3 text-sm"
+                      >
+                        <option value="">
+                          {candidates.length === 0
+                            ? 'Aucun élève trouvé'
+                            : `Sélectionner un élève (${candidates.length})...`}
                         </option>
-                      ))}
-                  </select>
+                        {candidates.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.lastName.toUpperCase()} {s.firstName} ({s.matricule} · {s.level})
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 {selectedStudentId && (
@@ -2041,8 +2227,22 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   </div>
                 )}
                 <div className="flex items-center justify-between text-[#202A55]">
+                  <span>Affecté aux échéances</span>
+                  <strong className="tabular-nums">{formatFCFA(indivPreview.allocatedTotal)}</strong>
+                </div>
+                {indivPreview.surplusToCredit > 0 && (
+                  <div className="flex items-center justify-between text-[#B84A00]">
+                    <span>Avance / crédit élève</span>
+                    <strong className="tabular-nums">{formatFCFA(indivPreview.surplusToCredit)}</strong>
+                  </div>
+                )}
+                <div className="flex items-center justify-between text-[#525B76]">
+                  <span>Date réelle d’encaissement</span>
+                  <strong className="tabular-nums text-[#202A55]">{formatDateFr(payDate)}</strong>
+                </div>
+                <div className="flex items-center justify-between text-[#202A55]">
                   <span>Cycle réglé</span>
-                  <strong className="tabular-nums">
+                  <strong className="tabular-nums text-right">
                     {indivPreview.settledCycleNames.length > 0
                       ? indivPreview.settledCycleNames.join(', ')
                       : 'Aucun (crédit élève)'}
@@ -2274,11 +2474,143 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {tab === 'historique' && (
         <div className="space-y-4">
           <div className="cs-panel p-4 sm:p-5 space-y-3 text-xs">
-            <div>
-              <h2 className="text-base font-bold text-[#202A55]">Historique et rapports</h2>
-              <p className="text-[#525B76] mt-0.5">
-                Consultez, filtrez et exportez toutes les opérations financières (encaissements, recettes, dépenses, remboursements et clôtures).
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#202A55]">Historique et rapports</h2>
+                <p className="text-[#525B76] mt-0.5">
+                  Consultez, filtrez et exportez toutes les opérations financières réelles.
+                </p>
+              </div>
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setExportsMenuOpen((v) => !v)}
+                  aria-expanded={exportsMenuOpen}
+                  className="cs-btn-secondary min-h-[42px] px-3.5 text-xs font-semibold flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4 text-[#202A55]" />
+                  Exporter
+                  <ChevronDown
+                    className={`w-4 h-4 text-[#525B76] transition-transform ${
+                      exportsMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {exportsMenuOpen && (
+                  <div className="sm:absolute sm:right-0 mt-2 w-full sm:w-64 rounded-xl border border-[#DFE0E1] bg-white shadow-[0_8px_24px_rgba(32,42,85,0.12)] p-1.5 z-20 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = toCsvString(
+                          ['Date', 'Référence', 'Nature', 'Libellé', 'Canal', 'Sens', 'Montant (FCFA)'],
+                          filteredHistoryEntries.map((entry) => [
+                            entry.date,
+                            entry.reference,
+                            entry.kind,
+                            entry.label,
+                            PAYMENT_METHOD_LABELS[entry.method],
+                            entry.direction === 'entree' ? 'Entrée' : 'Sortie',
+                            entry.direction === 'entree' ? entry.amount : -entry.amount,
+                          ])
+                        );
+                        triggerFileDownload(
+                          `cap_savoir_operations_${histStartDate}_${histEndDate}.csv`,
+                          csv,
+                          'text/csv;charset=utf-8;'
+                        );
+                        setBillingSyncMsg(
+                          `Export CSV téléchargé (${filteredHistoryEntries.length} opération(s)).`
+                        );
+                        setExportsMenuOpen(false);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-lg text-left text-xs font-semibold text-[#202A55] hover:bg-[#F5F6F9] flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-[#0C7516] shrink-0" />
+                      Opérations filtrées (CSV)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rows = payments
+                          .filter((p) => p.paymentDate >= histStartDate && p.paymentDate <= histEndDate)
+                          .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+                        const csv = toCsvString(
+                          [
+                            'Date encaissement',
+                            'Reçu',
+                            'Élève',
+                            'Cycle(s) réglé(s)',
+                            'Mode',
+                            'Espèces/Reçu (FCFA)',
+                            'Crédit appliqué (FCFA)',
+                            'Remboursé (FCFA)',
+                            'Statut',
+                          ],
+                          rows.map((p) => {
+                            const stu = studentById.get(p.studentId);
+                            return [
+                              p.paymentDate,
+                              p.receiptNumber,
+                              stu ? `${stu.lastName} ${stu.firstName}` : p.studentId,
+                              (settledCyclesByPaymentId.get(p.id) || []).join(', '),
+                              PAYMENT_METHOD_LABELS[p.method],
+                              p.amountCashReceived,
+                              p.creditApplied,
+                              p.refundedAmount,
+                              p.status,
+                            ];
+                          })
+                        );
+                        triggerFileDownload(
+                          `cap_savoir_paiements_${histStartDate}_${histEndDate}.csv`,
+                          csv,
+                          'text/csv;charset=utf-8;'
+                        );
+                        setBillingSyncMsg(`Export paiements téléchargé (${rows.length} reçu(s)).`);
+                        setExportsMenuOpen(false);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-lg text-left text-xs font-semibold text-[#202A55] hover:bg-[#F5F6F9] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 text-[#202A55] shrink-0" />
+                      Paiements & reçus (CSV)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = toCsvString(
+                          ['Matricule', 'Élève', 'Parent / Tuteur', 'Téléphone', 'Échéances dues', 'Total dû (FCFA)', 'Statut'],
+                          allUnpaidStudents.map(({ student, standing }) => [
+                            student.matricule,
+                            `${student.lastName} ${student.firstName}`,
+                            student.guardianName,
+                            student.guardianPhone,
+                            standing.unpaidInvoices.length,
+                            standing.totalBalanceDue,
+                            standing.shouldBeSuspended
+                              ? 'Suspension'
+                              : standing.isLate
+                                ? 'En retard'
+                                : 'À régler',
+                          ])
+                        );
+                        triggerFileDownload(
+                          `cap_savoir_impayes_${today}.csv`,
+                          csv,
+                          'text/csv;charset=utf-8;'
+                        );
+                        setBillingSyncMsg(
+                          `Export impayés téléchargé (${allUnpaidStudents.length} élève(s)).`
+                        );
+                        setExportsMenuOpen(false);
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-lg text-left text-xs font-semibold text-[#202A55] hover:bg-[#F5F6F9] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 text-[#B84A00] shrink-0" />
+                      Impayés actuels (CSV)
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2312,6 +2644,25 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               >
                 Année {today.slice(0, 4)}
               </button>
+              {(histTypeFilter !== 'tous' ||
+                histStudentFilter !== 'ALL' ||
+                histCycleFilter !== 'ALL' ||
+                histMethodFilter !== 'ALL' ||
+                histSearch.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistTypeFilter('tous');
+                    setHistStudentFilter('ALL');
+                    setHistCycleFilter('ALL');
+                    setHistMethodFilter('ALL');
+                    setHistSearch('');
+                  }}
+                  className="min-h-[40px] px-2.5 text-xs font-semibold text-[#063199] hover:underline cursor-pointer"
+                >
+                  Réinitialiser les filtres
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -2350,125 +2701,57 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 <option value="depense">Dépenses</option>
                 <option value="remboursement">Remboursements</option>
               </select>
-              <div className="relative">
+              <select
+                value={histMethodFilter}
+                onChange={(e) => setHistMethodFilter(e.target.value as PaymentMethod | 'ALL')}
+                className="cs-input min-h-[44px] px-3 font-medium"
+                aria-label="Filtrer par mode de paiement"
+              >
+                <option value="ALL">Tous modes</option>
+                {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                  <option key={m} value={m}>
+                    {PAYMENT_METHOD_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={histStudentFilter}
+                onChange={(e) => setHistStudentFilter(e.target.value)}
+                className="cs-input min-h-[44px] px-3 font-medium"
+                aria-label="Filtrer par élève"
+              >
+                <option value="ALL">Tous les élèves</option>
+                {[...students]
+                  .sort((a, b) => a.lastName.localeCompare(b.lastName))
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.lastName.toUpperCase()} {s.firstName} ({s.matricule})
+                    </option>
+                  ))}
+              </select>
+              <select
+                value={histCycleFilter}
+                onChange={(e) => setHistCycleFilter(e.target.value)}
+                className="cs-input min-h-[44px] px-3 font-medium"
+                aria-label="Filtrer par cycle d’échéance"
+              >
+                <option value="ALL">Tous les cycles</option>
+                {schoolCycles.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {getShortSchoolCycleLabel(p)} ({formatDateFr(p.startDate)} → {formatDateFr(p.endDate)})
+                  </option>
+                ))}
+              </select>
+              <div className="relative sm:col-span-2">
                 <Search className="w-4 h-4 text-[#525B76]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="search"
                   value={histSearch}
                   onChange={(e) => setHistSearch(e.target.value)}
-                  placeholder="Reçu, élève, libellé..."
+                  placeholder="Reçu, élève, libellé, référence..."
                   className="cs-input w-full min-h-[44px] pl-9 pr-3 text-xs"
                 />
               </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const csv = toCsvString(
-                    ['Date', 'Référence', 'Nature', 'Libellé', 'Canal', 'Sens', 'Montant (FCFA)'],
-                    filteredHistoryEntries.map((entry) => [
-                      entry.date,
-                      entry.reference,
-                      entry.kind,
-                      entry.label,
-                      PAYMENT_METHOD_LABELS[entry.method],
-                      entry.direction === 'entree' ? 'Entrée' : 'Sortie',
-                      entry.direction === 'entree' ? entry.amount : -entry.amount,
-                    ])
-                  );
-                  triggerFileDownload(
-                    `cap_savoir_operations_${histStartDate}_${histEndDate}.csv`,
-                    csv,
-                    'text/csv;charset=utf-8;'
-                  );
-                  setBillingSyncMsg(
-                    `Export CSV téléchargé (${filteredHistoryEntries.length} opération(s)).`
-                  );
-                }}
-                className="cs-btn-secondary min-h-[42px] px-3.5 text-xs"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" /> Exporter opérations (CSV)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const rows = payments
-                    .filter((p) => p.paymentDate >= histStartDate && p.paymentDate <= histEndDate)
-                    .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
-                  const csv = toCsvString(
-                    [
-                      'Date encaissement',
-                      'Reçu',
-                      'Élève',
-                      'Cycle(s) réglé(s)',
-                      'Mode',
-                      'Espèces/Reçu (FCFA)',
-                      'Crédit appliqué (FCFA)',
-                      'Remboursé (FCFA)',
-                      'Statut',
-                    ],
-                    rows.map((p) => {
-                      const stu = studentById.get(p.studentId);
-                      return [
-                        p.paymentDate,
-                        p.receiptNumber,
-                        stu ? `${stu.lastName} ${stu.firstName}` : p.studentId,
-                        (settledCyclesByPaymentId.get(p.id) || []).join(', '),
-                        PAYMENT_METHOD_LABELS[p.method],
-                        p.amountCashReceived,
-                        p.creditApplied,
-                        p.refundedAmount,
-                        p.status,
-                      ];
-                    })
-                  );
-                  triggerFileDownload(
-                    `cap_savoir_paiements_${histStartDate}_${histEndDate}.csv`,
-                    csv,
-                    'text/csv;charset=utf-8;'
-                  );
-                  setBillingSyncMsg(`Export paiements téléchargé (${rows.length} reçu(s)).`);
-                }}
-                className="cs-btn-secondary min-h-[42px] px-3.5 text-xs"
-              >
-                <Download className="w-4 h-4 text-[#202A55]" /> Paiements & reçus (CSV)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const csv = toCsvString(
-                    ['Matricule', 'Élève', 'Parent / Tuteur', 'Téléphone', 'Échéances dues', 'Total dû (FCFA)', 'Statut'],
-                    allUnpaidStudents.map(({ student, standing }) => [
-                      student.matricule,
-                      `${student.lastName} ${student.firstName}`,
-                      student.guardianName,
-                      student.guardianPhone,
-                      standing.unpaidInvoices.length,
-                      standing.totalBalanceDue,
-                      standing.shouldBeSuspended
-                        ? 'Suspension'
-                        : standing.isLate
-                          ? 'En retard'
-                          : 'À régler',
-                    ])
-                  );
-                  triggerFileDownload(
-                    `cap_savoir_impayes_${today}.csv`,
-                    csv,
-                    'text/csv;charset=utf-8;'
-                  );
-                  setBillingSyncMsg(
-                    `Export impayés téléchargé (${allUnpaidStudents.length} élève(s)).`
-                  );
-                }}
-                className="cs-btn-secondary min-h-[42px] px-3.5 text-xs"
-              >
-                <Download className="w-4 h-4 text-[#B84A00]" /> Impayés (CSV)
-              </button>
             </div>
           </div>
 
@@ -2561,61 +2844,6 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
             )}
           </SectionCard>
-
-          <Disclosure
-            title="Clôtures archivées"
-            subtitle="Bordereaux imprimables des périodes déjà figées"
-            icon={<Lock className="w-4 h-4" />}
-            badge={`${cashClosings.length}`}
-          >
-            {cashClosings.length === 0 ? (
-              <p className="text-xs text-[#525B76]">Aucune clôture enregistrée pour l’instant.</p>
-            ) : (
-              <div className="divide-y divide-[#DFE0E1]/70 text-xs">
-                {[...cashClosings]
-                  .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
-                  .map((c) => {
-                    const isGlobal = c.closingScope === 'tresorerie_globale';
-                    return (
-                      <div
-                        key={c.id}
-                        className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                      >
-                        <div>
-                          <p className="font-semibold text-[#202A55] font-mono">
-                            {c.reference}{' '}
-                            <span className="font-sans text-[11px] font-normal text-[#525B76]">
-                              · {isGlobal ? 'Trésorerie globale' : 'Caisse espèces'} ·{' '}
-                              {formatDateFr(c.closingDate)}
-                            </span>
-                          </p>
-                          <p className="text-[#525B76] tabular-nums mt-0.5">
-                            Théorique : {formatFCFA(c.theoreticalCashBalance)} ·{' '}
-                            {isGlobal ? 'Déclaré' : 'Compté'} : {formatFCFA(c.countedCashBalance)} · Écart :{' '}
-                            {formatFCFA(c.variance)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const html = buildCashClosurePrintHtml({
-                              centerSettings,
-                              closing: c,
-                              generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                              isProvisional: false,
-                            });
-                            printHtmlViaIframe(html);
-                          }}
-                          className="cs-btn-secondary min-h-[38px] px-3 text-xs shrink-0"
-                        >
-                          <Printer className="w-3.5 h-3.5" /> Bordereau
-                        </button>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </Disclosure>
         </div>
       )}
 
@@ -3283,7 +3511,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-[#202A55] mb-1">Canal</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Mode de paiement</label>
                 <select
                   value={entryMethod}
                   onChange={(e) => setEntryMethod(e.target.value as PaymentMethod)}
@@ -3300,7 +3528,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-semibold text-[#202A55] mb-1">Date</label>
+                <label className="block font-semibold text-[#202A55] mb-1">Date réelle de paiement</label>
                 <input
                   type="date"
                   required
@@ -3316,7 +3544,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-[#202A55] mb-1">
-                  Référence externe (optionnel)
+                  Référence externe (facultatif)
                 </label>
                 <input
                   maxLength={100}
@@ -3345,8 +3573,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
 
           <SectionCard
             className="lg:col-span-7"
-            title={`Historique dépenses (${expenses.length}) & autres recettes (${otherRevenues.length})`}
+            title={`Dépenses (${expenses.length}) & autres recettes (${otherRevenues.length})`}
             icon={<Receipt className="w-4 h-4" />}
+            action={
+              <button
+                type="button"
+                onClick={() => setTab('historique')}
+                className="min-h-[36px] px-2.5 text-xs font-semibold text-[#063199] hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                Historique complet <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            }
             bodyClassName="space-y-3"
           >
             {(expenses.length > 0 || otherRevenues.length > 0) && (
@@ -3461,61 +3698,91 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
       {/* TAB 2: Suivi financier par cycle scolaire (échéances & affectations — PAS une caisse) */}
       {tab === 'caisse' && (
         <div className="space-y-4">
-          <div className="cs-panel p-4 sm:p-5 space-y-2.5">
-            <div>
-              <h2 className="text-base font-bold text-[#202A55]">Suivi financier par cycle</h2>
-              <p className="text-xs text-[#525B76] mt-0.5">
-                Suivi des échéances et règlements des élèves
-              </p>
+          <div className="cs-panel p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+              <div>
+                <h2 className="text-base font-bold text-[#202A55]">Suivi financier par cycle</h2>
+                <p className="text-xs text-[#525B76] mt-0.5">
+                  Échéances individualisées et règlements affectés à chaque cycle scolaire (pas une caisse séparée).
+                </p>
+              </div>
+              <SegmentedTabs
+                value={cycleMatchMode}
+                onChange={setCycleMatchMode}
+                className="shrink-0"
+                tabs={[
+                  { id: 'cycleEndDate', label: 'Par échéance due' },
+                  { id: 'cycleStartDate', label: 'Par début de cycle' },
+                ]}
+              />
             </div>
-            <label className="block text-xs font-semibold text-[#202A55] pt-1">
-              Cycle (1er–20 sept. 2026 puis du 21 au 20)
-            </label>
-            <select
-              value={selectedSchoolCycle.key}
-              onChange={(e) => setSelectedSchoolCycleKey(e.target.value)}
-              className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#202A55]"
-            >
-              {schoolCycles.map((p) => {
-                const isCurrent = p.key === currentTreasuryPeriod.key;
-                const statusLabel =
-                  p.endDate < today ? 'Passé' : isCurrent ? 'En cours' : 'À venir';
-                return (
-                  <option key={p.key} value={p.key}>
-                    {getShortSchoolCycleLabel(p)} ({formatDateFr(p.startDate)} → {formatDateFr(p.endDate)}) · {statusLabel}
-                  </option>
-                );
-              })}
-            </select>
+            <div>
+              <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                Cycle (1er–20 sept. 2026 puis du 21 au 20)
+              </label>
+              <select
+                value={selectedSchoolCycle.key}
+                onChange={(e) => setSelectedSchoolCycleKey(e.target.value)}
+                className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#202A55]"
+              >
+                {schoolCycles.map((p) => {
+                  const isCurrent = p.key === currentTreasuryPeriod.key;
+                  const statusLabel =
+                    p.endDate < today ? 'Passé' : isCurrent ? 'En cours' : 'À venir';
+                  return (
+                    <option key={p.key} value={p.key}>
+                      {getShortSchoolCycleLabel(p)} ({formatDateFr(p.startDate)} → {formatDateFr(p.endDate)}) · {statusLabel}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
           </div>
 
-          {/* 4 indicateurs clés du cycle : attendu, réglé, reste à payer, taux de règlement */}
+          {/* 4 indicateurs clés du cycle : attendus (émises + à venir), réglés, restant à encaisser, taux de recouvrement */}
           <section className="rounded-2xl bg-gradient-to-br from-[#202A55] via-[#202A55] to-[#063199] text-white p-5 sm:p-6 space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-white/75">Montant attendu</p>
-                <p className="text-lg sm:text-xl font-bold tabular-nums text-white mt-0.5 truncate">
+                <p className="text-[11px] font-medium text-white/75">Revenus attendus (cycle)</p>
+                <p className="text-lg sm:text-xl font-bold tabular-nums text-white mt-0.5 break-words">
                   {formatFCFA(schoolCycleSummary.totalExpected)}
                 </p>
+                <p className="text-[11px] text-white/70 tabular-nums mt-0.5 leading-snug">
+                  {schoolCycleSummary.emittedInvoicesCount} émise{schoolCycleSummary.emittedInvoicesCount > 1 ? 's' : ''} ({formatFCFA(schoolCycleSummary.emittedExpected)})
+                  {schoolCycleSummary.projectedInvoicesCount > 0
+                    ? ` + ${schoolCycleSummary.projectedInvoicesCount} à venir (${formatFCFA(schoolCycleSummary.projectedExpected)})`
+                    : ''}
+                </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-white/75">Montant réglé</p>
-                <p className="text-lg sm:text-xl font-bold tabular-nums text-[#7AE884] mt-0.5 truncate">
+                <p className="text-[11px] font-medium text-white/75">Réglé pour ce cycle</p>
+                <p className="text-lg sm:text-xl font-bold tabular-nums text-[#7AE884] mt-0.5 break-words">
                   {formatFCFA(schoolCycleSummary.netSettled)}
                 </p>
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-white/75">Reste à payer</p>
-                <p className="text-lg sm:text-xl font-bold tabular-nums text-[#FFBA82] mt-0.5 truncate">
-                  {formatFCFA(schoolCycleSummary.remainingDue)}
+                <p className="text-[11px] text-white/70 tabular-nums mt-0.5 leading-snug">
+                  {schoolCycleSummary.advanceSettledAmount > 0
+                    ? `Dont ${formatFCFA(schoolCycleSummary.advanceSettledAmount)} anticipé(s)`
+                    : 'Affecté aux échéances du cycle'}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] font-medium text-white/75">Taux de règlement</p>
+                <p className="text-[11px] font-medium text-white/75">Restant à encaisser</p>
+                <p className="text-lg sm:text-xl font-bold tabular-nums text-[#FFBA82] mt-0.5 break-words">
+                  {formatFCFA(schoolCycleSummary.remainingDue)}
+                </p>
+                <p className="text-[11px] text-white/70 tabular-nums mt-0.5 leading-snug">
+                  {schoolCycleSummary.studentsCount} élève{schoolCycleSummary.studentsCount > 1 ? 's' : ''} · {schoolCycleSummary.totalInstallmentsCount} échéance{schoolCycleSummary.totalInstallmentsCount > 1 ? 's' : ''}
+                </p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-white/75">Taux de recouvrement</p>
                 <p className="text-lg sm:text-xl font-bold tabular-nums text-white mt-0.5">
                   {schoolCycleSummary.settlementRatePercent === null
                     ? '—'
                     : `${schoolCycleSummary.settlementRatePercent} %`}
+                </p>
+                <p className="text-[11px] text-white/70 mt-0.5 leading-snug">
+                  {schoolCycleSummary.totalExpected > 0 ? 'Réglé / attendu' : 'Aucune échéance'}
                 </p>
               </div>
             </div>
@@ -3529,8 +3796,12 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
               </div>
             )}
 
-            <p className="text-[11px] text-white/75">
-              Cycle {schoolCycleSummary.shortLabel} ({formatDateFr(selectedSchoolCycle.startDate)} – {formatDateFr(selectedSchoolCycle.endDate)}) · Indicateur de facturation, pas une caisse disponible.
+            <p className="text-[11px] text-white/80 leading-snug tabular-nums">
+              Cycle {schoolCycleSummary.shortLabel} ({formatDateFr(selectedSchoolCycle.startDate)} – {formatDateFr(selectedSchoolCycle.endDate)}) ·{' '}
+              {cycleMatchMode === 'cycleEndDate'
+                ? 'Échéances rattachées par date d’exigibilité individuelle'
+                : 'Échéances rattachées par début de cycle individuel'}
+              {' · '}Revenus attendus distincts des encaissements réels de la trésorerie globale.
             </p>
           </section>
 
@@ -3560,78 +3831,190 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
           )}
 
           <SectionCard
-            title={`Détail par élève (${schoolCycleSummary.studentRows.length})`}
-            subtitle={`Cycle ${schoolCycleSummary.shortLabel} : attendu ${formatFCFA(schoolCycleSummary.totalExpected)}`}
+            title={`Échéances du cycle (${schoolCycleSummary.totalInstallmentsCount})`}
+            subtitle={`${schoolCycleSummary.studentsCount} élève(s) concerné(s) · Attendu ${formatFCFA(schoolCycleSummary.totalExpected)} (${formatFCFA(schoolCycleSummary.emittedExpected)} émises + ${formatFCFA(schoolCycleSummary.projectedExpected)} à venir)`}
             icon={<Users className="w-4 h-4" />}
           >
-            {schoolCycleSummary.studentRows.length === 0 ? (
-              <p className="text-sm text-[#525B76]">
-                Aucun élève facturé sur ce cycle.
-              </p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#DFE0E1] text-[#525B76]">
-                      <th className="py-2 pr-3 font-semibold">Élève</th>
-                      <th className="py-2 px-2 text-right font-semibold">Réglé</th>
-                      <th className="py-2 pl-2 text-right font-semibold">Reste</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#DFE0E1]/70">
-                    {[...schoolCycleSummary.studentRows]
-                      .sort((a, b) => {
-                        const sa = studentById.get(a.studentId);
-                        const sb = studentById.get(b.studentId);
-                        const na = sa ? `${sa.lastName} ${sa.firstName}` : a.studentId;
-                        const nb = sb ? `${sb.lastName} ${sb.firstName}` : b.studentId;
-                        return na.localeCompare(nb);
-                      })
-                      .map((row) => {
-                        const stu = studentById.get(row.studentId);
-                        const statusLabel =
-                          row.effectiveStatus === 'payee'
-                            ? 'Soldé'
-                            : row.effectiveStatus === 'en_retard'
-                              ? 'En retard'
-                              : row.effectiveStatus === 'partielle'
-                                ? 'Partiel'
-                                : 'À régler';
-                        const statusClass =
-                          row.effectiveStatus === 'payee'
-                            ? 'text-[#0C7516]'
-                            : row.effectiveStatus === 'en_retard'
-                              ? 'text-rose-700'
-                              : 'text-[#B84A00]';
-                        return (
-                          <tr key={row.studentId}>
-                            <td className="py-3 pr-3 min-w-0">
-                              <p className="text-sm font-semibold text-[#202A55] truncate">
-                                {stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : row.studentId}
-                              </p>
-                              <p className={`text-[11px] font-semibold ${statusClass}`}>
-                                {statusLabel}
-                                {row.refundedAllocated > 0 ? ` · Remb. −${formatFCFA(row.refundedAllocated)}` : ''}
-                              </p>
-                            </td>
-                            <td className="py-3 px-2 text-right font-bold tabular-nums text-[#0C7516] whitespace-nowrap">
-                              {formatFCFA(row.netSettled)}
-                            </td>
-                            <td className="py-3 pl-2 text-right font-bold tabular-nums text-[#202A55] whitespace-nowrap">
-                              {formatFCFA(row.remainingDue)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                  </tbody>
-                </table>
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {(
+                  [
+                    { id: 'toutes', label: `Toutes (${cycleCombinedInstallments.length})` },
+                    { id: 'en_retard', label: `En retard (${schoolCycleSummary.lateInvoicesCount})` },
+                    { id: 'exigible', label: `Exigibles (${schoolCycleSummary.dueNowCount})` },
+                    { id: 'partielle', label: `Partielles (${schoolCycleSummary.partialCount})` },
+                    { id: 'a_venir', label: `À venir (${schoolCycleSummary.upcomingCount})` },
+                    { id: 'payee', label: `Soldées (${schoolCycleSummary.paidCount})` },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setCycleInstallmentFilter(f.id)}
+                    className={`min-h-[44px] px-3 rounded-lg border font-semibold tabular-nums cursor-pointer transition-colors ${
+                      cycleInstallmentFilter === f.id
+                        ? 'bg-[#202A55] text-white border-[#202A55]'
+                        : 'bg-white text-[#525B76] border-[#DFE0E1] hover:bg-[#F5F6F9]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
               </div>
-            )}
+
+              {filteredCycleInstallments.length === 0 ? (
+                <p className="text-sm text-[#525B76] py-3">
+                  Aucune échéance dans cette catégorie pour ce cycle.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#DFE0E1]/70">
+                  {filteredCycleInstallments.map((item) => {
+                    const stu = studentById.get(item.studentId);
+                    const statusLabel =
+                      item.status === 'payee'
+                        ? 'Soldée'
+                        : item.status === 'en_retard'
+                          ? 'En retard'
+                          : item.status === 'partielle'
+                            ? 'Partielle'
+                            : item.status === 'exigible'
+                              ? 'Exigible'
+                              : 'À venir';
+                    const statusClass =
+                      item.status === 'payee'
+                        ? 'text-[#0C7516]'
+                        : item.status === 'en_retard'
+                          ? 'text-rose-700'
+                          : item.status === 'partielle'
+                            ? 'text-[#B84A00]'
+                            : item.status === 'exigible'
+                              ? 'text-[#063199]'
+                              : 'text-[#525B76]';
+                    const isExpanded = expandedCycleInstallmentId === item.id;
+                    const hasPayments = !item.isProjected && item.payments.length > 0;
+                    return (
+                      <div key={item.id} className="py-3 space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <p className="text-sm font-semibold text-[#202A55] break-words">
+                                {stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : item.studentId}
+                              </p>
+                              <span className={`text-[11px] font-bold ${statusClass}`}>
+                                · {statusLabel}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#525B76] tabular-nums mt-0.5">
+                              {stu ? `${stu.matricule} · ${stu.level}` : ''} · {formatDateFr(item.cycleStartDate)} → {formatDateFr(item.cycleEndDate)}
+                            </p>
+                            <p className="text-[11px] text-[#525B76] tabular-nums mt-0.5">
+                              Exigibilité : <strong>{formatDateFr(item.cycleEndDate)}</strong> ·{' '}
+                              {item.isProjected
+                                ? `Prévisionnelle (déclench. le ${formatDateFr(item.triggerDate)})`
+                                : `Émise${item.invoiceNumber ? ` (${item.invoiceNumber})` : ''}`}
+                              {item.hasDiscount ? ' · Remise active' : ''}
+                              {item.refunded > 0 ? ` · Remb. −${formatFCFA(item.refunded)}` : ''}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+                            <div className="text-left sm:text-right tabular-nums text-xs mr-1">
+                              <p className="text-sm font-bold text-[#202A55]">
+                                {formatFCFA(item.expected)}
+                              </p>
+                              <p className="text-[11px] text-[#525B76]">
+                                <span className="text-[#0C7516] font-semibold">
+                                  Réglé {formatFCFA(item.settled)}
+                                </span>
+                                {' · '}
+                                <span className="font-semibold text-[#202A55]">
+                                  Reste {formatFCFA(item.remaining)}
+                                </span>
+                              </p>
+                            </div>
+                            {hasPayments && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedCycleInstallmentId(isExpanded ? null : item.id)
+                                }
+                                aria-expanded={isExpanded}
+                                className="min-h-[44px] px-3 rounded-lg border border-[#DFE0E1] bg-[#F5F6F9] text-xs font-semibold text-[#063199] hover:bg-[#F0F4FD] cursor-pointer inline-flex items-center gap-1"
+                              >
+                                {item.payments.length} paie.
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 transition-transform ${
+                                    isExpanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </button>
+                            )}
+                            {!item.isProjected && item.remaining > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPayMode('individuel');
+                                  setSelectedStudentId(item.studentId);
+                                  setPayError(null);
+                                  setPaySuccess(null);
+                                  setCreditToUse(0);
+                                  setManualAllocMode(false);
+                                  setSelectedInvoiceIds([]);
+                                  setCashReceived(0);
+                                  setAllocInputs({});
+                                  setTab('encaissements');
+                                }}
+                                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+                              >
+                                Encaisser
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && hasPayments && (
+                          <div className="rounded-xl border border-[#DFE0E1]/80 bg-[#F5F6F9]/80 px-3 py-2 space-y-1.5 text-xs">
+                            {item.payments.map((pay) => (
+                              <div
+                                key={pay.allocationId}
+                                className="flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-semibold text-[#202A55] tabular-nums">
+                                    {formatDateFr(pay.paymentDate)}
+                                  </span>
+                                  <span className="text-[#525B76] tabular-nums">
+                                    {' · '}
+                                    <span className="font-mono">{pay.receiptNumber}</span>
+                                    {' · '}
+                                    {PAYMENT_METHOD_LABELS[pay.method]}
+                                    {pay.isAdvancePayment ? ' · Avance' : ''}
+                                    {pay.isCreditOnly ? ' · Crédit élève' : ''}
+                                    {pay.isDifferentCashCycle ? ' · Encaissé hors cycle' : ''}
+                                  </span>
+                                  {pay.refundedPortion > 0 && (
+                                    <span className="text-[#B84A00] font-semibold tabular-nums">
+                                      {' · '}Remb. −{formatFCFA(pay.refundedPortion)}
+                                    </span>
+                                  )}
+                                </div>
+                                <strong className="text-[#0C7516] tabular-nums shrink-0">
+                                  {formatFCFA(pay.netAllocated)}
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </SectionCard>
 
           <SectionCard
             title={`Historique des règlements (${schoolCycleSummary.allocatedPaymentRows.length})`}
-            subtitle="Les paiements sont rattachés au cycle concerné, même lorsqu’ils sont encaissés après sa date de fin."
+            subtitle="Les paiements sont rattachés au cycle concerné, même lorsqu’ils sont encaissés par avance ou après sa date de fin."
             icon={<History className="w-4 h-4" />}
           >
             {schoolCycleSummary.allocatedPaymentRows.length === 0 ? (
@@ -3654,6 +4037,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                         <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
                           {stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : row.studentId} ·{' '}
                           <span className="font-mono">{row.receiptNumber}</span> · {PAYMENT_METHOD_LABELS[row.method]}
+                          {row.isAdvancePayment ? ' · Avance / anticipé' : ''}
                           {row.isCreditOnly ? ' · Crédit élève utilisé' : ''}
                           {row.isDifferentCashCycle ? ' · Encaissé hors cycle' : ''}
                         </p>
@@ -3680,9 +4064,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
         <div className="space-y-4">
           <div className="cs-panel p-4 sm:p-5 space-y-3 text-xs">
             <div>
-              <h2 className="text-base font-bold text-[#202A55]">Trésorerie globale</h2>
+              <h2 className="text-base font-bold text-[#202A55]">
+                {summaryAllCyclesMode
+                  ? 'Trésorerie globale'
+                  : 'Mouvements financiers de la période'}
+              </h2>
               <p className="text-[#525B76] mt-0.5">
-                Situation réelle de la caisse et des moyens de paiement
+                {summaryAllCyclesMode
+                  ? 'Solde réel disponible calculé sur toutes les entrées et sorties enregistrées (tous cycles confondus).'
+                  : 'Vue filtrée de la trésorerie unique sur la période choisie (ce n’est pas une seconde caisse).'}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -3695,7 +4085,7 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     : 'border-[#DFE0E1] bg-white text-[#202A55] hover:bg-[#F7F8FA]'
                 }`}
               >
-                Tous cycles
+                Tout (tous cycles)
               </button>
               <button
                 type="button"
@@ -3704,9 +4094,15 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                   setSummaryStartDate(currentTreasuryPeriod.startDate);
                   setSummaryEndDate(currentTreasuryPeriod.endDate);
                 }}
-                className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+                className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                  !summaryAllCyclesMode &&
+                  summaryStartDate === currentTreasuryPeriod.startDate &&
+                  summaryEndDate === currentTreasuryPeriod.endDate
+                    ? 'border-[#202A55] bg-[#202A55] text-white'
+                    : 'border-[#DFE0E1] bg-white text-[#202A55] hover:bg-[#F7F8FA]'
+                }`}
               >
-                Cycle en cours
+                Mouvements du cycle en cours
               </button>
               <button
                 type="button"
@@ -3761,17 +4157,17 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[11px] font-semibold tracking-wider uppercase text-white/75">
-                  Solde total disponible
+                  {summaryAllCyclesMode
+                    ? 'Solde disponible réel (Trésorerie globale)'
+                    : 'Solde net de la période'}
                 </p>
                 <p className="text-3xl sm:text-[36px] font-bold tabular-nums tracking-tight mt-1 text-white">
                   {formatFCFA(treasuryOverview.availableBalance)}
                 </p>
                 <p className="text-xs text-white/75 mt-1">
                   {summaryAllCyclesMode
-                    ? treasuryOverview.closingBaselineReference
-                      ? `Tous cycles scolaires confondus (base clôture ${treasuryOverview.closingBaselineReference})`
-                      : 'Tous cycles scolaires confondus'
-                    : `Du ${formatDateFr(summaryStartDate)} au ${formatDateFr(summaryEndDate)}`}
+                    ? 'Tous cycles scolaires confondus · Solde initial + entrées − sorties'
+                    : `Du ${formatDateFr(summaryStartDate)} au ${formatDateFr(summaryEndDate)} · Vue filtrée de la caisse unique`}
                 </p>
               </div>
               <Wallet className="w-6 h-6 text-white/80 shrink-0 mt-0.5" />
@@ -3780,13 +4176,13 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/15">
               <div className="min-w-0">
                 <p className="text-[11px] text-white/70">Total encaissé</p>
-                <p className="text-lg font-bold tabular-nums text-[#7AE884] mt-0.5 truncate">
+                <p className="text-lg font-bold tabular-nums text-[#7AE884] mt-0.5 break-words">
                   +{formatFCFA(treasuryOverview.totalInflows)}
                 </p>
               </div>
               <div className="min-w-0">
-                <p className="text-[11px] text-white/70">Total dépensé</p>
-                <p className="text-lg font-bold tabular-nums text-[#FFBA82] mt-0.5 truncate">
+                <p className="text-[11px] text-white/70">Total dépensé & remboursé</p>
+                <p className="text-lg font-bold tabular-nums text-[#FFBA82] mt-0.5 break-words">
                   −{formatFCFA(treasuryOverview.totalOutflows)}
                 </p>
               </div>
@@ -3798,24 +4194,38 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             <div className="divide-y divide-[#DFE0E1]/70 text-sm">
               <div className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
                 <span className="text-[#525B76]">Solde initial</span>
-                <span className="font-bold tabular-nums text-[#202A55]">
+                <span className="font-semibold tabular-nums text-[#202A55]">
                   {formatFCFA(treasuryOverview.initialBalance)}
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-[#525B76]">Encaissements</span>
+                <span className="text-[#525B76]">Encaissements élèves</span>
                 <span className="font-bold tabular-nums text-[#0C7516]">
-                  +{formatFCFA(treasuryOverview.totalInflows)}
+                  +{formatFCFA(treasuryOverview.tuitionInflows)}
                 </span>
               </div>
               <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-[#525B76]">Dépenses et remboursements</span>
+                <span className="text-[#525B76]">Autres recettes</span>
+                <span className="font-bold tabular-nums text-[#0C7516]">
+                  +{formatFCFA(treasuryOverview.otherRevenueInflows)}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-[#525B76]">Dépenses payées</span>
                 <span className="font-bold tabular-nums text-rose-700">
-                  −{formatFCFA(treasuryOverview.totalOutflows)}
+                  −{formatFCFA(treasuryOverview.expenseOutflows)}
+                </span>
+              </div>
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <span className="text-[#525B76]">Remboursements</span>
+                <span className="font-bold tabular-nums text-rose-700">
+                  −{formatFCFA(treasuryOverview.refundOutflows)}
                 </span>
               </div>
               <div className="pt-3 flex items-center justify-between gap-3">
-                <span className="font-bold text-[#202A55]">Solde total disponible</span>
+                <span className="font-bold text-[#202A55]">
+                  {summaryAllCyclesMode ? 'Solde disponible réel' : 'Solde net de la période'}
+                </span>
                 <span className="text-base font-bold tabular-nums text-[#202A55]">
                   {formatFCFA(treasuryOverview.availableBalance)}
                 </span>
@@ -3893,31 +4303,40 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                 Aucun mouvement réel d’argent sur cette période.
               </p>
             ) : (
-              <div className="divide-y divide-[#DFE0E1]/70 max-h-80 overflow-y-auto text-xs">
-                {treasuryOverview.entries.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#202A55] truncate">
-                        {entry.label}
-                      </p>
-                      <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
-                        {formatDateFr(entry.date)} · {PAYMENT_METHOD_LABELS[entry.method]} ·{' '}
-                        <span className="font-mono">{entry.reference}</span>
-                      </p>
-                    </div>
-                    <span
-                      className={`text-sm font-bold tabular-nums shrink-0 ${
-                        entry.direction === 'entree' ? 'text-[#0C7516]' : 'text-rose-700'
-                      }`}
+              <div className="space-y-3">
+                <div className="divide-y divide-[#DFE0E1]/70 max-h-80 overflow-y-auto text-xs">
+                  {treasuryOverview.entries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                     >
-                      {entry.direction === 'entree' ? '+' : '−'}
-                      {formatFCFA(entry.amount)}
-                    </span>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#202A55] truncate">
+                          {entry.label}
+                        </p>
+                        <p className="text-xs text-[#525B76] tabular-nums mt-0.5">
+                          {formatDateFr(entry.date)} · {PAYMENT_METHOD_LABELS[entry.method]} ·{' '}
+                          <span className="font-mono">{entry.reference}</span>
+                        </p>
+                      </div>
+                      <span
+                        className={`text-sm font-bold tabular-nums shrink-0 ${
+                          entry.direction === 'entree' ? 'text-[#0C7516]' : 'text-rose-700'
+                        }`}
+                      >
+                        {entry.direction === 'entree' ? '+' : '−'}
+                        {formatFCFA(entry.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('historique')}
+                  className="cs-btn-secondary w-full min-h-[42px] px-3 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  Ouvrir l’historique central & les exports <ArrowRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
           </Disclosure>
@@ -3948,498 +4367,21 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
             </div>
           </Disclosure>
 
-          <Disclosure
-            title="Facturation & recouvrement"
-            subtitle="Facturé sur la plage et créances globales ouvertes"
-            icon={<Percent className="w-4 h-4" />}
+          <button
+            type="button"
+            onClick={() => setTab('caisse')}
+            className="cs-panel w-full p-4 flex items-center justify-between gap-3 text-left hover:border-[#202A55]/40 hover:bg-[#F7F8FA] transition-colors cursor-pointer"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="cs-inset p-3.5">
-                <p className="text-[#525B76]">Facturé sur la plage</p>
-                <p className="text-lg font-bold text-[#202A55] tabular-nums mt-0.5">
-                  {formatFCFA(financeSummaryReport.totalBilled)}
-                </p>
-              </div>
-              <div className="cs-inset p-3.5">
-                <p className="text-[#525B76]">Taux de recouvrement</p>
-                <p className="text-lg font-bold text-[#202A55] tabular-nums mt-0.5">
-                  {summaryCollectionRate === null ? '—' : `${summaryCollectionRate}%`}
-                </p>
-              </div>
-              <div className="cs-inset p-3.5">
-                <p className="text-[#525B76]">Créances ouvertes</p>
-                <p className="text-lg font-bold text-[#B84A00] tabular-nums mt-0.5">
-                  {formatFCFA(financeSummaryReport.totalOutstandingReceivables)}
-                </p>
-              </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#202A55]">
+                Suivi financier par cycle & recouvrement
+              </p>
+              <p className="text-xs text-[#525B76] mt-0.5">
+                Consultez les revenus prévisionnels, réglés, restes à encaisser et impayés par élève.
+              </p>
             </div>
-          </Disclosure>
-
-          <Disclosure
-            title="Clôture de période & historique"
-            subtitle="Figer une période de trésorerie (20 → 20), exporter CSV ou consulter les clôtures"
-            icon={<Lock className="w-4 h-4" />}
-            badge={cashClosings.length > 0 ? `${cashClosings.length} clôture(s)` : undefined}
-          >
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <SegmentedTabs
-                  value={caisseViewMode}
-                  onChange={setCaisseViewMode}
-                  tabs={[
-                    { id: 'tresorerie', label: 'Clôture de trésorerie' },
-                    { id: 'caisse_especes', label: 'Ancienne caisse espèces' },
-                  ]}
-                />
-                {caisseViewMode === 'tresorerie' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const csv = toCsvString(
-                        ['Date', 'Référence', 'Nature', 'Libellé', 'Canal', 'Sens', 'Montant (FCFA)'],
-                        periodicSummary.entries.map((entry) => [
-                          entry.date,
-                          entry.reference,
-                          entry.kind,
-                          entry.label,
-                          PAYMENT_METHOD_LABELS[entry.method],
-                          entry.direction === 'entree' ? 'Entrée' : 'Sortie',
-                          entry.direction === 'entree' ? entry.amount : -entry.amount,
-                        ])
-                      );
-                      triggerFileDownload(
-                        `cap_savoir_tresorerie_${selectedTreasuryPeriod.startDate}_${selectedTreasuryPeriod.endDate}.csv`,
-                        csv,
-                        'text/csv;charset=utf-8;'
-                      );
-                      setBillingSyncMsg(
-                        `Export CSV de la période ${selectedTreasuryPeriod.label} téléchargé (${periodicSummary.entries.length} mouvement(s)).`
-                      );
-                    }}
-                    className="cs-btn-secondary min-h-[44px] px-3.5 text-xs shrink-0"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" /> Exporter la période (CSV)
-                  </button>
-                )}
-              </div>
-
-              {caisseViewMode === 'tresorerie' && (
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Période de trésorerie à clôturer (20 → 20)
-                  </label>
-                  <select
-                    value={selectedTreasuryPeriod.key}
-                    onChange={(e) => setSelectedTreasuryPeriodKey(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm font-semibold text-[#202A55]"
-                  >
-                    {treasuryPeriods.map((p) => {
-                      const isClosed = cashClosings.some(
-                        (c) => c.closingScope === 'tresorerie_globale' && c.periodKey === p.key
-                      );
-                      const isCurrent = p.key === currentTreasuryPeriod.key;
-                      const statusLabel = isClosed
-                        ? 'Clôturée'
-                        : p.endDate < today
-                          ? 'Terminée non clôturée'
-                          : isCurrent
-                            ? 'En cours'
-                            : 'À venir';
-                      return (
-                        <option key={p.key} value={p.key}>
-                          {p.label} ({formatDateFr(p.startDate)} → {formatDateFr(p.endDate)}) · {statusLabel}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-              )}
-
-              {periodicDivergence && periodicDivergence.hasDivergence && (
-                <BannerAlert tone="danger">
-                  <strong>Écart détecté après clôture :</strong> entrées figées +
-                  {formatFCFA(periodicDivergence.frozenInflows)} vs actuelles +
-                  {formatFCFA(periodicDivergence.liveInflows)} · sorties figées −
-                  {formatFCFA(periodicDivergence.frozenOutflows)} vs actuelles −
-                  {formatFCFA(periodicDivergence.liveOutflows)}.
-                </BannerAlert>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                {caisseViewMode === 'tresorerie' ? (
-                  <form
-                    onSubmit={handleConfirmPeriodicTreasuryClosing}
-                    className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Lock className="w-4 h-4 text-[#202A55]" />
-                        <h2 className="text-base font-bold text-[#202A55]">
-                          {periodicSummary.closedRecord ? 'Période clôturée (lecture seule)' : 'Clôturer la période'}
-                        </h2>
-                      </div>
-                      <span
-                        className={`text-xs font-bold ${
-                          periodicSummary.closedRecord ? 'text-[#0C7516]' : 'text-[#B84A00]'
-                        }`}
-                      >
-                        {periodicSummary.closedRecord
-                          ? periodicSummary.closedRecord.reference
-                          : selectedTreasuryPeriod.endDate < today
-                            ? 'Terminée non clôturée'
-                            : 'En cours'}
-                      </span>
-                    </div>
-
-                    {periodicSummary.closedRecord ? (
-                      <div className="space-y-3">
-                        <div className="cs-inset p-4 space-y-2">
-                          <div className="flex justify-between text-[#0C7516]">
-                            <span>Entrées encaissées</span>
-                            <strong className="tabular-nums">
-                              +{formatFCFA(periodicSummary.closedRecord.totalInflows ?? periodicSummary.totalInflows)}
-                            </strong>
-                          </div>
-                          <div className="flex justify-between text-rose-700">
-                            <span>Sorties payées</span>
-                            <strong className="tabular-nums">
-                              −{formatFCFA(periodicSummary.closedRecord.totalOutflows ?? periodicSummary.totalOutflows)}
-                            </strong>
-                          </div>
-                          <div className="flex justify-between pt-2 border-t border-[#DFE0E1] font-bold text-[#202A55]">
-                            <span>Solde net de la période</span>
-                            <span className="tabular-nums">
-                              {formatFCFA(
-                                (periodicSummary.closedRecord.totalInflows ?? periodicSummary.totalInflows) -
-                                  (periodicSummary.closedRecord.totalOutflows ?? periodicSummary.totalOutflows)
-                              )}
-                            </span>
-                          </div>
-                          {periodicSummary.historicalOpeningBalance !== 0 && (
-                            <div className="flex justify-between text-[11px] text-[#525B76] pt-1 border-t border-dashed border-[#DFE0E1]">
-                              <span>Ancien solde d’ouverture archivé</span>
-                              <span className="tabular-nums">{formatFCFA(periodicSummary.historicalOpeningBalance)}</span>
-                            </div>
-                          )}
-                          <div className="flex justify-between pt-1">
-                            <span className="text-[#525B76]">Montant déclaré à la clôture</span>
-                            <strong className="tabular-nums text-[#202A55]">
-                              {formatFCFA(periodicSummary.closedRecord.countedCashBalance)}
-                            </strong>
-                          </div>
-                          <div className="flex justify-between">
-                            <span className="text-[#525B76]">Écart archivé</span>
-                            <strong
-                              className={`tabular-nums ${
-                                periodicSummary.closedRecord.variance === 0
-                                  ? 'text-[#0C7516]'
-                                  : 'text-rose-700'
-                              }`}
-                            >
-                              {formatFCFA(periodicSummary.closedRecord.variance)}
-                            </strong>
-                          </div>
-                          {periodicSummary.closedRecord.varianceJustification && (
-                            <p className="text-rose-800 pt-1 border-t border-[#DFE0E1]">
-                              <strong>Justification :</strong>{' '}
-                              {periodicSummary.closedRecord.varianceJustification}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const html = buildCashClosurePrintHtml({
-                              centerSettings,
-                              closing: periodicSummary.closedRecord,
-                              generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                              isProvisional: false,
-                            });
-                            printHtmlViaIframe(html);
-                          }}
-                          className="cs-btn-secondary w-full min-h-[44px] px-4 text-xs"
-                        >
-                          <Printer className="w-4 h-4" /> Imprimer la clôture
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="cs-info-box p-4 space-y-2">
-                          <div className="flex justify-between text-[#0C7516]">
-                            <span>+ Encaissements réels</span>
-                            <strong className="tabular-nums">+{formatFCFA(periodicSummary.totalInflows)}</strong>
-                          </div>
-                          <div className="flex justify-between text-[#B42318]">
-                            <span>− Décaissements réels</span>
-                            <strong className="tabular-nums">−{formatFCFA(periodicSummary.totalOutflows)}</strong>
-                          </div>
-                          <div className="flex justify-between pt-2 border-t border-[#DFE0E1] text-sm font-bold text-[#202A55]">
-                            <span>Solde net de la période</span>
-                            <span className="tabular-nums">{formatFCFA(periodicSummary.cycleNetResult)}</span>
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="block font-semibold text-[#202A55] mb-1">
-                            Montant constaté / déclaré à la clôture (FCFA) *
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            required
-                            value={treasuryDeclaredBalance}
-                            onChange={(e) => {
-                              setTreasuryDeclaredTouched(true);
-                              setTreasuryDeclaredBalance(Number(e.target.value));
-                            }}
-                            className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
-                          />
-                        </div>
-
-                        <div className="cs-inset flex items-center justify-between px-4 py-3">
-                          <span className="font-semibold text-[#202A55]">Écart constaté</span>
-                          <span
-                            className={`text-sm font-bold tabular-nums ${
-                              treasuryDeclaredBalance - periodicSummary.cycleNetResult === 0
-                                ? 'text-[#0C7516]'
-                                : 'text-rose-700'
-                            }`}
-                          >
-                            {formatFCFA(treasuryDeclaredBalance - periodicSummary.cycleNetResult)}
-                          </span>
-                        </div>
-
-                        {treasuryDeclaredBalance - periodicSummary.cycleNetResult !== 0 && (
-                          <div>
-                            <label className="block font-semibold text-rose-800 mb-1">
-                              Justification obligatoire en cas d’écart *
-                            </label>
-                            <textarea
-                              rows={2}
-                              required
-                              value={treasuryVarianceJustif}
-                              onChange={(e) => setTreasuryVarianceJustif(e.target.value)}
-                              placeholder="Expliquez la cause de l'écart avant clôture..."
-                              className="cs-input w-full border-rose-300 bg-white p-3 text-sm"
-                            />
-                          </div>
-                        )}
-
-                        {treasuryError && <BannerAlert tone="danger">{treasuryError}</BannerAlert>}
-                        {treasuryMsg && <BannerAlert tone="success">{treasuryMsg}</BannerAlert>}
-
-                        <div className="flex flex-col sm:flex-row gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const html = buildCashClosurePrintHtml({
-                                centerSettings,
-                                livePreview: {
-                                  closingScope: 'tresorerie_globale',
-                                  dateStart: selectedTreasuryPeriod.startDate,
-                                  dateEnd: selectedTreasuryPeriod.endDate,
-                                  openingCashBalance: 0,
-                                  cashInflows: periodicSummary.totalInflows,
-                                  cashOutflows: periodicSummary.totalOutflows,
-                                  theoreticalCashBalance: periodicSummary.cycleNetResult,
-                                  countedCashBalance: treasuryDeclaredBalance,
-                                  variance: treasuryDeclaredBalance - periodicSummary.cycleNetResult,
-                                  varianceJustification: treasuryVarianceJustif.trim() || undefined,
-                                  waveTotal: 0,
-                                  orangeTotal: 0,
-                                  mtnTotal: 0,
-                                  moovTotal: 0,
-                                  transferTotal: 0,
-                                  checkTotal: 0,
-                                  operatorEmail: user?.email || undefined,
-                                },
-                                generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                                isProvisional: true,
-                              });
-                              printHtmlViaIframe(html);
-                            }}
-                            className="cs-btn-secondary sm:w-auto min-h-[48px] px-4 text-xs"
-                          >
-                            <Printer className="w-4 h-4" /> Aperçu imprimable
-                          </button>
-                          <button
-                            type="submit"
-                            disabled={submittingTreasury}
-                            className="cs-btn-primary flex-1 min-h-[48px] text-sm"
-                          >
-                            {submittingTreasury ? 'Clôture en cours...' : 'Clôturer la période'}
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </form>
-                ) : (
-                  <form onSubmit={handleConfirmCashClosing} className="lg:col-span-6 cs-panel p-5 space-y-4 text-xs">
-                    <div className="flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-[#202A55]" />
-                      <h2 className="text-base font-bold text-[#202A55]">
-                        Rapprochement et clôture de caisse espèces (immuable)
-                      </h2>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-semibold text-[#202A55] mb-1">Du</label>
-                        <input
-                          type="date"
-                          value={closingStartDate}
-                          onChange={(e) => {
-                            setClosingStartEdited(true);
-                            setClosingStartDate(e.target.value);
-                          }}
-                          className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-[#202A55] mb-1">Au (date clôture)</label>
-                        <input
-                          type="date"
-                          value={closingEndDate}
-                          onChange={(e) => setClosingEndDate(e.target.value)}
-                          className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="cs-info-box p-4 space-y-2">
-                      <p className="font-bold text-[#202A55]">Caisse Espèces physique</p>
-                      <div className="flex justify-between items-center gap-2">
-                        <span className="text-[#202A55]">Solde d’ouverture espèces</span>
-                        <input
-                          type="number"
-                          value={openingCash}
-                          onChange={(e) => {
-                            setOpeningCashEdited(true);
-                            setOpeningCash(Number(e.target.value));
-                          }}
-                          className="cs-input w-32 min-h-[40px] px-2 text-right font-semibold tabular-nums"
-                        />
-                      </div>
-                      <div className="flex justify-between text-[#0C7516]">
-                        <span>+ Entrées espèces</span>
-                        <strong className="tabular-nums">{formatFCFA(cashSummary.cashInflows)}</strong>
-                      </div>
-                      <div className="flex justify-between text-rose-700">
-                        <span>- Sorties espèces (dépenses & remboursements)</span>
-                        <strong className="tabular-nums">{formatFCFA(cashSummary.cashOutflows)}</strong>
-                      </div>
-                      <div className="flex justify-between pt-2 border-t border-[#DFE0E1] text-sm font-bold text-[#202A55]">
-                        <span>Solde théorique espèces</span>
-                        <span className="tabular-nums">{formatFCFA(cashSummary.theoreticalCashBalance)}</span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-[#202A55] mb-1">
-                        Montant réel compté en caisse espèces (FCFA) *
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        required
-                        value={countedCash}
-                        onChange={(e) => setCountedCash(Number(e.target.value))}
-                        className="cs-input w-full min-h-[44px] px-3 text-base font-bold tabular-nums"
-                      />
-                    </div>
-
-                    {closingError && <BannerAlert tone="danger">{closingError}</BannerAlert>}
-                    {closingMsg && <BannerAlert tone="success">{closingMsg}</BannerAlert>}
-
-                    <button
-                      type="submit"
-                      disabled={submittingClosing}
-                      className="cs-btn-primary w-full min-h-[48px] text-sm"
-                    >
-                      {submittingClosing ? 'Clôture en cours...' : 'Valider et figer la clôture de caisse'}
-                    </button>
-                  </form>
-                )}
-
-                <SectionCard
-                  className="lg:col-span-6"
-                  title="Clôtures archivées"
-                  icon={<Receipt className="w-4 h-4" />}
-                >
-                  {cashClosings.length === 0 ? (
-                    <EmptyState icon={<Lock className="w-5 h-5" />} title="Aucune clôture enregistrée" />
-                  ) : (
-                    <div className="divide-y divide-[#DFE0E1]/70 max-h-[520px] overflow-y-auto text-xs">
-                      {[...cashClosings]
-                        .sort((a, b) => b.closingDate.localeCompare(a.closingDate))
-                        .map((c) => {
-                          const isGlobal = c.closingScope === 'tresorerie_globale';
-                          return (
-                            <div key={c.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1.5">
-                              <div className="flex flex-wrap justify-between items-center gap-2 font-bold text-[#202A55]">
-                                <span className="font-mono text-[#202A55]">
-                                  {c.reference}{' '}
-                                  <span className="font-sans text-[11px] font-semibold text-[#525B76]">
-                                    · {isGlobal ? 'Trésorerie globale' : 'Caisse espèces'}
-                                  </span>
-                                </span>
-                                <span className="tabular-nums">
-                                  {isGlobal && c.periodStartDate && c.periodEndDate
-                                    ? `${formatDateFr(c.periodStartDate)} → ${formatDateFr(c.periodEndDate)}`
-                                    : formatDateFr(c.closingDate)}
-                                </span>
-                              </div>
-                              <div className="flex justify-between text-[#525B76] tabular-nums">
-                                <span>Théorique : {formatFCFA(c.theoreticalCashBalance)}</span>
-                                <span>
-                                  {isGlobal ? 'Déclaré' : 'Compté'} : {formatFCFA(c.countedCashBalance)}
-                                </span>
-                              </div>
-                              <div className="flex justify-between tabular-nums">
-                                <span
-                                  className={
-                                    c.variance === 0 ? 'text-[#0C7516] font-semibold' : 'text-rose-700 font-semibold'
-                                  }
-                                >
-                                  Écart : {formatFCFA(c.variance)}
-                                </span>
-                                <span className="text-[#525B76]">
-                                  {isGlobal
-                                    ? `Entrées +${formatFCFA(c.totalInflows ?? c.cashInflows)} · Sorties −${formatFCFA(c.totalOutflows ?? c.cashOutflows)}`
-                                    : `Électronique : ${formatFCFA(c.waveTotal + c.orangeTotal + c.mtnTotal + (c.moovTotal ?? 0) + c.transferTotal + c.checkTotal)}`}
-                                </span>
-                              </div>
-                              {c.varianceJustification && (
-                                <p className="text-[#525B76] pt-0.5">
-                                  Justification : {c.varianceJustification}
-                                </p>
-                              )}
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const html = buildCashClosurePrintHtml({
-                                      centerSettings,
-                                      closing: c,
-                                      generatedAtAbidjan: getCurrentAbidjanDateTime(),
-                                      isProvisional: false,
-                                    });
-                                    printHtmlViaIframe(html);
-                                  }}
-                                  className="cs-btn-secondary min-h-[40px] px-3 text-xs"
-                                >
-                                  <Printer className="w-3.5 h-3.5" /> Imprimer bordereau
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-                </SectionCard>
-              </div>
-            </div>
-          </Disclosure>
+            <ArrowRight className="w-4 h-4 text-[#063199] shrink-0" />
+          </button>
         </div>
       )}
 

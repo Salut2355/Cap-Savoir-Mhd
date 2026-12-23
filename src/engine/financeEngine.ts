@@ -1,4 +1,5 @@
 import type {
+  AcademicLevel,
   CashClosing,
   Expense,
   Invoice,
@@ -8,9 +9,21 @@ import type {
   PaymentMethod,
   PaymentPromise,
   PaymentPromiseStatus,
+  RateHistory,
   Refund,
+  Student,
   StudentCredit,
+  StudentDiscount,
+  TuitionRate,
 } from '../types/domain';
+import { addMonthsWithAnchor, parseIsoDate } from './abidjanDate';
+import {
+  computeDiscountedTuitionAmount,
+  getCycleTriggerDate,
+  normalizePreBillingLeadDays,
+  resolveActiveDiscountForDate,
+  resolveRateForDate,
+} from './billingEngine';
 
 export interface AllocationSelection {
   invoiceId: string;
@@ -1190,9 +1203,157 @@ export function getShortSchoolCycleLabel(period: TreasuryPeriod): string {
   return TREASURY_MONTHS_LONG[monthIdx] || period.label;
 }
 
+export type SchoolCycleMatchMode = 'cycleStartDate' | 'cycleEndDate';
+
+export type SchoolCycleInstallmentStatus =
+  | 'payee'
+  | 'partielle'
+  | 'en_retard'
+  | 'exigible'
+  | 'a_venir';
+
+export interface SchoolCycleProjectionInput {
+  students: ReadonlyArray<Student>;
+  tuitionRates: ReadonlyArray<TuitionRate>;
+  rateHistory: ReadonlyArray<RateHistory>;
+  studentDiscounts?: ReadonlyArray<StudentDiscount>;
+  preBillingLeadDays?: number;
+}
+
+export interface ProjectedCycleInstallment {
+  id: string;
+  studentId: string;
+  levelAtGeneration: AcademicLevel;
+  cycleIndex: number;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  triggerDate: string;
+  baseAmount: number;
+  amountDue: number;
+  hasDiscount: boolean;
+  isProjected: true;
+  effectiveStatus: 'a_venir';
+}
+
+/**
+ * Projette en lecture seule (sans aucune écriture Firestore) les échéances individuelles
+ * futures rattachées à un cycle de référence donné.
+ * - Conserve strictement les dates individuelles basées sur `student.courseStartDate`.
+ * - Exclut les élèves préinscrits, en pause, partis ou archivés, et s'arrête à `effectiveDepartureDate`.
+ * - Exclut strictement tout `cycleStartDate` déjà présent dans les factures non annulées (zéro doublon).
+ * - Prend en compte les tarifs courants, l'historique tarifaire et les remises individuelles actives.
+ */
+export function projectCycleInstallmentsForPeriod(params: {
+  period: TreasuryPeriod;
+  invoices: ReadonlyArray<Invoice>;
+  projection: SchoolCycleProjectionInput;
+  matchBy?: SchoolCycleMatchMode;
+}): ProjectedCycleInstallment[] {
+  const { period, invoices, projection } = params;
+  const matchBy: SchoolCycleMatchMode = params.matchBy || 'cycleEndDate';
+  const effectiveLeadDays = normalizePreBillingLeadDays(projection.preBillingLeadDays);
+  const currentRates = projection.tuitionRates as TuitionRate[];
+  const rateHistory = projection.rateHistory as RateHistory[];
+  const studentDiscounts = (projection.studentDiscounts || []) as StudentDiscount[];
+
+  const existingStartsByStudent = new Map<string, Set<string>>();
+  for (const inv of invoices) {
+    if (inv.status === 'annulee') continue;
+    const set = existingStartsByStudent.get(inv.studentId);
+    if (set) set.add(inv.cycleStartDate);
+    else existingStartsByStudent.set(inv.studentId, new Set([inv.cycleStartDate]));
+  }
+
+  const projected: ProjectedCycleInstallment[] = [];
+
+  for (const student of projection.students) {
+    if (
+      student.status === 'preinscrit' ||
+      student.status === 'en_pause' ||
+      student.status === 'parti' ||
+      student.status === 'archive' ||
+      !student.courseStartDate ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(student.courseStartDate)
+    ) {
+      continue;
+    }
+
+    const departureLimit =
+      student.effectiveDepartureDate && /^\d{4}-\d{2}-\d{2}$/.test(student.effectiveDepartureDate)
+        ? student.effectiveDepartureDate
+        : null;
+    const existingStarts = existingStartsByStudent.get(student.id);
+    const { year: startYear, month: startMonth, day: anchorDay } = parseIsoDate(
+      student.courseStartDate
+    );
+
+    for (let cycleIndex = 0; cycleIndex < 120; cycleIndex += 1) {
+      const cycleStartDate = addMonthsWithAnchor(startYear, startMonth, anchorDay, cycleIndex);
+      const cycleEndDate = addMonthsWithAnchor(startYear, startMonth, anchorDay, cycleIndex + 1);
+      const triggerDate = getCycleTriggerDate(cycleEndDate, effectiveLeadDays);
+
+      if (departureLimit && (triggerDate > departureLimit || cycleStartDate > departureLimit)) {
+        break;
+      }
+
+      const matchDate = matchBy === 'cycleEndDate' ? cycleEndDate : cycleStartDate;
+      if (matchDate > period.endDate) {
+        break;
+      }
+      if (matchDate < period.startDate) {
+        continue;
+      }
+      if (resolveTreasuryPeriodForDate(matchDate).key !== period.key) {
+        continue;
+      }
+      if (existingStarts?.has(cycleStartDate)) {
+        continue;
+      }
+
+      const baseAmount = resolveRateForDate(
+        student.level,
+        cycleStartDate,
+        currentRates,
+        rateHistory
+      );
+      const activeDiscount = resolveActiveDiscountForDate(
+        student.id,
+        cycleStartDate,
+        studentDiscounts
+      );
+      const amountDue = computeDiscountedTuitionAmount(baseAmount, activeDiscount);
+
+      projected.push({
+        id: `proj_${student.id}_${cycleStartDate}`,
+        studentId: student.id,
+        levelAtGeneration: student.level,
+        cycleIndex,
+        cycleStartDate,
+        cycleEndDate,
+        triggerDate,
+        baseAmount,
+        amountDue,
+        hasDiscount: Boolean(activeDiscount) && amountDue < baseAmount,
+        isProjected: true,
+        effectiveStatus: 'a_venir',
+      });
+    }
+  }
+
+  return projected.sort(
+    (a, b) =>
+      a.cycleEndDate.localeCompare(b.cycleEndDate) ||
+      a.cycleStartDate.localeCompare(b.cycleStartDate) ||
+      a.studentId.localeCompare(b.studentId)
+  );
+}
+
 /**
  * Liste tous les cycles scolaires pertinents (échéances, opérations et cycle courant)
  * dans l'ordre antéchronologique, en respectant le calendrier officiel (1er–20 sept. 2026 puis 21→20).
+ * - matchBy = 'cycleStartDate' (défaut historique) : rattache chaque échéance à la période de sa date de début.
+ * - matchBy = 'cycleEndDate' : rattache chaque échéance à la période de sa date de fin / exigibilité.
+ * - projection (optionnel) : inclut les prochains cycles (ex. mois suivant) dès qu'un élève actif y a une échéance.
  */
 export function listSchoolCycles(params: {
   currentDate: string;
@@ -1202,7 +1363,10 @@ export function listSchoolCycles(params: {
   expenses: ReadonlyArray<Expense>;
   refunds: ReadonlyArray<Refund>;
   cashClosings: ReadonlyArray<CashClosing>;
+  matchBy?: SchoolCycleMatchMode;
+  projection?: SchoolCycleProjectionInput;
 }): TreasuryPeriod[] {
+  const matchBy = params.matchBy || 'cycleStartDate';
   const base = listTreasuryPeriods({
     currentDate: params.currentDate,
     payments: params.payments,
@@ -1214,10 +1378,32 @@ export function listSchoolCycles(params: {
   const map = new Map<string, TreasuryPeriod>(base.map((p) => [p.key, p]));
   for (const inv of params.invoices) {
     if (inv.status === 'annulee') continue;
-    const d = inv.cycleStartDate?.trim().slice(0, 10);
+    const rawDate = matchBy === 'cycleEndDate' ? inv.cycleEndDate : inv.cycleStartDate;
+    const d = rawDate?.trim().slice(0, 10);
     if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
     const p = resolveTreasuryPeriodForDate(d);
     map.set(p.key, p);
+  }
+  if (params.projection) {
+    const currentPeriod = resolveTreasuryPeriodForDate(params.currentDate);
+    // Inclure également le cycle suivant pour permettre la consultation prévisionnelle
+    const nextAnchor = addMonthsWithAnchor(
+      Number(currentPeriod.endDate.slice(0, 4)),
+      Number(currentPeriod.endDate.slice(5, 7)),
+      20,
+      1
+    );
+    const nextPeriod = resolveTreasuryPeriodForDate(nextAnchor);
+    if (
+      projectCycleInstallmentsForPeriod({
+        period: nextPeriod,
+        invoices: params.invoices,
+        projection: params.projection,
+        matchBy,
+      }).length > 0
+    ) {
+      map.set(nextPeriod.key, nextPeriod);
+    }
   }
   return Array.from(map.values()).sort((a, b) => b.startDate.localeCompare(a.startDate));
 }
@@ -1241,7 +1427,8 @@ export interface SchoolCycleInvoiceRow {
   netSettled: number;
   remainingDue: number;
   isLate: boolean;
-  effectiveStatus: 'payee' | 'partielle' | 'en_retard' | 'a_venir';
+  effectiveStatus: SchoolCycleInstallmentStatus;
+  payments: SchoolCyclePaymentAllocationRow[];
 }
 
 export interface SchoolCyclePaymentAllocationRow {
@@ -1254,6 +1441,7 @@ export interface SchoolCyclePaymentAllocationRow {
   paymentDate: string;
   paymentCycleKey: string;
   isDifferentCashCycle: boolean;
+  isAdvancePayment: boolean;
   method: PaymentMethod;
   amountAllocated: number;
   refundedPortion: number;
@@ -1276,26 +1464,45 @@ export interface SchoolCycleCancelledAllocationRow {
 export interface SchoolCycleStudentRow {
   studentId: string;
   expectedAmount: number;
+  emittedAmount: number;
+  projectedAmount: number;
   netSettled: number;
   remainingDue: number;
   refundedAllocated: number;
   invoiceCount: number;
-  effectiveStatus: 'payee' | 'partielle' | 'en_retard' | 'a_venir';
+  emittedCount: number;
+  projectedCount: number;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  effectiveStatus: SchoolCycleInstallmentStatus;
 }
 
 export interface SchoolCycleFinancialSummary {
   period: TreasuryPeriod;
   shortLabel: string;
+  matchBy: SchoolCycleMatchMode;
+  emittedExpected: number;
+  projectedExpected: number;
   totalExpected: number;
   grossSettled: number;
   refundedOnCycle: number;
   netSettled: number;
+  advanceSettledAmount: number;
   remainingDue: number;
   settlementRatePercent: number | null;
+  emittedInvoicesCount: number;
+  projectedInvoicesCount: number;
+  totalInstallmentsCount: number;
+  studentsCount: number;
+  paidCount: number;
+  partialCount: number;
+  dueNowCount: number;
+  upcomingCount: number;
   lateInvoicesCount: number;
   cancelledAllocationsCount: number;
   cancelledAllocationsAmount: number;
   invoiceRows: SchoolCycleInvoiceRow[];
+  projectedRows: ProjectedCycleInstallment[];
   studentRows: SchoolCycleStudentRow[];
   allocatedPaymentRows: SchoolCyclePaymentAllocationRow[];
   cancelledAllocationRows: SchoolCycleCancelledAllocationRow[];
@@ -1346,13 +1553,17 @@ export function computeSchoolCycleFinancialSummary(params: {
   payments: ReadonlyArray<Payment>;
   paymentAllocations: ReadonlyArray<PaymentAllocation>;
   refunds: ReadonlyArray<Refund>;
+  matchBy?: SchoolCycleMatchMode;
+  projection?: SchoolCycleProjectionInput;
 }): SchoolCycleFinancialSummary {
   const { period, currentDate, invoices, payments, paymentAllocations, refunds } = params;
+  const matchBy: SchoolCycleMatchMode = params.matchBy || 'cycleStartDate';
 
   const cycleInvoices = invoices
     .filter((inv) => {
       if (inv.status === 'annulee') return false;
-      const d = inv.cycleStartDate?.trim().slice(0, 10);
+      const rawDate = matchBy === 'cycleEndDate' ? inv.cycleEndDate : inv.cycleStartDate;
+      const d = rawDate?.trim().slice(0, 10);
       if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
       return resolveTreasuryPeriodForDate(d).key === period.key;
     })
@@ -1451,6 +1662,12 @@ export function computeSchoolCycleFinancialSummary(params: {
         ? resolveTreasuryPeriodForDate(pay.paymentDate).key
         : period.key;
 
+    const isAdvancePayment = Boolean(
+      pay.paymentDate &&
+        /^\d{4}-\d{2}-\d{2}$/.test(pay.paymentDate) &&
+        pay.paymentDate < inv.cycleStartDate
+    );
+
     allocatedPaymentRows.push({
       allocationId: alloc.id,
       paymentId: pay.id,
@@ -1461,6 +1678,7 @@ export function computeSchoolCycleFinancialSummary(params: {
       paymentDate: pay.paymentDate,
       paymentCycleKey,
       isDifferentCashCycle: paymentCycleKey !== period.key,
+      isAdvancePayment,
       method: pay.method,
       amountAllocated: alloc.amountAllocated,
       refundedPortion,
@@ -1478,11 +1696,23 @@ export function computeSchoolCycleFinancialSummary(params: {
     (a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.receiptNumber.localeCompare(a.receiptNumber)
   );
 
-  let totalExpected = 0;
+  const paymentRowsByInvoice = new Map<string, SchoolCyclePaymentAllocationRow[]>();
+  for (const pr of allocatedPaymentRows) {
+    const list = paymentRowsByInvoice.get(pr.invoiceId);
+    if (list) list.push(pr);
+    else paymentRowsByInvoice.set(pr.invoiceId, [pr]);
+  }
+
+  let emittedExpected = 0;
+  let projectedExpected = 0;
   let grossSettled = 0;
   let refundedOnCycle = 0;
   let netSettled = 0;
   let remainingDue = 0;
+  let paidCount = 0;
+  let partialCount = 0;
+  let dueNowCount = 0;
+  let upcomingCount = 0;
   let lateInvoicesCount = 0;
 
   const studentAggMap = new Map<
@@ -1490,11 +1720,20 @@ export function computeSchoolCycleFinancialSummary(params: {
     {
       studentId: string;
       expectedAmount: number;
+      emittedAmount: number;
+      projectedAmount: number;
       netSettled: number;
       remainingDue: number;
       refundedAllocated: number;
       invoiceCount: number;
+      emittedCount: number;
+      projectedCount: number;
+      cycleStartDate: string;
+      cycleEndDate: string;
       hasLate: boolean;
+      hasDueNow: boolean;
+      hasPartial: boolean;
+      hasUpcoming: boolean;
     }
   >();
 
@@ -1504,33 +1743,62 @@ export function computeSchoolCycleFinancialSummary(params: {
     const net = Math.min(inv.amountDue, Math.max(0, gross - refunded));
     const rem = Math.max(0, inv.amountDue - net);
     const isLate = rem > 0 && inv.cycleEndDate < currentDate;
-    const effectiveStatus: SchoolCycleInvoiceRow['effectiveStatus'] =
-      rem === 0 ? 'payee' : isLate ? 'en_retard' : net > 0 ? 'partielle' : 'a_venir';
+    const isTriggered = !inv.generatedDate || inv.generatedDate <= currentDate;
+    const effectiveStatus: SchoolCycleInstallmentStatus =
+      rem === 0
+        ? 'payee'
+        : isLate
+          ? 'en_retard'
+          : net > 0
+            ? 'partielle'
+            : isTriggered
+              ? 'exigible'
+              : 'a_venir';
 
-    totalExpected += inv.amountDue;
+    emittedExpected += inv.amountDue;
     grossSettled += gross;
     refundedOnCycle += refunded;
     netSettled += net;
     remainingDue += rem;
-    if (isLate) lateInvoicesCount += 1;
+    if (effectiveStatus === 'payee') paidCount += 1;
+    else if (effectiveStatus === 'en_retard') lateInvoicesCount += 1;
+    else if (effectiveStatus === 'partielle') partialCount += 1;
+    else if (effectiveStatus === 'exigible') dueNowCount += 1;
+    else upcomingCount += 1;
 
     const existingStu = studentAggMap.get(inv.studentId);
     if (existingStu) {
       existingStu.expectedAmount += inv.amountDue;
+      existingStu.emittedAmount += inv.amountDue;
       existingStu.netSettled += net;
       existingStu.remainingDue += rem;
       existingStu.refundedAllocated += refunded;
       existingStu.invoiceCount += 1;
+      existingStu.emittedCount += 1;
+      if (inv.cycleStartDate < existingStu.cycleStartDate) existingStu.cycleStartDate = inv.cycleStartDate;
+      if (inv.cycleEndDate > existingStu.cycleEndDate) existingStu.cycleEndDate = inv.cycleEndDate;
       if (isLate) existingStu.hasLate = true;
+      if (effectiveStatus === 'exigible') existingStu.hasDueNow = true;
+      if (effectiveStatus === 'partielle') existingStu.hasPartial = true;
+      if (effectiveStatus === 'a_venir') existingStu.hasUpcoming = true;
     } else {
       studentAggMap.set(inv.studentId, {
         studentId: inv.studentId,
         expectedAmount: inv.amountDue,
+        emittedAmount: inv.amountDue,
+        projectedAmount: 0,
         netSettled: net,
         remainingDue: rem,
         refundedAllocated: refunded,
         invoiceCount: 1,
+        emittedCount: 1,
+        projectedCount: 0,
+        cycleStartDate: inv.cycleStartDate,
+        cycleEndDate: inv.cycleEndDate,
         hasLate: isLate,
+        hasDueNow: effectiveStatus === 'exigible',
+        hasPartial: effectiveStatus === 'partielle',
+        hasUpcoming: effectiveStatus === 'a_venir',
       });
     }
 
@@ -1542,25 +1810,87 @@ export function computeSchoolCycleFinancialSummary(params: {
       remainingDue: rem,
       isLate,
       effectiveStatus,
+      payments: paymentRowsByInvoice.get(inv.id) || [],
     };
   });
+
+  // Projection en lecture seule des échéances individuelles non encore émises (aucune écriture Firestore)
+  const projectedRows: ProjectedCycleInstallment[] = params.projection
+    ? projectCycleInstallmentsForPeriod({
+        period,
+        invoices,
+        projection: params.projection,
+        matchBy,
+      })
+    : [];
+
+  for (const proj of projectedRows) {
+    projectedExpected += proj.amountDue;
+    remainingDue += proj.amountDue;
+    upcomingCount += 1;
+
+    const existingStu = studentAggMap.get(proj.studentId);
+    if (existingStu) {
+      existingStu.expectedAmount += proj.amountDue;
+      existingStu.projectedAmount += proj.amountDue;
+      existingStu.remainingDue += proj.amountDue;
+      existingStu.invoiceCount += 1;
+      existingStu.projectedCount += 1;
+      if (proj.cycleStartDate < existingStu.cycleStartDate) existingStu.cycleStartDate = proj.cycleStartDate;
+      if (proj.cycleEndDate > existingStu.cycleEndDate) existingStu.cycleEndDate = proj.cycleEndDate;
+      existingStu.hasUpcoming = true;
+    } else {
+      studentAggMap.set(proj.studentId, {
+        studentId: proj.studentId,
+        expectedAmount: proj.amountDue,
+        emittedAmount: 0,
+        projectedAmount: proj.amountDue,
+        netSettled: 0,
+        remainingDue: proj.amountDue,
+        refundedAllocated: 0,
+        invoiceCount: 1,
+        emittedCount: 0,
+        projectedCount: 1,
+        cycleStartDate: proj.cycleStartDate,
+        cycleEndDate: proj.cycleEndDate,
+        hasLate: false,
+        hasDueNow: false,
+        hasPartial: false,
+        hasUpcoming: true,
+      });
+    }
+  }
+
+  const totalExpected = emittedExpected + projectedExpected;
 
   const studentRows: SchoolCycleStudentRow[] = Array.from(studentAggMap.values()).map((s) => ({
     studentId: s.studentId,
     expectedAmount: s.expectedAmount,
+    emittedAmount: s.emittedAmount,
+    projectedAmount: s.projectedAmount,
     netSettled: s.netSettled,
     remainingDue: s.remainingDue,
     refundedAllocated: s.refundedAllocated,
     invoiceCount: s.invoiceCount,
+    emittedCount: s.emittedCount,
+    projectedCount: s.projectedCount,
+    cycleStartDate: s.cycleStartDate,
+    cycleEndDate: s.cycleEndDate,
     effectiveStatus:
       s.remainingDue === 0
         ? 'payee'
         : s.hasLate
           ? 'en_retard'
-          : s.netSettled > 0
+          : s.hasPartial || (s.netSettled > 0 && s.remainingDue > 0)
             ? 'partielle'
-            : 'a_venir',
+            : s.hasDueNow
+              ? 'exigible'
+              : 'a_venir',
   }));
+
+  const advanceSettledAmount = allocatedPaymentRows
+    .filter((row) => row.isAdvancePayment)
+    .reduce((acc, row) => acc + row.netAllocated, 0);
 
   const settlementRatePercent =
     totalExpected > 0 ? Math.max(0, Math.min(100, Math.round((netSettled / totalExpected) * 100))) : null;
@@ -1568,16 +1898,29 @@ export function computeSchoolCycleFinancialSummary(params: {
   return {
     period,
     shortLabel: getShortSchoolCycleLabel(period),
+    matchBy,
+    emittedExpected,
+    projectedExpected,
     totalExpected,
     grossSettled,
     refundedOnCycle,
     netSettled,
+    advanceSettledAmount,
     remainingDue,
     settlementRatePercent,
+    emittedInvoicesCount: invoiceRows.length,
+    projectedInvoicesCount: projectedRows.length,
+    totalInstallmentsCount: invoiceRows.length + projectedRows.length,
+    studentsCount: studentRows.length,
+    paidCount,
+    partialCount,
+    dueNowCount,
+    upcomingCount,
     lateInvoicesCount,
     cancelledAllocationsCount: cancelledAllocationRows.length,
     cancelledAllocationsAmount: cancelledAllocationRows.reduce((acc, r) => acc + r.amountAllocated, 0),
     invoiceRows,
+    projectedRows,
     studentRows,
     allocatedPaymentRows,
     cancelledAllocationRows,
@@ -1623,6 +1966,8 @@ export function computeGlobalTreasuryOverview(params: {
   expenses: ReadonlyArray<Expense>;
   refunds: ReadonlyArray<Refund>;
   cashClosings: ReadonlyArray<CashClosing>;
+  /** Lorsque vrai, ignore toute clôture archivée : solde = total entrées − total sorties. */
+  ignoreClosings?: boolean;
 }): GlobalTreasuryOverview {
   const {
     allCyclesMode,
@@ -1635,48 +1980,53 @@ export function computeGlobalTreasuryOverview(params: {
     expenses,
     refunds,
     cashClosings,
+    ignoreClosings = false,
   } = params;
 
-  const globalClosings = cashClosings
-    .filter((c) => c.closingScope === 'tresorerie_globale' && Boolean(c.periodEndDate))
-    .sort((a, b) => a.periodEndDate!.localeCompare(b.periodEndDate!));
+  const globalClosings = ignoreClosings
+    ? []
+    : cashClosings
+        .filter((c) => c.closingScope === 'tresorerie_globale' && Boolean(c.periodEndDate))
+        .sort((a, b) => a.periodEndDate!.localeCompare(b.periodEndDate!));
 
   let initialBalance = 0;
   let effectiveStartDate = allCyclesMode ? '0000-01-01' : startDate;
   const effectiveEndDate = allCyclesMode ? '9999-12-31' : endDate;
   let closingBaselineReference: string | null = null;
 
-  if (allCyclesMode) {
-    if (globalClosings.length > 0) {
-      const latest = globalClosings[globalClosings.length - 1];
-      initialBalance = latest.countedCashBalance;
-      effectiveStartDate = addOneDayIso(latest.periodEndDate!);
-      closingBaselineReference = latest.reference;
-    }
-  } else {
-    const priorClosings = globalClosings.filter((c) => c.periodEndDate! < startDate);
-    let priorOpsStart = '0000-01-01';
-    if (priorClosings.length > 0) {
-      const latestPrior = priorClosings[priorClosings.length - 1];
-      initialBalance = latestPrior.countedCashBalance;
-      priorOpsStart = addOneDayIso(latestPrior.periodEndDate!);
-      closingBaselineReference = latestPrior.reference;
-    }
-    const dayBeforeStart = (() => {
-      const [y, m, d] = startDate.split('-').map(Number);
-      const dt = new Date(Date.UTC(y, m - 1, d - 1));
-      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-    })();
-    if (dayBeforeStart >= priorOpsStart) {
-      const priorFlows = computeRawPeriodFlows({
-        startDate: priorOpsStart,
-        endDate: dayBeforeStart,
-        payments,
-        otherRevenues,
-        expenses,
-        refunds,
-      });
-      initialBalance += priorFlows.totalInflows - priorFlows.totalOutflows;
+  if (!ignoreClosings) {
+    if (allCyclesMode) {
+      if (globalClosings.length > 0) {
+        const latest = globalClosings[globalClosings.length - 1];
+        initialBalance = latest.countedCashBalance;
+        effectiveStartDate = addOneDayIso(latest.periodEndDate!);
+        closingBaselineReference = latest.reference;
+      }
+    } else {
+      const priorClosings = globalClosings.filter((c) => c.periodEndDate! < startDate);
+      let priorOpsStart = '0000-01-01';
+      if (priorClosings.length > 0) {
+        const latestPrior = priorClosings[priorClosings.length - 1];
+        initialBalance = latestPrior.countedCashBalance;
+        priorOpsStart = addOneDayIso(latestPrior.periodEndDate!);
+        closingBaselineReference = latestPrior.reference;
+      }
+      const dayBeforeStart = (() => {
+        const [y, m, d] = startDate.split('-').map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d - 1));
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+      })();
+      if (dayBeforeStart >= priorOpsStart) {
+        const priorFlows = computeRawPeriodFlows({
+          startDate: priorOpsStart,
+          endDate: dayBeforeStart,
+          payments,
+          otherRevenues,
+          expenses,
+          refunds,
+        });
+        initialBalance += priorFlows.totalInflows - priorFlows.totalOutflows;
+      }
     }
   }
 

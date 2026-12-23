@@ -34,20 +34,21 @@ export const BannerAlert: React.FC<BannerAlertProps> = ({
 }) => {
   return (
     <div
-      className={`rounded-xl border px-4 py-3 text-[14px] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 leading-relaxed ${TONE_CLASSES[tone]} ${className}`}
+      role={tone === 'danger' ? 'alert' : 'status'}
+      className={`rounded-xl border px-3.5 sm:px-4 py-3 text-[13px] sm:text-[14px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 leading-relaxed ${TONE_CLASSES[tone]} ${className}`}
     >
       <div className="flex items-start gap-2.5 min-w-0">
         {TONE_ICON[tone]}
         <div className="min-w-0">{children}</div>
       </div>
       {(action || onClose) && (
-        <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-center shrink-0">
           {action}
           {onClose && (
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[36px] px-1.5 text-xs font-semibold text-[#202A55] hover:underline cursor-pointer"
+              className="min-h-[44px] sm:min-h-[36px] px-1.5 text-xs font-semibold text-[#202A55] hover:underline cursor-pointer"
             >
               Fermer
             </button>

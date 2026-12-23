@@ -38,12 +38,12 @@ export const StatCard: React.FC<StatCardProps> = ({
   const content = (
     <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
       <div className="min-w-0 order-2 sm:order-1">
-        <p className="text-xs sm:text-[13px] font-medium text-[#525B76] leading-snug">{label}</p>
-        <p className={`text-lg sm:text-2xl font-bold tabular-nums mt-0.5 sm:mt-1 tracking-tight leading-tight ${VALUE_COLOR[tone]}`}>
+        <p className="text-xs sm:text-[13px] font-medium text-[#525B76] leading-snug break-words">{label}</p>
+        <p className={`text-[17px] sm:text-2xl font-bold tabular-nums mt-0.5 sm:mt-1 tracking-tight leading-tight break-words ${VALUE_COLOR[tone]}`}>
           {value}
         </p>
         {hint && (
-          <p className="text-[11px] sm:text-xs text-[#525B76] mt-1 tabular-nums leading-snug">{hint}</p>
+          <p className="text-[11px] sm:text-xs text-[#525B76] mt-1 tabular-nums leading-snug break-words">{hint}</p>
         )}
       </div>
       {icon && (

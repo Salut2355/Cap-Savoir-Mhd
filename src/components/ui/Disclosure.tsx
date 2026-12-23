@@ -79,7 +79,7 @@ export const Disclosure: React.FC<DisclosureProps> = ({
               )}
             </div>
             {subtitle && (
-              <p className="text-xs text-[#525B76] mt-0.5 leading-snug truncate">
+              <p className="text-xs text-[#525B76] mt-0.5 leading-snug line-clamp-2">
                 {subtitle}
               </p>
             )}
