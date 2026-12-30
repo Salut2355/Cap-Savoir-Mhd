@@ -30,6 +30,7 @@ import { useCapSavoir } from '../context/CapSavoirContext';
 import { diffDaysIso, formatDateFr, formatFCFA, getCurrentAbidjanDate } from '../engine/abidjanDate';
 import {
   computeUpcomingCycleForStudent,
+  evaluateInvoiceDelinquency,
   evaluateStudentDebtStanding,
   getStudentFamilyKey,
   isInvoiceApproachingDue,
@@ -63,6 +64,7 @@ import {
   ACADEMIC_LEVELS,
   type AcademicLevel,
   type DiscountType,
+  type Invoice,
   type PaymentPromiseStatus,
   type ReminderChannel,
   type ReminderKind,
@@ -103,6 +105,58 @@ const ATTENDANCE_STATUS_LABELS: Record<string, { label: string; cls: string }> =
   absent_non_justifie: { label: 'Abs. non justifiée', cls: 'text-rose-700' },
   non_pointe: { label: 'Non pointé', cls: 'text-[#525B76]/70' },
 };
+
+function getFinancialBadgeToneClass(badge: string, hasOverdue?: boolean): string {
+  if (badge === 'impaye') return 'bg-[#FDECEC] text-[#A8201A]';
+  if (badge === 'partielle') {
+    return hasOverdue ? 'bg-[#FDECEC] text-[#A8201A]' : 'bg-[#FFF3E6] text-[#8A3700]';
+  }
+  if (badge === 'echeance_proche') return 'bg-[#FFF3E6] text-[#8A3700]';
+  if (badge === 'a_regler') return 'bg-[#F0F4FD] text-[#063199]';
+  return 'bg-[#EEF9EF] text-[#0C7A17]';
+}
+
+function getFinancialTextToneClass(badge: string, hasOverdue?: boolean): string {
+  if (badge === 'impaye') return 'text-[#A8201A]';
+  if (badge === 'partielle') return hasOverdue ? 'text-[#A8201A]' : 'text-[#8A3700]';
+  if (badge === 'echeance_proche') return 'text-[#8A3700]';
+  if (badge === 'a_regler') return 'text-[#063199]';
+  return 'text-[#0C7A17]';
+}
+
+function getInvoiceDisplayState(
+  inv: Invoice,
+  today: string,
+  lateDays: number,
+  suspensionDays: number
+): { label: string; toneClass: string; isApproaching: boolean; isPartial: boolean; isLate: boolean } {
+  if (inv.status === 'annulee') {
+    return { label: 'Annulée', toneClass: 'text-[#525B76]', isApproaching: false, isPartial: false, isLate: false };
+  }
+  if (inv.status === 'payee' || inv.remainingAmount <= 0) {
+    return { label: 'Soldée', toneClass: 'text-[#0C7A17]', isApproaching: false, isPartial: false, isLate: false };
+  }
+  const delinq = evaluateInvoiceDelinquency(inv, today, lateDays, suspensionDays);
+  const isPartial =
+    inv.status === 'partielle' || (inv.amountPaid > 0 && inv.remainingAmount > 0);
+  const isApproaching = isInvoiceApproachingDue(inv, today);
+  if (isPartial) {
+    return {
+      label: delinq.isLate ? 'Partielle · Retard' : 'Partielle',
+      toneClass: delinq.isLate ? 'text-[#A8201A]' : 'text-[#8A3700]',
+      isApproaching,
+      isPartial: true,
+      isLate: delinq.isLate,
+    };
+  }
+  if (delinq.isLate) {
+    return { label: 'En retard', toneClass: 'text-[#A8201A]', isApproaching, isPartial: false, isLate: true };
+  }
+  if (isApproaching) {
+    return { label: 'Échéance proche', toneClass: 'text-[#8A3700]', isApproaching: true, isPartial: false, isLate: false };
+  }
+  return { label: 'À régler', toneClass: 'text-[#063199]', isApproaching: false, isPartial: false, isLate: false };
+}
 
 function getInitials(firstName: string, lastName: string): string {
   const a = (firstName || '').trim().charAt(0).toUpperCase();
@@ -316,6 +370,20 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
     }
     return map;
   }, [students, standingByStudentId, today]);
+
+  const financialSummary = useMemo(() => {
+    let overdueTotalAmount = 0;
+    let dueNotOverdueTotalAmount = 0;
+    for (const ov of financialOverviewByStudentId.values()) {
+      overdueTotalAmount += ov.overdueAmount;
+      dueNotOverdueTotalAmount += ov.dueNotOverdueAmount;
+    }
+    return {
+      overdueTotalAmount,
+      dueNotOverdueTotalAmount,
+      totalBalanceDue: overdueTotalAmount + dueNotOverdueTotalAmount,
+    };
+  }, [financialOverviewByStudentId]);
 
   const filteredStudents = useMemo(
     () =>
@@ -913,37 +981,107 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </BannerAlert>
       )}
 
-      {/* Compact KPI summary */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={() => setFilterScope('tous')}
-          className={`cs-panel px-4 py-3.5 text-left transition cursor-pointer ${
-            filterScope === 'tous' ? 'ring-1 ring-[#202A55]/25 border-[#202A55]/40' : 'hover:border-[#202A55]/30'
-          }`}
-        >
-          <p className="text-[11px] font-semibold text-[#525B76]">Total élèves</p>
-          <p className="text-2xl font-extrabold text-[#202A55] tabular-nums mt-0.5">
-            {scopeCounts.tous}
-          </p>
-        </button>
-        <button
-          type="button"
-          onClick={() => setFilterScope('impayes')}
-          className={`cs-panel px-4 py-3.5 text-left transition cursor-pointer ${
-            filterScope === 'impayes' ? 'ring-1 ring-[#F47214]/40 border-[#F47214]/60' : 'hover:border-[#F47214]/40'
-          }`}
-        >
-          <p className="text-[11px] font-semibold text-[#525B76]">Avec impayés</p>
-          <p
-            className={`text-2xl font-extrabold tabular-nums mt-0.5 ${
-              scopeCounts.impayes > 0 ? 'text-[#B84A00]' : 'text-[#0C7516]'
-            }`}
-          >
-            {scopeCounts.impayes}
-          </p>
-        </button>
-      </div>
+      {/* Point focal unique bleu nuit : effectif actif & synthèse financière séparée */}
+      <section className="rounded-2xl bg-[#202A55] text-white overflow-hidden shadow-[0_4px_14px_rgba(32,42,85,0.16)]">
+        <div className="px-4 sm:px-5 pt-4 sm:pt-5 pb-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-xs font-semibold text-white/75 uppercase tracking-wide">
+                Effectif actif
+              </h2>
+              <p className="text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white tabular-nums leading-[1.08] mt-1">
+                {scopeCounts.actifs}{' '}
+                <span className="text-base sm:text-lg font-bold text-white/75">
+                  élève{scopeCounts.actifs > 1 ? 's' : ''}
+                </span>
+              </p>
+              <p className="text-xs text-white/70 mt-1 tabular-nums">
+                {scopeCounts.tous} au total
+                {scopeCounts.a_venir > 0 ? ` · ${scopeCounts.a_venir} à venir` : ''}
+                {scopeCounts.archives > 0 ? ` · ${scopeCounts.archives} archivé${scopeCounts.archives > 1 ? 's' : ''}` : ''}
+              </p>
+            </div>
+            {financialSummary.totalBalanceDue > 0 && (
+              <div className="text-left sm:text-right min-w-0">
+                <p className="text-[11px] font-semibold text-white/70">Solde total dû</p>
+                <p className="text-base sm:text-lg font-extrabold text-white tabular-nums">
+                  {formatFCFA(financialSummary.totalBalanceDue)}
+                </p>
+                {scopeCounts.partielles > 0 && (
+                  <p className="text-[11px] text-amber-200 font-semibold tabular-nums">
+                    {scopeCounts.partielles} partielle{scopeCounts.partielles > 1 ? 's' : ''}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setFilterScope('tous');
+                setFilterFinancial((prev) => (prev === 'impaye' ? 'ALL' : 'impaye'));
+              }}
+              className={`min-h-[44px] rounded-xl px-3.5 py-2.5 text-left transition cursor-pointer border ${
+                filterFinancial === 'impaye'
+                  ? 'bg-rose-500/25 border-rose-300/70'
+                  : 'bg-white/10 hover:bg-white/15 border-white/10'
+              }`}
+            >
+              <p className="text-[11px] font-semibold text-white/75">En retard</p>
+              <p className="text-base font-extrabold text-rose-200 tabular-nums mt-0.5 break-words">
+                {formatFCFA(financialSummary.overdueTotalAmount)}
+              </p>
+              <p className="text-[11px] text-white/70 tabular-nums mt-0.5">
+                {scopeCounts.en_retard} élève{scopeCounts.en_retard > 1 ? 's' : ''}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFilterScope('tous');
+                setFilterFinancial((prev) => (prev === 'a_regler' ? 'ALL' : 'a_regler'));
+              }}
+              className={`min-h-[44px] rounded-xl px-3.5 py-2.5 text-left transition cursor-pointer border ${
+                filterFinancial === 'a_regler'
+                  ? 'bg-sky-400/25 border-sky-200/70'
+                  : 'bg-white/10 hover:bg-white/15 border-white/10'
+              }`}
+            >
+              <p className="text-[11px] font-semibold text-white/75">À régler (non échues)</p>
+              <p className="text-base font-extrabold text-white tabular-nums mt-0.5 break-words">
+                {formatFCFA(financialSummary.dueNotOverdueTotalAmount)}
+              </p>
+              <p className="text-[11px] text-white/70 tabular-nums mt-0.5">
+                {scopeCounts.a_regler} élève{scopeCounts.a_regler > 1 ? 's' : ''}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFilterFinancial('ALL');
+                setFilterScope((prev) => (prev === 'a_signaler' ? 'tous' : 'a_signaler'));
+              }}
+              className={`min-h-[44px] rounded-xl px-3.5 py-2.5 text-left transition cursor-pointer border ${
+                filterScope === 'a_signaler'
+                  ? 'bg-[#F47214]/30 border-[#F47214]/80'
+                  : 'bg-white/10 hover:bg-white/15 border-white/10'
+              }`}
+            >
+              <p className="text-[11px] font-semibold text-white/75">Échéances proches</p>
+              <p className="text-base font-extrabold text-amber-200 tabular-nums mt-0.5">
+                {scopeCounts.a_signaler}
+              </p>
+              <p className="text-[11px] text-white/70 tabular-nums mt-0.5">
+                Fenêtre J-{leadDays}
+              </p>
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* Search, Primary Category Tabs & Collapsible Secondary Filters */}
       <div className="cs-panel px-4 pt-4 pb-1 space-y-3">
@@ -971,7 +1109,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             <SlidersHorizontal className="w-4 h-4" />
             <span className="hidden sm:inline">Filtres</span>
             {secondaryFiltersCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#202A55] text-white text-[10px] font-bold tabular-nums">
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-full bg-[#202A55] text-white text-[11px] font-bold tabular-nums">
                 {secondaryFiltersCount}
               </span>
             )}
@@ -980,91 +1118,76 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
         {/* Collapsible Secondary Filters Panel */}
         {showFiltersPanel && (
-          <div className="rounded-xl border border-[#DFE0E1] bg-[#F5F6F9]/75 p-3.5 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
-                  Niveau scolaire
-                </label>
-                <select
-                  value={filterLevel}
-                  onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
-                  aria-label="Filtrer par niveau"
-                  className="cs-input w-full min-h-[42px] px-3 text-xs font-semibold text-[#202A55] bg-white"
-                >
-                  <option value="ALL">Tous niveaux</option>
-                  {ACADEMIC_LEVELS.map((l) => (
-                    <option key={l} value={l}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
-                  Groupe
-                </label>
-                <select
-                  value={filterGroupId}
-                  onChange={(e) => setFilterGroupId(e.target.value)}
-                  aria-label="Filtrer par groupe"
-                  className="cs-input w-full min-h-[42px] px-3 text-xs font-semibold text-[#202A55] bg-white"
-                >
-                  <option value="ALL">Tous groupes</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.code} · {g.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
-                  Situation financière
-                </label>
-                <select
-                  value={filterFinancial}
-                  onChange={(e) => setFilterFinancial(e.target.value as StudentFinancialFilter)}
-                  aria-label="Filtrer par situation financière"
-                  className="cs-input w-full min-h-[42px] px-3 text-xs font-semibold text-[#202A55] bg-white"
-                >
-                  <option value="ALL">Toutes situations</option>
-                  <option value="impaye">Impayé</option>
-                  <option value="echeance_proche">Échéance proche</option>
-                  <option value="a_jour">À jour</option>
-                </select>
-              </div>
+          <div className="border-t border-[#DFE0E1]/70 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
+                Niveau scolaire
+              </label>
+              <select
+                value={filterLevel}
+                onChange={(e) => setFilterLevel(e.target.value as AcademicLevel | 'ALL')}
+                aria-label="Filtrer par niveau"
+                className="cs-input w-full min-h-[44px] px-3 text-sm font-medium text-[#202A55] bg-white"
+              >
+                <option value="ALL">Tous niveaux</option>
+                {ACADEMIC_LEVELS.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <p className="text-[11px] text-[#525B76] tabular-nums">
-                {filteredStudents.length} résultat{filteredStudents.length > 1 ? 's' : ''} affiché{filteredStudents.length > 1 ? 's' : ''}
-              </p>
-              {hasAnyActiveFilter && (
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#063199] hover:text-[#202A55] cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Réinitialiser les filtres
-                </button>
-              )}
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
+                Groupe
+              </label>
+              <select
+                value={filterGroupId}
+                onChange={(e) => setFilterGroupId(e.target.value)}
+                aria-label="Filtrer par groupe"
+                className="cs-input w-full min-h-[44px] px-3 text-sm font-medium text-[#202A55] bg-white"
+              >
+                <option value="ALL">Tous groupes</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.code} · {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#525B76] mb-1">
+                Situation financière
+              </label>
+              <select
+                value={filterFinancial}
+                onChange={(e) => setFilterFinancial(e.target.value as StudentFinancialFilter)}
+                aria-label="Filtrer par situation financière"
+                className="cs-input w-full min-h-[44px] px-3 text-sm font-medium text-[#202A55] bg-white"
+              >
+                <option value="ALL">Toutes situations</option>
+                <option value="impaye">En retard</option>
+                <option value="partielle">Partielle</option>
+                <option value="a_regler">À régler</option>
+                <option value="echeance_proche">Échéance proche</option>
+                <option value="a_jour">À jour</option>
+              </select>
             </div>
           </div>
         )}
 
-        {/* Active legacy preset notice (e.g. opened from Dashboard approaching signal) */}
+        {/* Active approaching preset notice (e.g. opened from Dashboard or focal card) */}
         {filterScope === 'a_signaler' && (
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FFF3E6] border border-[#F47214]/30 px-3 py-1.5 text-xs text-[#8A3700]">
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FFF3E6] border border-[#F47214]/30 px-3 py-1 text-xs text-[#8A3700]">
             <span className="font-semibold">
               Filtre actif : Échéances proches J-{leadDays} ({scopeCounts.a_signaler})
             </span>
             <button
               type="button"
               onClick={() => setFilterScope('tous')}
-              className="inline-flex items-center gap-1 font-bold hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[44px] px-2 font-bold hover:underline cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
               Retirer
             </button>
           </div>
@@ -1078,7 +1201,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             tabs={[
               { id: 'tous', label: `Tous (${scopeCounts.tous})` },
               { id: 'actifs', label: `Actifs (${scopeCounts.actifs})` },
-              { id: 'impayes', label: `Impayés (${scopeCounts.impayes})` },
+              { id: 'impayes', label: `Soldes dus (${scopeCounts.impayes})` },
               { id: 'a_venir', label: `À venir (${scopeCounts.a_venir})` },
               { id: 'archives', label: `Archivés (${scopeCounts.archives})` },
             ]}
@@ -1086,7 +1209,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
         </div>
       </div>
 
-      {/* Results count & quick reset */}
+      {/* Single results count & quick reset */}
       {hasAnyActiveFilter && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[#525B76]">
           <span className="tabular-nums">
@@ -1095,7 +1218,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           <button
             type="button"
             onClick={resetAllFilters}
-            className="inline-flex items-center gap-1 font-semibold text-[#063199] hover:text-[#202A55] cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-2 font-semibold text-[#063199] hover:text-[#202A55] cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Réinitialiser les filtres
@@ -1205,19 +1328,16 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               </span>
                             </td>
                             <td className="py-3 px-4 whitespace-nowrap">
-                              {fin?.badge === 'impaye' ? (
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#FDECEC] text-[#A8201A]">
-                                  {fin.badgeLabel}
-                                </span>
-                              ) : fin?.badge === 'echeance_proche' ? (
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#FFF3E6] text-[#8A3700]">
-                                  Échéance proche{fin.daysToNextDue !== null ? ` · J-${fin.daysToNextDue}` : ''}
-                                </span>
-                              ) : (
-                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#EEF9EF] text-[#0C7A17]">
-                                  À jour
-                                </span>
-                              )}
+                              <span
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${getFinancialBadgeToneClass(
+                                  fin?.badge || 'a_jour',
+                                  fin?.hasOverdue
+                                )}`}
+                              >
+                                {fin?.badge === 'echeance_proche' && fin.daysToNextDue !== null
+                                  ? `Échéance proche · J-${fin.daysToNextDue}`
+                                  : fin?.badgeLabel || 'À jour'}
+                              </span>
                             </td>
                             <td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
                               {fin && fin.totalBalanceDue > 0 ? (
@@ -1256,7 +1376,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       key={s.id}
                       type="button"
                       onClick={() => setSelectedStudentId(s.id)}
-                      className={`w-full text-left px-4 py-3.5 transition cursor-pointer ${
+                      className={`w-full min-h-[68px] text-left px-4 py-3.5 transition cursor-pointer ${
                         isSelected
                           ? 'bg-[#F0F4FD] ring-1 ring-inset ring-[#202A55]/20'
                           : 'hover:bg-[#F5F6F9]/70'
@@ -1272,73 +1392,45 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         >
                           {getInitials(s.firstName, s.lastName)}
                         </div>
-                        <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex-1 min-w-0 space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <p className="font-bold text-sm text-[#202A55] leading-snug truncate">
                                 {s.lastName.toUpperCase()} {s.firstName}
                               </p>
                               <p className="text-xs text-[#525B76] tabular-nums mt-0.5 truncate">
-                                <span className="font-mono font-semibold text-[#202A55]">
-                                  {s.matricule}
-                                </span>{' '}
-                                · {s.level} · {grp ? grp.code : 'Sans groupe'}
+                                <span className="font-semibold text-[#202A55]">
+                                  {s.level}
+                                </span>
+                                {' · '}
+                                {grp ? grp.code : 'Sans groupe'}
+                                {' · '}
+                                <span className={STATUS_TEXT_TONE[s.status]}>
+                                  {STATUS_LABELS[s.status]}
+                                </span>
                               </p>
                             </div>
                             <ChevronRight className="w-4 h-4 text-[#525B76]/70 shrink-0 mt-1" />
                           </div>
 
-                          {/* Discrete status & financial badges */}
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
                             <span
-                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                s.status === 'actif'
-                                  ? 'bg-[#EEF9EF] text-[#0C7A17]'
-                                  : s.status === 'archive' || s.status === 'parti'
-                                    ? 'bg-[#F5F6F9] text-[#525B76]'
-                                    : s.status === 'suspendu'
-                                      ? 'bg-[#FDECEC] text-[#A8201A]'
-                                      : 'bg-[#F0F4FD] text-[#063199]'
-                              }`}
+                              className={`text-[11px] font-bold ${getFinancialTextToneClass(
+                                fin?.badge || 'a_jour',
+                                fin?.hasOverdue
+                              )}`}
                             >
-                              {STATUS_LABELS[s.status]}
+                              {fin?.badge === 'echeance_proche' && fin.daysToNextDue !== null
+                                ? `Échéance proche · J-${fin.daysToNextDue}`
+                                : fin?.badgeLabel || 'À jour'}
                             </span>
-
-                            {fin?.badge === 'impaye' ? (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FDECEC] text-[#A8201A]">
-                                {fin.badgeLabel}
-                              </span>
-                            ) : fin?.badge === 'echeance_proche' ? (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FFF3E6] text-[#8A3700]">
-                                Échéance proche
-                              </span>
-                            ) : (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#EEF9EF] text-[#0C7A17]">
-                                À jour
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Bottom row: Reste à payer + Début */}
-                          <div className="flex flex-wrap items-baseline justify-between gap-2 pt-1 text-xs">
                             {fin && fin.totalBalanceDue > 0 ? (
                               <span className="font-extrabold text-[#B84A00] tabular-nums">
-                                {formatFCFA(fin.totalBalanceDue)}{' '}
-                                <span className="font-semibold text-[11px] text-[#525B76]">
-                                  Reste à payer
-                                  {fin.badge === 'echeance_proche' && fin.daysToNextDue !== null
-                                    ? ` · Échéance dans ${fin.daysToNextDue} j`
-                                    : ''}
-                                </span>
+                                {formatFCFA(fin.totalBalanceDue)}
                               </span>
                             ) : (
                               <span className="text-[11px] text-[#525B76] tabular-nums">
-                                Début : {formatDateFr(s.courseStartDate)}
-                              </span>
-                            )}
-                            {fin && fin.totalBalanceDue > 0 && (
-                              <span className="text-[11px] text-[#525B76] tabular-nums">
-                                Début : {formatDateFr(s.courseStartDate)}
+                                {s.matricule}
                               </span>
                             )}
                           </div>
@@ -1365,14 +1457,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
             );
             return (
             <div className="cs-panel p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setSelectedStudentId(null)}
-                  className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+                  className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  Retour à la liste ({filteredStudents.length})
+                  <ArrowLeft className="w-4 h-4" />
+                  Retour ({filteredStudents.length})
                 </button>
                 <div className="flex items-center gap-1.5">
                   {selWa && (
@@ -1380,27 +1472,27 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       href={selWa}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg bg-[#EEF9EF] border border-[#129D20]/30 text-xs font-semibold text-[#0C7A17] hover:bg-[#DCF3DF]"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg bg-[#EEF9EF] border border-[#129D20]/30 text-xs font-semibold text-[#0C7A17] hover:bg-[#DCF3DF]"
                     >
-                      <MessageCircle className="w-3.5 h-3.5" />
+                      <MessageCircle className="w-4 h-4" />
                       <span className="hidden sm:inline">Contacter</span>
                     </a>
                   )}
                   {!selWa && selTel && (
                     <a
                       href={selTel}
-                      className="inline-flex items-center gap-1 min-h-[40px] px-3 rounded-lg bg-white border border-[#DFE0E1] text-xs font-semibold text-[#202A55]"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg bg-white border border-[#DFE0E1] text-xs font-semibold text-[#202A55]"
                     >
-                      <Phone className="w-3.5 h-3.5" />
+                      <Phone className="w-4 h-4" />
                       <span className="hidden sm:inline">Appeler</span>
                     </a>
                   )}
                   <button
                     type="button"
                     onClick={() => openEditForm(selectedStudent)}
-                    className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+                    className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                   >
-                    <Edit3 className="w-3.5 h-3.5" />
+                    <Edit3 className="w-4 h-4" />
                     Modifier
                   </button>
                 </div>
@@ -1414,63 +1506,64 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   <p className="text-xs font-mono font-semibold text-[#525B76]">
                     {selectedStudent.matricule}
                   </p>
-                  <h2 className="text-lg font-extrabold text-[#202A55] truncate">
+                  <h2 className="text-lg font-extrabold text-[#202A55] break-words">
                     {selectedStudent.lastName.toUpperCase()} {selectedStudent.firstName}
                   </h2>
-                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                    <span className="text-xs text-[#525B76]">
-                      {selectedStudent.level} · {groupById.get(selectedStudent.groupId)?.code || '—'}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                        selectedStudent.status === 'actif'
-                          ? 'bg-[#EEF9EF] text-[#0C7A17]'
-                          : selectedStudent.status === 'archive' || selectedStudent.status === 'parti'
-                            ? 'bg-[#F5F6F9] text-[#525B76]'
-                            : 'bg-[#F0F4FD] text-[#063199]'
-                      }`}
-                    >
+                  <p className="text-xs text-[#525B76] mt-0.5">
+                    {selectedStudent.level} · {groupById.get(selectedStudent.groupId)?.code || '—'} ·{' '}
+                    <span className={`font-semibold ${STATUS_TEXT_TONE[selectedStudent.status]}`}>
                       {STATUS_LABELS[selectedStudent.status]}
                     </span>
-                  </div>
+                  </p>
                 </div>
               </div>
 
               {/* Financial snapshot strip right in dossier header */}
               <div
                 className={`rounded-xl border px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 ${
-                  selFin?.badge === 'impaye'
+                  selFin?.hasOverdue
                     ? 'bg-[#FDECEC]/65 border-[#E74C3C]/30'
-                    : selFin?.badge === 'echeance_proche'
+                    : selFin?.badge === 'echeance_proche' || selFin?.badge === 'partielle'
                       ? 'bg-[#FFF3E6]/80 border-[#F47214]/35'
-                      : 'bg-[#EEF9EF]/75 border-[#129D20]/25'
+                      : selFin?.badge === 'a_regler'
+                        ? 'bg-[#F0F4FD]/80 border-[#202A55]/20'
+                        : 'bg-[#EEF9EF]/75 border-[#129D20]/25'
                 }`}
               >
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold text-[#525B76]">
-                    {selFin?.badge === 'impaye'
-                      ? selFin.badgeLabel
-                      : selFin?.badge === 'echeance_proche'
-                        ? `Échéance proche${selFin.daysToNextDue !== null ? ` · dans ${selFin.daysToNextDue} j` : ''}`
-                        : 'Situation financière'}
+                  <p
+                    className={`text-[11px] font-bold ${getFinancialTextToneClass(
+                      selFin?.badge || 'a_jour',
+                      selFin?.hasOverdue
+                    )}`}
+                  >
+                    {selFin?.badge === 'echeance_proche' && selFin.daysToNextDue !== null
+                      ? `Échéance proche · dans ${selFin.daysToNextDue} j`
+                      : selFin?.badgeLabel || 'À jour'}
                   </p>
                   <p
-                    className={`text-lg font-extrabold tabular-nums ${
-                      selFin && selFin.totalBalanceDue > 0 ? 'text-[#B84A00]' : 'text-[#0C7516]'
+                    className={`text-lg font-extrabold tabular-nums break-words ${
+                      selFin && selFin.totalBalanceDue > 0 ? 'text-[#202A55]' : 'text-[#0C7516]'
                     }`}
                   >
                     {selFin && selFin.totalBalanceDue > 0
                       ? `${formatFCFA(selFin.totalBalanceDue)} · Reste à payer`
                       : 'À jour (0 FCFA dû)'}
                   </p>
+                  {selFin && selFin.overdueAmount > 0 && selFin.dueNotOverdueAmount > 0 && (
+                    <p className="text-[11px] text-[#525B76] tabular-nums mt-0.5">
+                      dont <strong className="text-[#A8201A]">{formatFCFA(selFin.overdueAmount)}</strong> en retard ·{' '}
+                      <strong className="text-[#063199]">{formatFCFA(selFin.dueNotOverdueAmount)}</strong> à régler
+                    </p>
+                  )}
                 </div>
                 {selFin && selFin.totalBalanceDue > 0 && onOpenPaymentForStudent && (
                   <button
                     type="button"
                     onClick={() => onOpenPaymentForStudent(selectedStudent.id)}
-                    className="cs-btn-primary min-h-[38px] px-3.5 text-xs shrink-0"
+                    className="cs-btn-primary min-h-[44px] px-4 text-xs shrink-0"
                   >
-                    <Wallet className="w-3.5 h-3.5" />
+                    <Wallet className="w-4 h-4" />
                     Encaisser
                   </button>
                 )}
@@ -1492,7 +1585,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
 
               {dossierTab === 'infos' && (
                 <div className="space-y-3 text-xs">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 cs-inset p-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <div>
                       <span className="text-[11px] font-medium text-[#525B76] block">Date d’inscription</span>
                       <strong className="tabular-nums text-[#202A55]">
@@ -1513,43 +1606,45 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
                     <div>
                       <span className="text-[11px] font-medium text-[#525B76] block">Téléphone tuteur</span>
-                      <div className="flex flex-wrap items-center gap-2 mt-1">
+                      <div className="space-y-1.5 mt-0.5">
                         <strong className="text-[#202A55] flex items-center gap-1 tabular-nums">
-                          <Phone className="w-3 h-3" /> {selectedStudent.guardianPhone}
+                          <Phone className="w-3.5 h-3.5" /> {selectedStudent.guardianPhone}
                         </strong>
-                        {buildTelUrl(selectedStudent.guardianPhone) && (
-                          <a
-                            href={buildTelUrl(selectedStudent.guardianPhone)!}
-                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-white border border-[#202A55]/15 text-[11px] font-semibold text-[#202A55] hover:bg-[#DCE8F0]/40"
-                          >
-                            Appeler
-                          </a>
-                        )}
-                        {buildWhatsAppUrl(
-                          selectedStudent.guardianPhone,
-                          `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
-                        ) && (
-                          <a
-                            href={
-                              buildWhatsAppUrl(
-                                selectedStudent.guardianPhone,
-                                `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
-                              )!
-                            }
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#0C7516]/12 border border-[#0C7516]/30 text-[11px] font-semibold text-[#0C7516] hover:bg-[#0C7516]/20"
-                          >
-                            WhatsApp
-                          </a>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {buildTelUrl(selectedStudent.guardianPhone) && (
+                            <a
+                              href={buildTelUrl(selectedStudent.guardianPhone)!}
+                              className="inline-flex items-center min-h-[44px] px-3.5 rounded-lg bg-white border border-[#202A55]/15 text-xs font-semibold text-[#202A55] hover:bg-[#F5F6F9]"
+                            >
+                              Appeler
+                            </a>
+                          )}
+                          {buildWhatsAppUrl(
+                            selectedStudent.guardianPhone,
+                            `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
+                          ) && (
+                            <a
+                              href={
+                                buildWhatsAppUrl(
+                                  selectedStudent.guardianPhone,
+                                  `Bonjour ${selectedStudent.guardianName}, message de ${centerSettings?.centerName || 'CAP SAVOIR'} au sujet de ${selectedStudent.firstName} ${selectedStudent.lastName}.`
+                                )!
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center min-h-[44px] px-3.5 rounded-lg bg-[#EEF9EF] border border-[#129D20]/30 text-xs font-semibold text-[#0C7A17] hover:bg-[#DCF3DF]"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
+                        </div>
                       </div>
                     </div>
                     {selectedStudent.neighborhood && (
                       <div className="sm:col-span-2">
                         <span className="text-[11px] font-medium text-[#525B76] block">Quartier</span>
                         <strong className="text-[#202A55] flex items-center gap-1">
-                          <MapPin className="w-3 h-3" /> {selectedStudent.neighborhood}
+                          <MapPin className="w-3.5 h-3.5" /> {selectedStudent.neighborhood}
                         </strong>
                       </div>
                     )}
@@ -1567,8 +1662,8 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                   </div>
 
                   {selectedFamilySiblings.length > 0 && (
-                    <div className="cs-info-box p-3.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="pt-3 border-t border-[#DFE0E1]/70 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-[#202A55]">
                           Fratrie détectée ({selectedFamilySiblings.length + 1} élèves)
                         </span>
@@ -1582,7 +1677,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           )}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap gap-2">
                         {selectedFamilySiblings.map((sib) => {
                           const sibDue = standingByStudentId.get(sib.id)?.totalBalanceDue || 0;
                           return (
@@ -1590,7 +1685,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               key={sib.id}
                               type="button"
                               onClick={() => setSelectedStudentId(sib.id)}
-                              className="min-h-[36px] rounded-lg border border-[#DFE0E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#202A55] hover:bg-slate-50 cursor-pointer"
+                              className="min-h-[44px] rounded-lg border border-[#DFE0E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#202A55] hover:bg-[#F5F6F9] cursor-pointer"
                             >
                               {sib.firstName} {sib.lastName} ({sib.level})
                               {sibDue > 0 ? ` · ${formatFCFA(sibDue)}` : ' · À jour'}
@@ -1601,18 +1696,18 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
                   )}
 
-                  <div>
+                  <div className="pt-3 border-t border-[#DFE0E1]/70">
                     <p className="font-semibold text-[#202A55] mb-1.5">Historique des groupes</p>
-                    <div className="space-y-1.5">
+                    <div className="divide-y divide-[#DFE0E1]/70">
                       {groupAssignments
                         .filter((a) => a.studentId === selectedStudent.id)
                         .sort((a, b) => b.startDate.localeCompare(a.startDate))
                         .map((a) => (
                           <div
                             key={a.id}
-                            className="flex flex-col gap-1 cs-inset px-3 py-2"
+                            className="flex flex-col gap-1 py-2.5"
                           >
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[#202A55]">
                                 <strong>{a.groupCode}</strong> · {a.reason || 'Affectation'}
                               </span>
@@ -1892,11 +1987,11 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     </div>
 
                     {upcomingCycle && (
-                      <div className="cs-info-box p-3 space-y-0.5">
+                      <div className="border-t border-[#DFE0E1]/70 pt-3 space-y-0.5">
                         <p className="font-semibold text-[#202A55]">
                           Prochain signal & création d’échéance (J-{leadDays})
                         </p>
-                        <p className="text-[#525B76] tabular-nums">
+                        <p className="text-[#525B76] tabular-nums leading-relaxed">
                           Cycle du {formatDateFr(upcomingCycle.cycleStartDate)} au{' '}
                           {formatDateFr(upcomingCycle.cycleEndDate)} · Création prévue le{' '}
                           <strong className="text-[#202A55]">{formatDateFr(upcomingCycle.triggerDate)}</strong> (dans{' '}
@@ -1913,73 +2008,87 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       </div>
                     )}
 
-                    <p className="font-semibold text-[#202A55]">
-                      Échéances créées (J-{leadDays} avant fin de cycle)
-                    </p>
-                    <div className="divide-y divide-[#202A55]/10 max-h-48 overflow-y-auto">
-                      {[...stuInvoices]
-                        .sort((a, b) => b.cycleStartDate.localeCompare(a.cycleStartDate))
-                        .map((inv) => {
-                          const approaching = isInvoiceApproachingDue(inv, today);
-                          const daysLeft = diffDaysIso(today, inv.cycleEndDate);
-                          return (
-                            <div
-                              key={inv.id}
-                              className={`flex items-center justify-between gap-2 py-2.5 px-2 rounded-lg ${
-                                approaching ? 'bg-[#F47214]/12' : ''
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <p className="font-semibold text-[#202A55] flex items-center gap-1.5 flex-wrap">
-                                  <span>
-                                    {inv.invoiceNumber} ({inv.levelAtGeneration})
-                                  </span>
-                                  {approaching && (
-                                    <span className="text-[11px] font-bold text-[#B84A00]">
-                                      · Signal J-{leadDays} ({daysLeft} j)
+                    <div className="border-t border-[#DFE0E1]/70 pt-3 space-y-1.5">
+                      <p className="font-semibold text-[#202A55]">
+                        Échéances créées ({stuInvoices.length}) · J-{leadDays} avant fin de cycle
+                      </p>
+                      <div className="divide-y divide-[#DFE0E1]/70">
+                        {[...stuInvoices]
+                          .sort((a, b) => b.cycleStartDate.localeCompare(a.cycleStartDate))
+                          .map((inv) => {
+                            const invState = getInvoiceDisplayState(inv, today, lateDays, suspensionDays);
+                            const daysLeft = diffDaysIso(today, inv.cycleEndDate);
+                            return (
+                              <div
+                                key={inv.id}
+                                className={`flex flex-wrap items-start justify-between gap-2 py-2.5 px-1.5 rounded-lg ${
+                                  invState.isApproaching ? 'bg-[#FFF3E6]/60' : ''
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#202A55] flex items-center gap-1.5 flex-wrap">
+                                    <span>
+                                      {inv.invoiceNumber} ({inv.levelAtGeneration})
                                     </span>
+                                    <span className={`text-[11px] font-bold ${invState.toneClass}`}>
+                                      · {invState.label}
+                                      {invState.isApproaching && daysLeft >= 0 ? ` (${daysLeft} j)` : ''}
+                                    </span>
+                                  </p>
+                                  <p className="text-[#525B76] tabular-nums mt-0.5">
+                                    Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)} · Créée le{' '}
+                                    {formatDateFr(inv.generatedDate)}
+                                  </p>
+                                </div>
+                                <div className="text-right tabular-nums shrink-0">
+                                  <p className="font-bold text-[#202A55]">{formatFCFA(inv.amountDue)}</p>
+                                  {invState.isPartial && (
+                                    <p className="text-[11px] text-[#0C7516] font-semibold">
+                                      Payé : {formatFCFA(inv.amountPaid)}
+                                    </p>
                                   )}
-                                </p>
-                                <p className="text-[#525B76] tabular-nums">
-                                  Cycle {formatDateFr(inv.cycleStartDate)} → {formatDateFr(inv.cycleEndDate)} · Créée le{' '}
-                                  {formatDateFr(inv.generatedDate)}
-                                </p>
+                                  <p
+                                    className={
+                                      inv.remainingAmount > 0 && inv.status !== 'annulee'
+                                        ? invState.isLate
+                                          ? 'text-[#A8201A] font-semibold'
+                                          : 'text-[#B84A00] font-semibold'
+                                        : 'text-[#0C7516]'
+                                    }
+                                  >
+                                    Reste : {formatFCFA(inv.remainingAmount)}
+                                  </p>
+                                </div>
                               </div>
-                              <div className="text-right tabular-nums shrink-0">
-                                <p className="font-bold text-[#202A55]">{formatFCFA(inv.amountDue)}</p>
-                                <p
-                                  className={
-                                    inv.remainingAmount > 0 ? 'text-[#B84A00] font-semibold' : 'text-[#0C7516]'
-                                  }
-                                >
-                                  Reste : {formatFCFA(inv.remainingAmount)}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                      </div>
                     </div>
 
-                    <p className="font-semibold text-[#202A55] pt-2">Paiements enregistrés</p>
-                    <div className="divide-y divide-[#202A55]/10 max-h-40 overflow-y-auto">
-                      {payments
-                        .filter((p) => p.studentId === selectedStudent.id)
-                        .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
-                        .map((p) => (
-                          <div key={p.id} className="flex items-center justify-between py-2 px-1">
-                            <div>
-                              <p className="font-mono font-semibold text-[#202A55]">{p.receiptNumber}</p>
-                              <p className="text-[#525B76]">
-                                {formatDateFr(p.paymentDate)} ·{' '}
-                                {p.paymentType === 'complementaire' ? 'Complément' : 'Initial'}
-                                {p.pendingServer ? ' · En attente serveur' : ''}
-                              </p>
+                    <div className="border-t border-[#DFE0E1]/70 pt-3 space-y-1.5">
+                      <p className="font-semibold text-[#202A55]">
+                        Paiements enregistrés ({payments.filter((p) => p.studentId === selectedStudent.id).length})
+                      </p>
+                      <div className="divide-y divide-[#DFE0E1]/70">
+                        {payments
+                          .filter((p) => p.studentId === selectedStudent.id)
+                          .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate))
+                          .map((p) => (
+                            <div key={p.id} className="flex items-center justify-between gap-2 py-2.5 px-1">
+                              <div className="min-w-0">
+                                <p className="font-mono font-semibold text-[#202A55]">{p.receiptNumber}</p>
+                                <p className="text-[#525B76]">
+                                  {formatDateFr(p.paymentDate)} ·{' '}
+                                  {p.paymentType === 'complementaire' ? 'Complément' : 'Initial'}
+                                  {p.pendingServer ? ' · En attente serveur' : ''}
+                                </p>
+                              </div>
+                              <span className="font-bold text-[#0C7516] tabular-nums shrink-0">
+                                {formatFCFA(p.amountCashReceived)}
+                              </span>
                             </div>
-                            <span className="font-bold text-[#0C7516] tabular-nums">
-                              {formatFCFA(p.amountCashReceived)}
-                            </span>
-                          </div>
-                        ))}
+                          ))}
+                      </div>
                     </div>
 
                     {/* Promesses de paiement */}
@@ -2032,15 +2141,15 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         </p>
                       )}
                       {studentPromises.length > 0 && (
-                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                        <div className="divide-y divide-[#DFE0E1]/70">
                           {studentPromises.map((pr) => {
                             const effStatus = getEffectivePromiseStatus(pr, today);
                             const histList = paymentPromiseHistory.filter((h) => h.promiseId === pr.id);
                             const isEditingThis = editingPromiseId === pr.id;
                             const isHistOpen = openPromHistoryId === pr.id;
                             return (
-                              <div key={pr.id} className="cs-inset px-3 py-2 space-y-1.5">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div key={pr.id} className="py-3 space-y-2">
+                                <div className="flex flex-col gap-2">
                                   <div>
                                     <span className="font-bold text-[#202A55] tabular-nums">
                                       {formatDateFr(pr.promisedDate)} · {formatFCFA(pr.promisedAmount)}
@@ -2060,14 +2169,14 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                     </span>
                                     {pr.note && <p className="text-[#525B76] mt-0.5">{pr.note}</p>}
                                   </div>
-                                  <div className="flex flex-wrap gap-1">
+                                  <div className="flex flex-wrap gap-1.5">
                                     {(effStatus === 'a_venir' || effStatus === 'echue') && (
                                       <>
                                         <button
                                           type="button"
                                           disabled={promSaving}
                                           onClick={() => handleUpdateStudentPromiseStatus(pr.id, 'respectee')}
-                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-[#0C7516]"
+                                          className="cs-btn-secondary min-h-[44px] px-3 text-xs text-[#0C7516]"
                                         >
                                           Respectée
                                         </button>
@@ -2083,7 +2192,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                               setEditPromNote(pr.note || '');
                                             }
                                           }}
-                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px]"
+                                          className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                                         >
                                           Reporter
                                         </button>
@@ -2091,7 +2200,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                           type="button"
                                           disabled={promSaving}
                                           onClick={() => handleUpdateStudentPromiseStatus(pr.id, 'annulee')}
-                                          className="cs-btn-secondary min-h-[32px] px-2 text-[11px] text-rose-700"
+                                          className="cs-btn-secondary min-h-[44px] px-3 text-xs text-rose-700"
                                         >
                                           Annuler
                                         </button>
@@ -2101,7 +2210,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => setOpenPromHistoryId(isHistOpen ? null : pr.id)}
-                                        className="cs-btn-secondary min-h-[32px] px-2 text-[11px]"
+                                        className="cs-btn-secondary min-h-[44px] px-3 text-xs"
                                       >
                                         Historique ({histList.length})
                                       </button>
@@ -2109,38 +2218,38 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                   </div>
                                 </div>
                                 {isEditingThis && (
-                                  <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-[#DFE0E1]">
+                                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#DFE0E1]/70">
                                     <input
                                       type="number"
                                       min={1}
                                       value={editPromAmount || ''}
                                       onChange={(e) => setEditPromAmount(Number(e.target.value))}
-                                      className="cs-input min-h-[36px] px-2 text-xs tabular-nums"
+                                      className="cs-input min-h-[44px] px-3 text-xs tabular-nums"
                                     />
                                     <input
                                       type="date"
                                       value={editPromDate}
                                       onChange={(e) => setEditPromDate(e.target.value)}
-                                      className="cs-input min-h-[36px] px-2 text-xs"
+                                      className="cs-input min-h-[44px] px-3 text-xs"
                                     />
                                     <input
                                       value={editPromNote}
                                       onChange={(e) => setEditPromNote(e.target.value)}
                                       placeholder="Note"
-                                      className="cs-input col-span-2 min-h-[36px] px-2 text-xs"
+                                      className="cs-input col-span-2 min-h-[44px] px-3 text-xs"
                                     />
                                     <button
                                       type="button"
                                       disabled={promSaving || editPromAmount < 1 || !editPromDate}
                                       onClick={() => handleSaveStudentRescheduledPromise(pr.id)}
-                                      className="cs-btn-primary col-span-2 min-h-[36px] px-2 text-xs"
+                                      className="cs-btn-primary col-span-2 min-h-[44px] px-3 text-xs"
                                     >
                                       Valider le report
                                     </button>
                                   </div>
                                 )}
                                 {isHistOpen && histList.length > 0 && (
-                                  <div className="pt-1.5 border-t border-[#DFE0E1] space-y-1 text-[11px] text-[#525B76]">
+                                  <div className="pt-2 border-t border-[#DFE0E1]/70 space-y-1 text-[11px] text-[#525B76]">
                                     {histList.map((h) => (
                                       <div key={h.id}>
                                         <strong className="text-[#202A55]">{h.action}</strong> ·{' '}
@@ -2193,7 +2302,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           <select
                             value={discType}
                             onChange={(e) => setDiscType(e.target.value as DiscountType)}
-                            className="cs-input min-h-[40px] px-2.5 text-xs"
+                            className="cs-input min-h-[44px] px-3 text-xs"
                           >
                             <option value="pourcentage">Pourcentage (%)</option>
                             <option value="montant_fixe">Montant fixe (FCFA)</option>
@@ -2206,7 +2315,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             value={discValue || ''}
                             onChange={(e) => setDiscValue(Number(e.target.value))}
                             placeholder={discType === 'pourcentage' ? 'Ex. 20 (%)' : 'Ex. 2000 FCFA'}
-                            className="cs-input min-h-[40px] px-2.5 text-xs tabular-nums"
+                            className="cs-input min-h-[44px] px-3 text-xs tabular-nums"
                           />
                           <div className="col-span-2">
                             <label className="block text-[11px] font-medium text-[#525B76] mb-1">
@@ -2217,7 +2326,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                               required
                               value={discEffectiveDate}
                               onChange={(e) => setDiscEffectiveDate(e.target.value)}
-                              className="cs-input w-full min-h-[40px] px-2.5 text-xs"
+                              className="cs-input w-full min-h-[44px] px-3 text-xs"
                             />
                           </div>
                           <input
@@ -2225,13 +2334,13 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                             value={discReason}
                             onChange={(e) => setDiscReason(e.target.value)}
                             placeholder="Motif obligatoire (ex. Bourse sociale / Fratrie 3e enfant)"
-                            className="cs-input col-span-2 min-h-[40px] px-2.5 text-xs"
+                            className="cs-input col-span-2 min-h-[44px] px-3 text-xs"
                           />
                           <div className="col-span-2 flex flex-wrap gap-2">
                             <button
                               type="submit"
                               disabled={discSaving || discReason.trim().length < 3}
-                              className="cs-btn-primary flex-1 min-h-[40px] px-3 text-xs"
+                              className="cs-btn-primary flex-1 min-h-[44px] px-3 text-xs"
                             >
                               {discSaving
                                 ? 'Enregistrement...'
@@ -2244,7 +2353,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                                 type="button"
                                 disabled={discSaving || discReason.trim().length < 3}
                                 onClick={(e) => handleSaveStudentDiscountForm(e, false)}
-                                className="cs-btn-secondary min-h-[40px] px-3 text-xs text-rose-700"
+                                className="cs-btn-secondary min-h-[44px] px-3 text-xs text-rose-700"
                               >
                                 Désactiver
                               </button>
@@ -2275,9 +2384,9 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       )}
 
                       {discountHistList.length > 0 && (
-                        <div className="space-y-1 max-h-28 overflow-y-auto pt-1">
+                        <div className="divide-y divide-[#DFE0E1]/70 pt-1">
                           {discountHistList.map((h) => (
-                            <div key={h.id} className="cs-inset px-2.5 py-1.5 text-[11px] text-[#525B76]">
+                            <div key={h.id} className="py-2 text-[11px] text-[#525B76]">
                               <span className="font-semibold text-[#202A55]">{h.action}</span> ·{' '}
                               {h.discountType === 'pourcentage'
                                 ? `${h.newValue}%`
@@ -2333,10 +2442,10 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       </form>
                       {remFeedback && <p className="text-[11px] font-semibold text-[#0C7516]">{remFeedback}</p>}
                       {studentReminders.length > 0 && (
-                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        <div className="divide-y divide-[#DFE0E1]/70">
                           {studentReminders.map((r) => (
-                            <div key={r.id} className="cs-lavender-box px-3 py-2">
-                              <div className="flex justify-between font-semibold text-[#202A55]">
+                            <div key={r.id} className="py-2.5">
+                              <div className="flex flex-wrap justify-between gap-2 font-semibold text-[#202A55]">
                                 <span className="capitalize">
                                   {r.channel} · {r.kind.replace('_', ' ')}
                                 </span>
@@ -2353,7 +2462,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
               })()}
 
               {dossierTab === 'presences' && (
-                <div className="space-y-2 text-xs max-h-72 overflow-y-auto">
+                <div className="divide-y divide-[#DFE0E1]/70 text-xs">
                   {attendances
                     .filter((a) => a.studentId === selectedStudent.id)
                     .sort((a, b) => b.date.localeCompare(a.date))
@@ -2365,7 +2474,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                       return (
                         <div
                           key={a.id}
-                          className="flex items-center justify-between cs-inset px-3 py-2.5"
+                          className="flex items-center justify-between py-2.5"
                         >
                           <span className="flex items-center gap-1.5 tabular-nums text-[#202A55]">
                             <Calendar className="w-3.5 h-3.5 text-[#525B76]" />
@@ -2433,7 +2542,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                         description="L’historique complet (inscription, échéances, paiements, présences et relances) apparaît ici."
                       />
                     ) : (
-                      <div className="space-y-2 max-h-96 overflow-y-auto pr-0.5">
+                      <div className="space-y-2">
                         {filteredEvents.map((ev) => (
                           <div
                             key={ev.id}
@@ -2504,270 +2613,326 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
           </>
         }
       >
-        <form id="student-form" onSubmit={handleSaveStudent} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Prénom *</label>
-                  <input
-                    required
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Nom *</label>
-                  <input
-                    required
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Niveau *</label>
-                  <select
-                    value={level}
-                    onChange={(e) => {
-                      const nextLevel = e.target.value as AcademicLevel;
-                      setLevel(nextLevel);
-                      const curGrp = groups.find((g) => g.id === groupId && !g.isArchived);
-                      if (!curGrp || !curGrp.levels.includes(nextLevel)) {
-                        const firstCompat = groups.find(
-                          (g) => !g.isArchived && g.levels.includes(nextLevel)
-                        );
-                        setGroupId(firstCompat?.id || '');
-                      }
-                    }}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  >
-                    {ACADEMIC_LEVELS.map((l) => (
-                      <option key={l} value={l}>
-                        {l}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Groupe * (capacité max. 20 par défaut & niveau)
-                  </label>
-                  <select
-                    value={groupId}
-                    onChange={(e) => {
-                      setGroupId(e.target.value);
-                      setAllowLevelOverride(false);
-                      setAllowCapacityOverride(false);
-                      setOverrideReason('');
-                    }}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  >
-                    <option value="">Sélectionner un groupe...</option>
-                    {groups
-                      .filter((g) => !g.isArchived)
-                      .map((g) => {
-                        const compatible = g.levels.includes(level);
-                        const occ = activeCountByGroup.get(g.id) || 0;
-                        const cap = getEffectiveGroupCapacity(g);
-                        const full =
-                          selectedWillOccupySeat &&
-                          !(
-                            editingStudent &&
-                            editingStudent.groupId === g.id &&
-                            studentOccupiesGroupSeat(editingStudent.status)
-                          ) &&
-                          occ >= cap;
-                        const disabledForStaff = !isOwner && (!compatible || full);
-                        return (
-                          <option key={g.id} value={g.id} disabled={disabledForStaff}>
-                            {g.code} — {g.name} ({occ}/{cap}) · {g.levels.join(', ')}
-                            {!compatible ? ' — Niveau incompatible' : ''}
-                            {full ? ' — Complet' : ''}
-                          </option>
-                        );
-                      })}
-                  </select>
-                </div>
-                {(selectedLevelIncompatible || selectedCapacityReached) && (
-                  <div className="sm:col-span-2 rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3.5 space-y-2.5 text-xs">
-                    <p className="font-bold text-[#202A55]">
-                      Contrôle de placement déclenché :
-                      {selectedLevelIncompatible ? ` le niveau ${level} ne correspond pas au groupe ${selectedFormGroup?.code}.` : ''}
-                      {selectedCapacityReached
-                        ? ` capacité maximale atteinte (${selectedGroupCount}/${selectedGroupCapacity}).`
-                        : ''}
-                    </p>
-                    {!isOwner ? (
-                      <p className="text-rose-700 font-semibold">
-                        Action bloquée : le 21e élève ou un changement hors niveau nécessite une dérogation motivée réservée au propriétaire du centre.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {selectedLevelIncompatible && (
-                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
-                            <input
-                              type="checkbox"
-                              checked={allowLevelOverride}
-                              onChange={(e) => setAllowLevelOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#202A55]"
-                            />
-                            Dérogation niveau (propriétaire) — autoriser {level} dans {selectedFormGroup?.code}
-                          </label>
-                        )}
-                        {selectedCapacityReached && (
-                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
-                            <input
-                              type="checkbox"
-                              checked={allowCapacityOverride}
-                              onChange={(e) => setAllowCapacityOverride(e.target.checked)}
-                              className="w-4 h-4 accent-[#202A55]"
-                            />
-                            Dérogation capacité (propriétaire) — autoriser au-delà de {selectedGroupCapacity} élèves
-                          </label>
-                        )}
-                        {(allowLevelOverride || allowCapacityOverride) && (
-                          <div>
-                            <label className="block font-semibold text-[#202A55] mb-1">
-                              Motif obligatoire de la dérogation (journalisé) *
-                            </label>
-                            <input
-                              required
-                              minLength={3}
-                              maxLength={240}
-                              value={overrideReason}
-                              onChange={(e) => setOverrideReason(e.target.value)}
-                              placeholder="Ex. Rattrapage ponctuel autorisé par la direction"
-                              className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#202A55]"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Statut</label>
-                  <select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as StudentStatus)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  >
-                    <option value="preinscrit">Préinscrit</option>
-                    <option value="inscrit">Inscrit</option>
-                    <option value="actif">Actif</option>
-                    <option value="en_pause">En pause</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Date de début des cours (ancrage cycle) *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={courseStartDate}
-                    onChange={(e) => setCourseStartDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Date d’inscription
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={enrollmentDate}
-                    onChange={(e) => setEnrollmentDate(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Quartier</label>
-                  <input
-                    value={neighborhood}
-                    onChange={(e) => setNeighborhood(e.target.value)}
-                    placeholder="Ex. Cocody Angré"
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Nom du tuteur / parent *
-                  </label>
-                  <input
-                    required
-                    value={guardianName}
-                    onChange={(e) => setGuardianName(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Téléphone tuteur *
-                  </label>
-                  <input
-                    required
-                    type="tel"
-                    value={guardianPhone}
-                    onChange={(e) => setGuardianPhone(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Lien tuteur</label>
-                  <input
-                    value={guardianRelation}
-                    onChange={(e) => setGuardianRelation(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Téléphone élève</label>
-                  <input
-                    type="tel"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    className="cs-input w-full min-h-[44px] px-3 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                    Code famille / fratrie (optionnel — détection automatique aussi par téléphone tuteur)
-                  </label>
-                  <input
-                    value={familyCode}
-                    onChange={(e) => setFamilyCode(e.target.value.toUpperCase())}
-                    placeholder="Ex. FAM-KOUAME"
-                    className="cs-input w-full min-h-[44px] px-3 text-sm uppercase font-mono"
-                  />
-                </div>
-                {editingStudent && groupId !== editingStudent.groupId && (
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-[#202A55] mb-1">
-                      Motif du changement de groupe
-                    </label>
-                    <input
-                      value={transferReason}
-                      onChange={(e) => setTransferReason(e.target.value)}
-                      placeholder="Ex. Adaptation d’horaire ou progression"
-                      className="cs-input w-full min-h-[44px] px-3 text-sm"
-                    />
-                  </div>
-                )}
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[#202A55] mb-1">Notes</label>
-                  <textarea
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    className="cs-input w-full p-3 text-sm"
-                  />
-                </div>
+        <form id="student-form" onSubmit={handleSaveStudent} className="space-y-5">
+          {/* 1. Identité de l’élève */}
+          <fieldset className="space-y-3">
+            <legend className="text-[11px] font-bold uppercase tracking-wider text-[#525B76]">
+              1. Identité de l’élève
+            </legend>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">Prénom *</label>
+                <input
+                  required
+                  value={firstName}
+                  onChange={(e) => setFirstName(e.target.value)}
+                  placeholder="Ex. Aya"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">Nom *</label>
+                <input
+                  required
+                  value={lastName}
+                  onChange={(e) => setLastName(e.target.value)}
+                  placeholder="Ex. Kouamé"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">Niveau *</label>
+                <select
+                  value={level}
+                  onChange={(e) => {
+                    const nextLevel = e.target.value as AcademicLevel;
+                    setLevel(nextLevel);
+                    const curGrp = groups.find((g) => g.id === groupId && !g.isArchived);
+                    if (!curGrp || !curGrp.levels.includes(nextLevel)) {
+                      const firstCompat = groups.find(
+                        (g) => !g.isArchived && g.levels.includes(nextLevel)
+                      );
+                      setGroupId(firstCompat?.id || '');
+                    }
+                  }}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                >
+                  {ACADEMIC_LEVELS.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">Statut</label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as StudentStatus)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                >
+                  <option value="preinscrit">Préinscrit</option>
+                  <option value="inscrit">Inscrit</option>
+                  <option value="actif">Actif</option>
+                  <option value="en_pause">En pause</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Quartier
+                </label>
+                <input
+                  value={neighborhood}
+                  onChange={(e) => setNeighborhood(e.target.value)}
+                  placeholder="Ex. Cocody Angré"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Téléphone élève
+                </label>
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="Optionnel"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
+              </div>
+            </div>
+          </fieldset>
+
+          {/* 2. Affectation & calendrier */}
+          <fieldset className="pt-4 border-t border-[#DFE0E1]/80 space-y-3">
+            <legend className="text-[11px] font-bold uppercase tracking-wider text-[#525B76]">
+              2. Affectation & calendrier
+            </legend>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">Groupe *</label>
+                <select
+                  value={groupId}
+                  onChange={(e) => {
+                    setGroupId(e.target.value);
+                    setAllowLevelOverride(false);
+                    setAllowCapacityOverride(false);
+                    setOverrideReason('');
+                  }}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                >
+                  <option value="">Sélectionner un groupe...</option>
+                  {groups
+                    .filter((g) => !g.isArchived)
+                    .map((g) => {
+                      const compatible = g.levels.includes(level);
+                      const occ = activeCountByGroup.get(g.id) || 0;
+                      const cap = getEffectiveGroupCapacity(g);
+                      const full =
+                        selectedWillOccupySeat &&
+                        !(
+                          editingStudent &&
+                          editingStudent.groupId === g.id &&
+                          studentOccupiesGroupSeat(editingStudent.status)
+                        ) &&
+                        occ >= cap;
+                      const disabledForStaff = !isOwner && (!compatible || full);
+                      return (
+                        <option key={g.id} value={g.id} disabled={disabledForStaff}>
+                          {g.code} — {g.name} ({occ}/{cap})
+                          {!compatible ? ' · Hors niveau' : ''}
+                          {full ? ' · Complet' : ''}
+                        </option>
+                      );
+                    })}
+                </select>
+                <p className="mt-1 text-[11px] text-[#525B76] leading-snug tabular-nums">
+                  {selectedFormGroup
+                    ? `${selectedFormGroup.startTime.replace(':', 'h')}–${selectedFormGroup.endTime.replace(':', 'h')}${
+                        selectedFormGroup.room ? ` · ${selectedFormGroup.room}` : ''
+                      } · Niveaux : ${selectedFormGroup.levels.join(', ')}`
+                    : 'Capacité max. 20 par défaut · filtré selon le niveau choisi.'}
+                </p>
               </div>
 
-              {formError && <BannerAlert tone="danger">{formError}</BannerAlert>}
-            </form>
+              {(selectedLevelIncompatible || selectedCapacityReached) && (
+                <div className="sm:col-span-2 rounded-xl border border-[#F47214]/55 bg-[#F47214]/12 p-3.5 space-y-2.5 text-xs">
+                  <p className="font-bold text-[#202A55]">
+                    Contrôle de placement déclenché :
+                    {selectedLevelIncompatible ? ` le niveau ${level} ne correspond pas au groupe ${selectedFormGroup?.code}.` : ''}
+                    {selectedCapacityReached
+                      ? ` capacité maximale atteinte (${selectedGroupCount}/${selectedGroupCapacity}).`
+                      : ''}
+                  </p>
+                  {!isOwner ? (
+                    <p className="text-rose-700 font-semibold">
+                      Action bloquée : le 21e élève ou un changement hors niveau nécessite une dérogation motivée réservée au propriétaire du centre.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedLevelIncompatible && (
+                        <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            checked={allowLevelOverride}
+                            onChange={(e) => setAllowLevelOverride(e.target.checked)}
+                            className="w-4 h-4 accent-[#202A55]"
+                          />
+                          Dérogation niveau (propriétaire) — autoriser {level} dans {selectedFormGroup?.code}
+                        </label>
+                      )}
+                      {selectedCapacityReached && (
+                        <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[44px]">
+                          <input
+                            type="checkbox"
+                            checked={allowCapacityOverride}
+                            onChange={(e) => setAllowCapacityOverride(e.target.checked)}
+                            className="w-4 h-4 accent-[#202A55]"
+                          />
+                          Dérogation capacité (propriétaire) — autoriser au-delà de {selectedGroupCapacity} élèves
+                        </label>
+                      )}
+                      {(allowLevelOverride || allowCapacityOverride) && (
+                        <div>
+                          <label className="block font-semibold text-[#202A55] mb-1">
+                            Motif obligatoire de la dérogation (journalisé) *
+                          </label>
+                          <input
+                            required
+                            minLength={3}
+                            maxLength={240}
+                            value={overrideReason}
+                            onChange={(e) => setOverrideReason(e.target.value)}
+                            placeholder="Ex. Rattrapage ponctuel autorisé par la direction"
+                            className="cs-input w-full min-h-[44px] bg-white px-3 text-xs text-[#202A55]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Date de début des cours *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={courseStartDate}
+                  onChange={(e) => setCourseStartDate(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
+                <p className="mt-1 text-[11px] text-[#525B76]">
+                  Sert d’ancrage au cycle de facturation.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Date d’inscription
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={enrollmentDate}
+                  onChange={(e) => setEnrollmentDate(e.target.value)}
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
+              </div>
+
+              {editingStudent && groupId !== editingStudent.groupId && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                    Motif du changement de groupe
+                  </label>
+                  <input
+                    value={transferReason}
+                    onChange={(e) => setTransferReason(e.target.value)}
+                    placeholder="Ex. Adaptation d’horaire ou progression"
+                    className="cs-input w-full min-h-[44px] px-3 text-sm"
+                  />
+                </div>
+              )}
+            </div>
+          </fieldset>
+
+          {/* 3. Tuteur / Parent */}
+          <fieldset className="pt-4 border-t border-[#DFE0E1]/80 space-y-3">
+            <legend className="text-[11px] font-bold uppercase tracking-wider text-[#525B76]">
+              3. Tuteur / Parent
+            </legend>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Nom du tuteur *
+                </label>
+                <input
+                  required
+                  value={guardianName}
+                  onChange={(e) => setGuardianName(e.target.value)}
+                  placeholder="Ex. Mme Kouamé"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Téléphone tuteur *
+                </label>
+                <input
+                  required
+                  type="tel"
+                  value={guardianPhone}
+                  onChange={(e) => setGuardianPhone(e.target.value)}
+                  placeholder="Ex. 07 00 00 00 00"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Lien de parenté
+                </label>
+                <input
+                  value={guardianRelation}
+                  onChange={(e) => setGuardianRelation(e.target.value)}
+                  placeholder="Parent, Oncle, Tante..."
+                  className="cs-input w-full min-h-[44px] px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[#202A55] mb-1">
+                  Code famille / fratrie
+                </label>
+                <input
+                  value={familyCode}
+                  onChange={(e) => setFamilyCode(e.target.value.toUpperCase())}
+                  placeholder="Ex. FAM-KOUAME"
+                  className="cs-input w-full min-h-[44px] px-3 text-sm uppercase font-mono"
+                />
+                <p className="mt-1 text-[11px] text-[#525B76]">
+                  Optionnel · détection auto aussi par téléphone tuteur.
+                </p>
+              </div>
+            </div>
+          </fieldset>
+
+          {/* 4. Notes */}
+          <fieldset className="pt-4 border-t border-[#DFE0E1]/80 space-y-2">
+            <legend className="text-[11px] font-bold uppercase tracking-wider text-[#525B76]">
+              4. Notes
+            </legend>
+            <textarea
+              aria-label="Notes sur l’élève"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Observations, besoins particuliers..."
+              className="cs-input w-full p-3 text-sm"
+            />
+          </fieldset>
+
+          {formError && <BannerAlert tone="danger">{formError}</BannerAlert>}
+        </form>
       </ModalShell>
 
       {/* Departure Modal */}
@@ -2955,7 +3120,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                     ) : (
                       <div className="space-y-2">
                         {levelIncompatible && (
-                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2.5 font-semibold text-[#202A55] cursor-pointer min-h-[44px]">
                             <input
                               type="checkbox"
                               checked={reactivateLevelOverride}
@@ -2967,7 +3132,7 @@ export const StudentsView: React.FC<StudentsViewProps> = ({
                           </label>
                         )}
                         {capacityReached && (
-                          <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
+                          <label className="flex items-center gap-2.5 font-semibold text-[#202A55] cursor-pointer min-h-[44px]">
                             <input
                               type="checkbox"
                               checked={reactivateCapacityOverride}

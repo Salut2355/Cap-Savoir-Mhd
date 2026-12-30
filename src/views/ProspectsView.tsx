@@ -49,12 +49,14 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
 
   const today = getCurrentAbidjanDate();
   const [stageFilter, setStageFilter] = useState<ProspectStage | 'ALL'>('ALL');
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
   useEffect(() => {
     if (!preset) return;
     setStageFilter(preset.stageFilter || 'ALL');
+    setOnlyOverdue(false);
     setHighlightedId(preset.highlightProspectId || null);
     onConsumePreset?.();
   }, [preset?.nonce]);
@@ -154,11 +156,58 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
     return counts;
   }, [prospects]);
 
+  const pipelineSummary = useMemo(() => {
+    let overdue = 0;
+    let active = 0;
+    let converted = 0;
+    let closed = 0;
+    for (const p of prospects) {
+      if (p.stage === 'converti') {
+        converted += 1;
+      } else if (isAbandonedProspectStage(p.stage)) {
+        closed += 1;
+      } else {
+        active += 1;
+        if (p.nextFollowUpDate && p.nextFollowUpDate <= today) {
+          overdue += 1;
+        }
+      }
+    }
+    const inProgress = Math.max(0, active - overdue);
+    const totalForBar = Math.max(overdue + inProgress + converted, 1);
+    const overduePct = (overdue / totalForBar) * 100;
+    const inProgressPct = (inProgress / totalForBar) * 100;
+    const convertedPct = (converted / totalForBar) * 100;
+    const conversionRate =
+      prospects.length > 0 ? Math.round((converted / prospects.length) * 100) : 0;
+    return {
+      overdue,
+      active,
+      inProgress,
+      converted,
+      closed,
+      overduePct,
+      inProgressPct,
+      convertedPct,
+      conversionRate,
+    };
+  }, [prospects, today]);
+
   const filtered = useMemo(() => {
     return prospects
-      .filter((p) => (stageFilter === 'ALL' ? true : p.stage === stageFilter))
+      .filter((p) => {
+        if (onlyOverdue) {
+          return (
+            Boolean(p.nextFollowUpDate) &&
+            p.nextFollowUpDate! <= today &&
+            p.stage !== 'converti' &&
+            !isAbandonedProspectStage(p.stage)
+          );
+        }
+        return stageFilter === 'ALL' ? true : p.stage === stageFilter;
+      })
       .sort((a, b) => (a.nextFollowUpDate || '9999').localeCompare(b.nextFollowUpDate || '9999'));
-  }, [prospects, stageFilter]);
+  }, [prospects, stageFilter, onlyOverdue, today]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -301,18 +350,11 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* 1. En-tête épuré — action desktop alignée à droite */}
       <PageHeader
         title="Prospects"
-        subtitle={`${
-          prospects.filter(
-            (p) =>
-              p.nextFollowUpDate &&
-              p.nextFollowUpDate <= today &&
-              p.stage !== 'converti' &&
-              !isAbandonedProspectStage(p.stage)
-          ).length
-        } à rappeler · ${prospects.length} au total`}
+        subtitle="Suivi des demandes, relances et conversions"
         actions={
           <button
             type="button"
@@ -320,13 +362,110 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
               setError(null);
               setShowCreate(true);
             }}
-            className="cs-btn-cta min-h-[44px] px-5 text-sm"
+            className="cs-btn-cta min-h-[44px] sm:min-h-[40px] px-4 sm:px-5 text-sm sm:text-xs w-full sm:w-auto"
           >
             <Plus className="w-4 h-4" />
-            Nouveau
+            Nouveau prospect
           </button>
         }
       />
+
+      {/* 2. Point focal unique bleu nuit : Pipeline & relances */}
+      <section className="rounded-2xl bg-[#202A55] text-white overflow-hidden shadow-[0_4px_14px_rgba(32,42,85,0.16)]">
+        <div className="px-5 pt-5 pb-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-white/95 leading-tight">
+              Pipeline · {prospects.length} prospect{prospects.length > 1 ? 's' : ''}
+            </h2>
+            <span className="text-xs text-white/70 tabular-nums">
+              {pipelineSummary.conversionRate} % convertis
+            </span>
+          </div>
+
+          <div>
+            <p className="text-[28px] sm:text-[34px] font-extrabold tracking-tight text-white tabular-nums leading-[1.08]">
+              {pipelineSummary.overdue > 0
+                ? `${pipelineSummary.overdue} à relancer`
+                : 'Relances à jour'}
+            </p>
+            <p className="text-xs text-white/70 mt-1 tabular-nums">
+              {pipelineSummary.active} actif{pipelineSummary.active > 1 ? 's' : ''}
+              <span aria-hidden="true"> · </span>
+              {pipelineSummary.converted} converti{pipelineSummary.converted > 1 ? 's' : ''}
+              {pipelineSummary.closed > 0
+                ? ` · ${pipelineSummary.closed} clôturé${pipelineSummary.closed > 1 ? 's' : ''}`
+                : ''}
+            </p>
+          </div>
+
+          {/* Barre segmentée 3 états */}
+          <div
+            className="h-4 w-full rounded-full bg-white/12 overflow-hidden flex"
+            role="img"
+            aria-label={`Pipeline : ${pipelineSummary.overdue} à relancer, ${pipelineSummary.inProgress} en cours, ${pipelineSummary.converted} convertis`}
+          >
+            {pipelineSummary.overduePct > 0 && (
+              <div
+                className="h-full bg-[#F59E0B] transition-all duration-200"
+                style={{ width: `${pipelineSummary.overduePct}%` }}
+              />
+            )}
+            {pipelineSummary.inProgressPct > 0 && (
+              <div
+                className="h-full bg-[#93C5FD] transition-all duration-200"
+                style={{ width: `${pipelineSummary.inProgressPct}%` }}
+              />
+            )}
+            {pipelineSummary.convertedPct > 0 && (
+              <div
+                className="h-full bg-[#34D399] transition-all duration-200"
+                style={{ width: `${pipelineSummary.convertedPct}%` }}
+              />
+            )}
+          </div>
+
+          {/* 3 colonnes uniques */}
+          <div className="grid grid-cols-3 divide-x divide-white/12 pt-1">
+            <div className="pr-2 sm:pr-4 min-w-0">
+              <p className="text-[11px] text-white/70">À relancer</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#FCD34D] tabular-nums mt-0.5">
+                {pipelineSummary.overdue}
+              </p>
+            </div>
+            <div className="px-2 sm:px-4 min-w-0">
+              <p className="text-[11px] text-white/70">En cours</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#BFDBFE] tabular-nums mt-0.5">
+                {pipelineSummary.inProgress}
+              </p>
+            </div>
+            <div className="pl-2 sm:pl-4 min-w-0">
+              <p className="text-[11px] text-white/70">Convertis</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#6EE7B7] tabular-nums mt-0.5">
+                {pipelineSummary.converted}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (pipelineSummary.overdue > 0) {
+              setOnlyOverdue((v) => !v);
+            } else {
+              setError(null);
+              setShowCreate(true);
+            }
+          }}
+          className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+        >
+          {pipelineSummary.overdue > 0
+            ? onlyOverdue
+              ? 'Afficher tous les prospects'
+              : `Voir uniquement les ${pipelineSummary.overdue} à relancer`
+            : 'Ajouter un nouveau prospect'}
+        </button>
+      </section>
 
       {actionMsg && (
         <BannerAlert
@@ -337,9 +476,13 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
         </BannerAlert>
       )}
 
+      {/* 3. Filtres par étape */}
       <UnderlineTabs
-        value={stageFilter}
-        onChange={setStageFilter}
+        value={onlyOverdue ? ('ALL' as ProspectStage | 'ALL') : stageFilter}
+        onChange={(next) => {
+          setOnlyOverdue(false);
+          setStageFilter(next);
+        }}
         tabs={[
           { id: 'ALL', label: `Tous (${prospects.length})` },
           ...STAGE_KEYS.map((st) => ({
@@ -349,22 +492,38 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
         ]}
       />
 
+      {/* 4. Cartes prospects aérées (sans boîtes imbriquées) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.length === 0 ? (
           <div className="md:col-span-2 cs-panel">
             <EmptyState
               icon={<PhoneCall className="w-5 h-5" />}
-              title="Aucun prospect dans cette étape"
+              title={onlyOverdue ? 'Aucune relance en retard' : 'Aucun prospect dans cette étape'}
               action={
-                stageFilter !== 'ALL' ? (
+                stageFilter !== 'ALL' || onlyOverdue ? (
                   <button
                     type="button"
-                    onClick={() => setStageFilter('ALL')}
+                    onClick={() => {
+                      setOnlyOverdue(false);
+                      setStageFilter('ALL');
+                    }}
                     className="cs-btn-secondary min-h-[44px] px-4 text-xs"
                   >
                     Afficher tous les prospects
                   </button>
-                ) : undefined
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setShowCreate(true);
+                    }}
+                    className="cs-btn-cta min-h-[44px] px-4 text-xs"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Nouveau prospect
+                  </button>
+                )
               }
             />
           </div>
@@ -383,10 +542,10 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
             );
             const initials = `${(p.firstName || '').charAt(0).toUpperCase()}${(p.lastName || '').charAt(0).toUpperCase()}` || 'PR';
             return (
-              <div
+              <article
                 key={p.id}
-                className={`cs-panel p-5 space-y-3 flex flex-col justify-between transition ${
-                  highlightedId === p.id ? 'ring-2 ring-[#F47214] bg-[#F0F4FD]/40' : ''
+                className={`cs-panel p-4 sm:p-5 space-y-3.5 flex flex-col justify-between transition ${
+                  highlightedId === p.id ? 'ring-2 ring-[#F47214] border-[#F47214]' : ''
                 }`}
               >
                 <div className="space-y-3">
@@ -396,16 +555,19 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                         {initials}
                       </div>
                       <div className="min-w-0">
-                        <h3 className="text-base font-extrabold text-[#202A55] truncate">
+                        <h3 className="text-base font-extrabold text-[#202A55] break-words leading-snug">
                           {p.firstName} {p.lastName}
                         </h3>
                         <p className="text-xs text-[#525B76] mt-0.5 tabular-nums">
                           {p.targetLevel} · {p.phone} {p.neighborhood ? `· ${p.neighborhood}` : ''}
                         </p>
-                        <p className="text-[11px] text-[#525B76]/75 mt-0.5">Source : {p.acquisitionChannel}</p>
+                        <p className="text-[11px] text-[#525B76] mt-0.5">
+                          Source : {p.acquisitionChannel}
+                        </p>
                       </div>
                     </div>
                     <select
+                      aria-label={`Étape de ${p.firstName} ${p.lastName}`}
                       value={p.stage}
                       disabled={p.stage === 'converti'}
                       onChange={(e) => {
@@ -436,36 +598,34 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                   </div>
 
                   {isAbandonedProspectStage(p.stage) && (
-                    <div className="cs-inset px-3 py-2.5 text-xs text-[#525B76]">
+                    <p className="pt-2.5 border-t border-[#DFE0E1]/70 text-xs text-[#525B76]">
                       <span className="font-semibold text-[#202A55]">Motif d’abandon :</span>{' '}
                       {p.lossReason || 'Archive historique sans motif'}
-                    </div>
+                    </p>
                   )}
 
                   {p.nextFollowUpDate && p.stage !== 'converti' && !isAbandonedProspectStage(p.stage) && (
-                    <div
-                      className={`rounded-xl px-3 py-2 text-xs flex items-center justify-between gap-2 tabular-nums ${
-                        isOverdue
-                          ? 'bg-[#F47214]/14 border border-[#F47214]/45 text-[#202A55] font-bold'
-                          : 'cs-inset text-[#525B76]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <Calendar className={`w-3.5 h-3.5 ${isOverdue ? 'text-[#B84A00]' : 'text-[#525B76]'}`} />
-                        Prochaine relance : {formatDateFr(p.nextFollowUpDate)}
+                    <div className="pt-2.5 border-t border-[#DFE0E1]/70 flex items-center justify-between gap-2 text-xs tabular-nums">
+                      <span
+                        className={`flex items-center gap-1.5 ${
+                          isOverdue ? 'text-[#B84A00] font-bold' : 'text-[#525B76]'
+                        }`}
+                      >
+                        <Calendar className="w-3.5 h-3.5 shrink-0" />
+                        Relance : {formatDateFr(p.nextFollowUpDate)}
                       </span>
                       {isOverdue && (
-                        <span className="text-[#B84A00] font-extrabold">À relancer</span>
+                        <span className="text-[11px] font-extrabold text-[#B84A00]">À relancer</span>
                       )}
                     </div>
                   )}
 
                   {followUps.length > 0 && (
-                    <div className="cs-lavender-box p-3 text-xs space-y-1">
+                    <div className="pt-2.5 border-t border-[#DFE0E1]/70 text-xs space-y-0.5">
                       <p className="font-semibold text-[#202A55]">
-                        Dernière relance ({formatDateFr(followUps[0].contactDate)}) :
+                        Dernière relance · {formatDateFr(followUps[0].contactDate)}
                       </p>
-                      <p className="text-[#525B76]">{followUps[0].summary}</p>
+                      <p className="text-[#525B76] break-words">{followUps[0].summary}</p>
                     </div>
                   )}
                 </div>
@@ -536,7 +696,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                     </button>
                   </div>
                 )}
-              </div>
+              </article>
             );
           })
         )}
@@ -768,7 +928,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                 key={preset}
                 type="button"
                 onClick={() => setAbandonReason(preset)}
-                className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                className={`min-h-[44px] rounded-xl border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                   abandonReason === preset
                     ? 'bg-[#202A55] text-white border-[#202A55]'
                     : 'bg-slate-50 text-[#202A55] border-[#DFE0E1] hover:bg-slate-100'
@@ -964,7 +1124,7 @@ export const ProspectsView: React.FC<ProspectsViewProps> = ({ preset, onConsumeP
                 <p className="font-bold text-[#202A55]">
                   Doublon potentiel détecté : {potentialDuplicate.firstName} {potentialDuplicate.lastName} ({potentialDuplicate.matricule}) existe déjà avec ce numéro tuteur.
                 </p>
-                <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[36px]">
+                <label className="flex items-center gap-2 font-semibold text-[#202A55] cursor-pointer min-h-[44px]">
                   <input
                     type="checkbox"
                     checked={confirmHomonym}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
   Calendar,
+  CalendarCheck,
   CalendarPlus,
   CalendarX2,
   ChevronDown,
@@ -22,13 +24,17 @@ import { useCapSavoir } from '../context/CapSavoirContext';
 import {
   addDaysToIsoDate,
   DAY_LABELS_FR,
+  DAY_SHORT_FR,
   formatDateFr,
   getCurrentAbidjanDate,
+  getDayOfWeekAbidjan,
 } from '../engine/abidjanDate';
 import {
   compute14DayPlanningWindow,
   formatGroupScheduleText,
   getDisplayedGroupOccupancy,
+  resolveScheduleForDate,
+  resolveSessionForGroupDate,
   studentOccupiesGroupSeat,
 } from '../engine/groupEngine';
 import {
@@ -95,6 +101,8 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
+  const tomorrow = useMemo(() => addDaysToIsoDate(today, 1), [today]);
+  const todayDow = useMemo(() => getDayOfWeekAbidjan(today), [today]);
   const window14 = useMemo(() => compute14DayPlanningWindow(today), [today]);
 
   const [subTab, setSubTab] = useState<GroupsSubTab>('groupes');
@@ -104,6 +112,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
   const [scheduleGroupFilter, setScheduleGroupFilter] = useState<string>('all');
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(false);
+  const [weeklyExpandedMobile, setWeeklyExpandedMobile] = useState<boolean>(false);
 
   useEffect(() => {
     if (!preset) return;
@@ -474,59 +483,362 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
       .sort((a, b) => b.effectiveFromDate.localeCompare(a.effectiveFromDate));
   }, [groupScheduleHistory, scheduleGroupFilter]);
 
+  const capacitySummary = useMemo(() => {
+    let normalOccupied = 0;
+    let nearFullOccupied = 0;
+    let fullOccupied = 0;
+    let fullGroupsCount = 0;
+    let overCapacityGroupsCount = 0;
+    let nearFullGroupsCount = 0;
+
+    for (const g of activeGroups) {
+      const count = studentCountByGroup.get(g.id) || 0;
+      const pct = g.capacity > 0 ? (count / g.capacity) * 100 : 0;
+      if (g.capacity > 0 && count >= g.capacity) {
+        fullGroupsCount += 1;
+        if (count > g.capacity) overCapacityGroupsCount += 1;
+        fullOccupied += count;
+      } else if (pct >= 90) {
+        nearFullGroupsCount += 1;
+        nearFullOccupied += count;
+      } else {
+        normalOccupied += count;
+      }
+    }
+
+    const availableSeats = Math.max(0, totalActiveCapacity - totalActiveOccupied);
+    const barDenom = Math.max(totalActiveCapacity, totalActiveOccupied, 1);
+    const normalBarPct = Math.min(100, (normalOccupied / barDenom) * 100);
+    const nearFullBarPct = Math.min(100 - normalBarPct, (nearFullOccupied / barDenom) * 100);
+    const fullBarPct = Math.min(
+      Math.max(0, 100 - normalBarPct - nearFullBarPct),
+      (fullOccupied / barDenom) * 100
+    );
+
+    const exceptionsInNext14 = sessionsInNext14.filter(
+      (s) => s.isCenterClosure || s.status === 'annulee' || s.status === 'reportee' || s.status === 'deplacee'
+    ).length;
+
+    return {
+      availableSeats,
+      fullGroupsCount,
+      overCapacityGroupsCount,
+      nearFullGroupsCount,
+      normalBarPct,
+      nearFullBarPct,
+      fullBarPct,
+      exceptionsInNext14,
+    };
+  }, [activeGroups, studentCountByGroup, totalActiveCapacity, totalActiveOccupied, sessionsInNext14]);
+
+  const todayCourseByGroup = useMemo(() => {
+    const map = new Map<
+      string,
+      { startTime: string; endTime: string; status: SessionStatus; room?: string }
+    >();
+    for (const g of activeGroups) {
+      const existing = resolveSessionForGroupDate(sessions, g.id, today);
+      if (existing) {
+        if (existing.status === 'annulee' || existing.status === 'reportee') continue;
+        map.set(g.id, {
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          status: existing.status,
+          room: existing.room || g.room,
+        });
+        continue;
+      }
+      const sched = resolveScheduleForDate(g, groupScheduleHistory, today);
+      if (sched.days.includes(todayDow)) {
+        map.set(g.id, {
+          startTime: sched.startTime,
+          endTime: sched.endTime,
+          status: 'prevue',
+          room: sched.room || g.room,
+        });
+      }
+    }
+    return map;
+  }, [activeGroups, sessions, groupScheduleHistory, today, todayDow]);
+
+  const weeklyScheduleByDay = useMemo(() => {
+    const orderedDays = [1, 2, 3, 4, 5, 6, 0];
+    return orderedDays.map((day) => {
+      const slots = activeGroups
+        .filter((g) => g.activeDays.includes(day))
+        .sort((a, b) => a.startTime.localeCompare(b.startTime) || a.code.localeCompare(b.code))
+        .map((g) => ({
+          group: g,
+          timeRange: `${g.startTime.replace(':', 'h')}–${g.endTime.replace(':', 'h')}`,
+        }));
+      return {
+        day,
+        label: DAY_LABELS_FR[day] || '',
+        shortLabel: DAY_SHORT_FR[day] || '',
+        isToday: day === todayDow,
+        slots,
+      };
+    });
+  }, [activeGroups, todayDow]);
+
+  const planningGroupsByDate = useMemo(() => {
+    const grouped: Array<{ date: string; heading: string; isToday: boolean; items: CourseSession[] }> = [];
+    const byDate = new Map<string, CourseSession[]>();
+    for (const s of filteredPlanningSessions) {
+      const list = byDate.get(s.date);
+      if (list) list.push(s);
+      else byDate.set(s.date, [s]);
+    }
+    for (const [date, items] of byDate.entries()) {
+      const dow = getDayOfWeekAbidjan(date);
+      const base = `${DAY_LABELS_FR[dow] || ''} ${formatDateFr(date)}`;
+      const heading =
+        date === today
+          ? `Aujourd’hui · ${base}`
+          : date === tomorrow
+            ? `Demain · ${base}`
+            : base;
+      grouped.push({ date, heading, isToday: date === today, items });
+    }
+    return grouped;
+  }, [filteredPlanningSessions, today, tomorrow]);
+
+  const closuresSummary = useMemo(() => {
+    const centerClosures = exceptionAndClosureSessions.filter((s) => s.isCenterClosure).length;
+    const sessionExceptions = exceptionAndClosureSessions.length - centerClosures;
+    return { centerClosures, sessionExceptions };
+  }, [exceptionAndClosureSessions]);
+
+  const openGroupPlanning = (groupId: string) => {
+    setPlanningGroupFilter(groupId);
+    setPlanningFilter('next14');
+    setSubTab('planning');
+  };
+
+  const openGroupHistory = (groupId: string) => {
+    setScheduleGroupFilter(groupId);
+    setSubTab('horaires');
+  };
+
+  const handleJumpToGroup = (groupId: string) => {
+    setSubTab('groupes');
+    setHighlightedGroupId(groupId);
+    setExpandedGroupId(groupId);
+  };
+
+  const activeGroupsCountLabel =
+    activeGroups.length === 0
+      ? 'Aucun groupe actif'
+      : `${activeGroups.length} groupe${activeGroups.length > 1 ? 's' : ''} actif${activeGroups.length > 1 ? 's' : ''}`;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* 1. En-tête épuré — actions desktop alignées à droite, zéro compteur répété */}
       <PageHeader
         title="Groupes"
-        subtitle={
-          activeGroups.length === 0
-            ? 'Aucun groupe actif'
-            : `${activeGroups.length} groupe${activeGroups.length > 1 ? 's' : ''} actif${activeGroups.length > 1 ? 's' : ''} · ${totalActiveOccupied} / ${totalActiveCapacity} places (${globalOccupancyPct} %)`
-        }
+        subtitle="Classes, horaires hebdomadaires, séances et fermetures"
         actions={
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={generatingPlanning}
+              onClick={handleGenerateWeekSessions}
+              className="cs-btn-secondary min-h-[40px] px-3.5 text-xs whitespace-nowrap"
+            >
+              <CalendarPlus className="w-4 h-4 shrink-0" />
+              {generatingPlanning ? 'Création...' : 'Créer séances'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setClosureEndDate('');
+                setClosureError(null);
+                setShowClosureModal(true);
+              }}
+              className="cs-btn-secondary min-h-[40px] px-3.5 text-xs whitespace-nowrap"
+            >
+              <CalendarX2 className="w-4 h-4 shrink-0" />
+              Fermeture
+            </button>
             <button
               type="button"
               onClick={openCreate}
-              className="cs-btn-cta min-h-[44px] px-5 text-sm w-full sm:w-auto"
+              className="cs-btn-cta min-h-[40px] px-4 text-xs"
             >
               <Plus className="w-4 h-4" />
               Nouveau groupe
             </button>
-            <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto">
-              <button
-                type="button"
-                disabled={generatingPlanning}
-                onClick={handleGenerateWeekSessions}
-                className="cs-btn-secondary min-h-[44px] px-3 text-xs whitespace-nowrap"
-              >
-                <CalendarPlus className="w-4 h-4 shrink-0" />
-                {generatingPlanning ? 'Création...' : 'Créer séances'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setClosureEndDate('');
-                  setClosureError(null);
-                  setShowClosureModal(true);
-                }}
-                className="cs-btn-secondary min-h-[44px] px-3 text-xs whitespace-nowrap"
-              >
-                <CalendarX2 className="w-4 h-4 shrink-0" />
-                Fermeture
-              </button>
-            </div>
           </div>
         }
       />
 
+      {/* 2. Point focal unique bleu nuit : Capacité globale & état du planning */}
+      <section className="rounded-2xl bg-[#202A55] text-white overflow-hidden shadow-[0_4px_14px_rgba(32,42,85,0.16)]">
+        <div className="px-5 pt-5 pb-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-white/95 leading-tight">
+                Capacité globale · {activeGroupsCountLabel}
+              </h2>
+              <p className="text-[11px] text-white/70 mt-0.5 tabular-nums">
+                {todayCourseByGroup.size > 0
+                  ? `${todayCourseByGroup.size} cours prévu${todayCourseByGroup.size > 1 ? 's' : ''} aujourd’hui (${formatDateFr(today)})`
+                  : `Aucun cours prévu aujourd’hui (${formatDateFr(today)})`}
+              </p>
+            </div>
+            {archivedGroupsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSubTab('groupes');
+                  setShowArchived((v) => !v);
+                }}
+                className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer transition-colors"
+              >
+                {showArchived
+                  ? `Masquer archivés (${archivedGroupsCount})`
+                  : `Archivés (${archivedGroupsCount})`}
+              </button>
+            )}
+          </div>
+
+          <div>
+            <p className="text-[28px] sm:text-[34px] font-extrabold tracking-tight text-white tabular-nums leading-[1.08] break-words">
+              {totalActiveOccupied} / {totalActiveCapacity}{' '}
+              <span className="text-lg sm:text-xl font-bold text-white/80">places</span>
+            </p>
+            <p className="text-xs text-white/70 mt-1 tabular-nums">
+              {globalOccupancyPct} % occupé
+              <span aria-hidden="true"> · </span>
+              {capacitySummary.overCapacityGroupsCount > 0
+                ? `${capacitySummary.overCapacityGroupsCount} groupe${capacitySummary.overCapacityGroupsCount > 1 ? 's' : ''} en sureffectif`
+                : capacitySummary.fullGroupsCount > 0
+                  ? `${capacitySummary.fullGroupsCount} groupe${capacitySummary.fullGroupsCount > 1 ? 's' : ''} complet${capacitySummary.fullGroupsCount > 1 ? 's' : ''}`
+                  : capacitySummary.nearFullGroupsCount > 0
+                    ? `${capacitySummary.nearFullGroupsCount} groupe${capacitySummary.nearFullGroupsCount > 1 ? 's' : ''} presque plein${capacitySummary.nearFullGroupsCount > 1 ? 's' : ''}`
+                    : 'Tous les groupes ont de la place'}
+            </p>
+          </div>
+
+          {/* Barre segmentée par santé de remplissage */}
+          <div
+            className="h-4 w-full rounded-full bg-white/12 overflow-hidden flex"
+            role="img"
+            aria-label={`Occupation globale : ${totalActiveOccupied} places occupées sur ${totalActiveCapacity} (${globalOccupancyPct} %)`}
+          >
+            {capacitySummary.normalBarPct > 0 && (
+              <div
+                className="h-full bg-[#34D399] transition-all duration-200"
+                style={{ width: `${capacitySummary.normalBarPct}%` }}
+              />
+            )}
+            {capacitySummary.nearFullBarPct > 0 && (
+              <div
+                className="h-full bg-[#F59E0B] transition-all duration-200"
+                style={{ width: `${capacitySummary.nearFullBarPct}%` }}
+              />
+            )}
+            {capacitySummary.fullBarPct > 0 && (
+              <div
+                className="h-full bg-[#FB7185] transition-all duration-200"
+                style={{ width: `${capacitySummary.fullBarPct}%` }}
+              />
+            )}
+          </div>
+
+          {/* 3 indicateurs uniques — zéro répétition */}
+          <div className="grid grid-cols-3 divide-x divide-white/12 pt-1">
+            <div className="pr-2 sm:pr-4 min-w-0">
+              <p className="text-[11px] text-white/70">Places occupées</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#6EE7B7] tabular-nums mt-0.5">
+                {totalActiveOccupied}
+              </p>
+            </div>
+            <div className="px-2 sm:px-4 min-w-0">
+              <p className="text-[11px] text-white/70">Places libres</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#FCD34D] tabular-nums mt-0.5">
+                {capacitySummary.availableSeats}
+              </p>
+            </div>
+            <div className="pl-2 sm:pl-4 min-w-0">
+              <p className="text-[11px] text-white/70">Séances (14 j)</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#BFDBFE] tabular-nums mt-0.5">
+                {sessionsInNext14.length}
+                {capacitySummary.exceptionsInNext14 > 0 && (
+                  <span className="text-white/65 font-semibold text-xs">
+                    {' '}· {capacitySummary.exceptionsInNext14} exc.
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (sessionsInNext14.length === 0) {
+              handleGenerateWeekSessions();
+            } else {
+              setPlanningFilter('next14');
+              setSubTab('planning');
+            }
+          }}
+          disabled={generatingPlanning}
+          className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60 disabled:opacity-60"
+        >
+          {sessionsInNext14.length === 0
+            ? generatingPlanning
+              ? 'Création des séances...'
+              : 'Créer les séances des 14 prochains jours'
+            : `Voir le planning des 14 prochains jours (${sessionsInNext14.length})`}
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </section>
+
+      {/* Actions rapides mobile — zone du pouce directement sous la carte principale */}
+      <section aria-label="Actions rapides" className="grid grid-cols-3 gap-2 lg:hidden">
+        <button
+          type="button"
+          onClick={openCreate}
+          className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-[#F47214] text-[#202A55] flex flex-col items-center justify-center gap-1.5 font-bold text-[11px] leading-none shadow-xs active:scale-[0.98] transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#202A55]"
+        >
+          <Plus className="w-[18px] h-[18px] shrink-0" />
+          <span className="truncate max-w-full">Nouveau</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={generatingPlanning}
+          onClick={handleGenerateWeekSessions}
+          className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-white border border-[#DFE0E1] text-[#202A55] flex flex-col items-center justify-center gap-1.5 font-semibold text-[11px] leading-none hover:bg-[#F5F6F9] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#063199]"
+        >
+          <CalendarPlus className="w-[18px] h-[18px] text-[#063199] shrink-0" />
+          <span className="truncate max-w-full">{generatingPlanning ? 'Création...' : 'Séances'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setClosureEndDate('');
+            setClosureError(null);
+            setShowClosureModal(true);
+          }}
+          className="min-h-[64px] px-2 py-2.5 rounded-2xl bg-white border border-[#DFE0E1] text-[#202A55] flex flex-col items-center justify-center gap-1.5 font-semibold text-[11px] leading-none hover:bg-[#F5F6F9] active:scale-[0.98] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#063199]"
+        >
+          <CalendarX2 className="w-[18px] h-[18px] text-[#B84A00] shrink-0" />
+          <span className="truncate max-w-full">Fermeture</span>
+        </button>
+      </section>
+
+      {/* 3. Navigation par rubriques */}
       <UnderlineTabs
         value={subTab}
         onChange={setSubTab}
         tabs={[
-          { id: 'groupes', label: 'Groupes', icon: <Layers className="w-4 h-4" /> },
+          { id: 'groupes', label: `Groupes (${activeGroups.length})`, icon: <Layers className="w-4 h-4" /> },
           { id: 'planning', label: `Planning (${sessionsInNext14.length})`, icon: <Calendar className="w-4 h-4" /> },
-          { id: 'horaires', label: 'Horaires', icon: <History className="w-4 h-4" /> },
+          { id: 'horaires', label: `Horaires (${groupScheduleHistory.length})`, icon: <History className="w-4 h-4" /> },
           { id: 'fermetures', label: `Fermetures (${exceptionAndClosureSessions.length})`, icon: <CalendarX2 className="w-4 h-4" /> },
         ]}
       />
@@ -540,21 +852,85 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
         </BannerAlert>
       )}
 
-      {/* TAB 1: Groupes */}
+      {/* TAB 1: Groupes + Semaine type */}
       {subTab === 'groupes' && (
         <div className="space-y-4">
-          {archivedGroupsCount > 0 && (
-            <div className="flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setShowArchived((v) => !v)}
-                className="min-h-[44px] px-2 text-xs font-semibold text-[#525B76] hover:text-[#202A55] cursor-pointer transition-colors"
-              >
-                {showArchived
-                  ? `Masquer les archivés (${archivedGroupsCount})`
-                  : `Afficher les archivés (${archivedGroupsCount})`}
-              </button>
-            </div>
+          {/* Semaine type (repliable sur mobile, toujours visible sur bureau) */}
+          {activeGroups.length > 0 && (
+            <SectionCard
+              title="Semaine type"
+              subtitle={`Jours de cours habituels · ${DAY_LABELS_FR[todayDow] || ''} mis en avant`}
+              icon={<Calendar className="w-4 h-4" />}
+              noPadding
+              action={
+                <button
+                  type="button"
+                  onClick={() => setWeeklyExpandedMobile((v) => !v)}
+                  className="lg:hidden min-h-[44px] px-2 text-xs font-semibold text-[#525B76] hover:text-[#202A55] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {weeklyExpandedMobile ? 'Réduire' : 'Afficher'}
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${
+                      weeklyExpandedMobile ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              }
+            >
+              <div className={`${weeklyExpandedMobile ? 'block' : 'hidden'} lg:block`}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 divide-y sm:divide-y-0 lg:divide-x divide-[#DFE0E1]/70">
+                  {weeklyScheduleByDay.map((d) => (
+                    <div
+                      key={d.day}
+                      className={`p-3 space-y-2 ${d.isToday ? 'bg-[#F0F4FD]/60' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span
+                          className={`text-xs font-extrabold ${
+                            d.isToday ? 'text-[#063199]' : 'text-[#202A55]'
+                          }`}
+                        >
+                          <span className="lg:hidden">{d.label}</span>
+                          <span className="hidden lg:inline">{d.shortLabel}</span>
+                        </span>
+                        {d.isToday && (
+                          <span className="text-[10px] font-bold text-[#063199]">Aujourd’hui</span>
+                        )}
+                      </div>
+                      {d.slots.length === 0 ? (
+                        <p className="text-[11px] text-[#7A8298]">Repos</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {d.slots.map(({ group: grp, timeRange }) => (
+                            <button
+                              key={`${d.day}-${grp.id}`}
+                              type="button"
+                              onClick={() => handleJumpToGroup(grp.id)}
+                              className="w-full min-h-[44px] lg:min-h-[38px] text-left px-2 py-1.5 rounded-lg bg-[#F5F6F9] hover:bg-[#E8EEF9] transition-colors cursor-pointer"
+                            >
+                              <p className="text-[11px] font-extrabold text-[#202A55] font-mono leading-tight">
+                                {grp.code}
+                              </p>
+                              <p className="text-[11px] text-[#525B76] tabular-nums leading-tight mt-0.5">
+                                {timeRange}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {!weeklyExpandedMobile && (
+                <div className="px-4 py-3 text-xs text-[#525B76] lg:hidden">
+                  {weeklyScheduleByDay
+                    .filter((d) => d.slots.length > 0)
+                    .map((d) => `${d.shortLabel} (${d.slots.map((s) => s.group.code).join(', ')})`)
+                    .join(' · ') || 'Aucun horaire hebdomadaire défini.'}
+                </div>
+              )}
+            </SectionCard>
           )}
 
           {displayedGroups.length === 0 ? (
@@ -581,6 +957,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                 const count = studentCountByGroup.get(g.id) || 0;
                 const members = studentsByGroup.get(g.id) || [];
                 const historyCount = historyCountByGroup.get(g.id) || 0;
+                const todayCourse = todayCourseByGroup.get(g.id);
                 const pct =
                   g.capacity > 0 ? Math.min(100, Math.round((count / g.capacity) * 100)) : 0;
                 const isFull = count >= g.capacity && g.capacity > 0;
@@ -595,7 +972,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                     ? 'Presque plein'
                     : 'Disponible';
                 const capacityStatusClass = isFull
-                  ? 'text-rose-700'
+                  ? 'text-[#B42318]'
                   : isNearFull
                     ? 'text-[#B84A00]'
                     : 'text-[#0C7516]';
@@ -610,7 +987,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                       isHighlighted ? 'ring-2 ring-[#F47214] border-[#F47214]' : ''
                     } ${g.isArchived ? 'opacity-80' : ''}`}
                   >
-                    <div className="p-4 sm:p-5 space-y-4">
+                    <div className="p-4 sm:p-5 space-y-3.5">
                       {/* Identity & Edit */}
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-start gap-3 min-w-0">
@@ -624,12 +1001,12 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                             {g.code}
                           </div>
                           <div className="min-w-0">
-                            <h2 className="text-base font-extrabold text-[#202A55] break-words leading-snug">
+                            <h3 className="text-base font-extrabold text-[#202A55] break-words leading-snug">
                               {g.name}
-                            </h2>
-                            <p className="text-xs text-[#525B76] tabular-nums mt-0.5 leading-snug">
-                              Effet {formatDateFr(g.effectiveFromDate)}
-                              {historyCount > 0 ? ` · ${historyCount} version${historyCount > 1 ? 's' : ''}` : ''}
+                            </h3>
+                            <p className="text-xs text-[#525B76] mt-0.5 leading-snug">
+                              {g.levels.join(', ')}
+                              {g.room ? ` · ${g.room}` : ''}
                               {g.isArchived ? ' · Archivé' : ''}
                             </p>
                           </div>
@@ -647,17 +1024,52 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                         </button>
                       </div>
 
-                      {/* Schedule & context — clean hairline separation, no nested box */}
-                      <div className="pt-3 border-t border-[#DFE0E1]/70 space-y-1.5 text-xs">
+                      {/* Schedule & today's course callout */}
+                      <div className="pt-3 border-t border-[#DFE0E1]/70 space-y-2 text-xs">
                         <p className="font-semibold text-[#202A55] flex items-center gap-1.5 leading-snug">
                           <Clock className="w-3.5 h-3.5 text-[#0C7516] shrink-0" />
                           <span>{formatGroupScheduleText(g.activeDays, g.startTime, g.endTime)}</span>
                         </p>
-                        <p className="text-[#525B76] leading-snug">
-                          <strong className="text-[#202A55]">{g.levels.join(', ')}</strong>
-                          {g.room ? ` · ${g.room}` : ''}
-                          {g.teacherName ? ` · ${g.teacherName}` : ''}
-                        </p>
+                        {(g.teacherName || historyCount > 0) && (
+                          <p className="text-[#525B76] leading-snug tabular-nums">
+                            {g.teacherName ? g.teacherName : `Effet ${formatDateFr(g.effectiveFromDate)}`}
+                            {historyCount > 0 && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openGroupHistory(g.id);
+                                  }}
+                                  className="font-semibold text-[#063199] hover:text-[#202A55] underline underline-offset-2 cursor-pointer"
+                                >
+                                  {historyCount} version{historyCount > 1 ? 's' : ''}
+                                </button>
+                              </>
+                            )}
+                          </p>
+                        )}
+                        {!g.isArchived && todayCourse && (
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] font-bold text-[#B84A00] tabular-nums inline-flex items-center gap-1">
+                              <CalendarCheck className="w-3.5 h-3.5 shrink-0" />
+                              Aujourd’hui · {todayCourse.startTime}–{todayCourse.endTime}
+                            </span>
+                            {onOpenAttendanceSession && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenAttendanceSession(today, g.id);
+                                }}
+                                className="cs-btn-primary min-h-[44px] sm:min-h-[34px] px-3 text-xs shrink-0"
+                              >
+                                Appel
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {/* Capacity bar & unboxed semantic status */}
@@ -686,26 +1098,39 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Expandable read-only roster */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setExpandedGroupId(isExpanded ? null : g.id);
-                      }}
-                      aria-expanded={isExpanded}
-                      className="w-full min-h-[44px] px-4 sm:px-5 border-t border-[#DFE0E1]/70 bg-[#F5F6F9]/60 hover:bg-[#F0F4FD]/60 transition-colors flex items-center justify-between gap-2 text-xs font-semibold text-[#202A55] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#063199]/40"
-                    >
-                      <span className="inline-flex items-center gap-1.5 tabular-nums">
-                        <Users className="w-3.5 h-3.5 text-[#525B76]" />
-                        Élèves du groupe ({members.length})
-                      </span>
-                      <ChevronDown
-                        className={`w-4 h-4 text-[#525B76] transition-transform ${
-                          isExpanded ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
+                    {/* Split footer: roster toggle + direct planning shortcut */}
+                    <div className="border-t border-[#DFE0E1]/70 bg-[#F5F6F9]/60 flex items-stretch divide-x divide-[#DFE0E1]/70">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedGroupId(isExpanded ? null : g.id);
+                        }}
+                        aria-expanded={isExpanded}
+                        className="flex-1 min-h-[44px] px-4 hover:bg-[#F0F4FD]/60 transition-colors flex items-center justify-between gap-2 text-xs font-semibold text-[#202A55] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#063199]/40"
+                      >
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          <Users className="w-3.5 h-3.5 text-[#525B76]" />
+                          Élèves ({members.length})
+                        </span>
+                        <ChevronDown
+                          className={`w-4 h-4 text-[#525B76] transition-transform ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openGroupPlanning(g.id);
+                        }}
+                        className="min-h-[44px] px-3.5 hover:bg-[#F0F4FD]/60 transition-colors inline-flex items-center gap-1 text-xs font-semibold text-[#063199] cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#063199]/40"
+                      >
+                        Planning
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
                     {isExpanded && (
                       <div className="border-t border-[#DFE0E1]/70 px-4 sm:px-5 py-2">
@@ -775,76 +1200,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Horaires & Historique */}
-      {subTab === 'horaires' && (
-        <SectionCard
-          title="Historique complet des horaires"
-          icon={<History className="w-4 h-4" />}
-          action={
-            <select
-              aria-label="Filtrer l’historique par groupe"
-              value={scheduleGroupFilter}
-              onChange={(e) => setScheduleGroupFilter(e.target.value)}
-              className="cs-input min-h-[44px] px-3 text-xs w-full sm:w-auto"
-            >
-              <option value="all">Tous les groupes</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.code} — {g.name}{g.isArchived ? ' (Archivé)' : ''}
-                </option>
-              ))}
-            </select>
-          }
-        >
-          {filteredScheduleHistory.length === 0 ? (
-            <EmptyState
-              icon={<History className="w-5 h-5" />}
-              title="Aucun historique d’horaire"
-              description="Aucun changement d’horaire enregistré pour cette sélection."
-            />
-          ) : (
-            <div className="divide-y divide-[#DFE0E1]/70 text-xs">
-              {filteredScheduleHistory.map((h) => {
-                const grp = groupById.get(h.groupId);
-                return (
-                  <div
-                    key={h.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold text-[#202A55]">
-                        <span className="font-mono text-[#0C7516]">{h.groupCode}</span>
-                        <span>· {formatGroupScheduleText(h.days, h.startTime, h.endTime)}</span>
-                        <span className="text-[#525B76] font-normal tabular-nums">
-                          ({h.capacity} places{h.room ? ` · ${h.room}` : ''})
-                        </span>
-                        {grp?.isArchived && (
-                          <span className="text-[11px] font-semibold text-[#525B76]">
-                            · Archivé
-                          </span>
-                        )}
-                      </div>
-                      {h.reason && (
-                        <p className="text-[#525B76] mt-0.5 break-words">{h.reason}</p>
-                      )}
-                    </div>
-                    <div className="text-[#525B76] tabular-nums shrink-0">
-                      Effet {formatDateFr(h.effectiveFromDate)} · {h.changedBy}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </SectionCard>
-      )}
-
-      {/* TAB 3: Planning 14 jours */}
+      {/* TAB 2: Planning 14 jours regroupé par date */}
       {subTab === 'planning' && (
         <SectionCard
           title="Planning des séances"
-          subtitle={`Du ${formatDateFr(window14.dateStart)} au ${formatDateFr(window14.dateEnd)} (${sessionsInNext14.length} séance${sessionsInNext14.length > 1 ? 's' : ''})`}
+          subtitle={`Fenêtre du ${formatDateFr(window14.dateStart)} au ${formatDateFr(window14.dateEnd)} · ${filteredPlanningSessions.length} séance${filteredPlanningSessions.length > 1 ? 's' : ''} affichée${filteredPlanningSessions.length > 1 ? 's' : ''}`}
           icon={<Calendar className="w-4 h-4" />}
+          noPadding
           action={
             <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
               <select
@@ -866,90 +1228,178 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                 <option value="all">Tous les groupes</option>
                 {activeGroups.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.code}
+                    {g.code} — {g.name}
                   </option>
                 ))}
               </select>
             </div>
           }
         >
-          {filteredPlanningSessions.length === 0 ? (
-            <EmptyState
-              icon={<Calendar className="w-5 h-5" />}
-              title="Aucune séance sur cette fenêtre"
-              description="Cliquez sur « Créer séances » pour générer les séances des 14 prochains jours, ou ouvrez une séance dans Présences."
-              action={
-                planningFilter === 'next14' ? (
-                  <button
-                    type="button"
-                    disabled={generatingPlanning}
-                    onClick={handleGenerateWeekSessions}
-                    className="cs-btn-primary min-h-[44px] px-4 text-xs"
-                  >
-                    <CalendarPlus className="w-4 h-4" />
-                    {generatingPlanning ? 'Création...' : 'Créer les séances (14 j)'}
-                  </button>
-                ) : undefined
-              }
-            />
+          {planningGroupsByDate.length === 0 ? (
+            <div className="p-4 sm:p-5">
+              <EmptyState
+                icon={<Calendar className="w-5 h-5" />}
+                title="Aucune séance sur cette fenêtre"
+                description="Créez les séances des 14 prochains jours ou élargissez vos filtres."
+                action={
+                  planningFilter === 'next14' ? (
+                    <button
+                      type="button"
+                      disabled={generatingPlanning}
+                      onClick={handleGenerateWeekSessions}
+                      className="cs-btn-primary min-h-[44px] px-4 text-xs"
+                    >
+                      <CalendarPlus className="w-4 h-4" />
+                      {generatingPlanning ? 'Création...' : 'Créer les séances (14 j)'}
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
           ) : (
-            <div className="divide-y divide-[#DFE0E1]/70 sm:max-h-[560px] sm:overflow-y-auto">
-              {filteredPlanningSessions.map((s) => {
-                const statusMeta = SESSION_STATUS_META[s.status];
-                const canMarkAttendance =
-                  Boolean(onOpenAttendanceSession) &&
-                  s.date <= today &&
-                  s.status !== 'annulee' &&
-                  s.status !== 'reportee';
+            <div className="sm:max-h-[600px] sm:overflow-y-auto divide-y divide-[#DFE0E1]">
+              {planningGroupsByDate.map((dayGroup) => (
+                <div key={dayGroup.date}>
+                  <div
+                    className={`px-4 sm:px-5 py-2 flex items-center justify-between gap-2 text-xs font-bold tabular-nums ${
+                      dayGroup.isToday
+                        ? 'bg-[#F0F4FD] text-[#063199]'
+                        : 'bg-[#F5F6F9]/80 text-[#202A55]'
+                    }`}
+                  >
+                    <span>{dayGroup.heading}</span>
+                    <span className="text-[11px] font-semibold opacity-75">
+                      {dayGroup.items.length} séance{dayGroup.items.length > 1 ? 's' : ''}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[#DFE0E1]/60">
+                    {dayGroup.items.map((s) => {
+                      const statusMeta = SESSION_STATUS_META[s.status];
+                      const canMarkAttendance =
+                        Boolean(onOpenAttendanceSession) &&
+                        s.date <= today &&
+                        s.status !== 'annulee' &&
+                        s.status !== 'reportee';
+                      return (
+                        <div
+                          key={s.id}
+                          className="px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#202A55] tabular-nums leading-snug">
+                              <span className="font-mono text-[#0C7516] mr-1">{s.groupCode}</span> ·{' '}
+                              {s.startTime}–{s.endTime}
+                              {s.room ? ` · ${s.room}` : ''}
+                            </p>
+                            <p className="mt-0.5 leading-snug break-words">
+                              <span className={`font-semibold ${statusMeta.textClass}`}>
+                                {statusMeta.label}
+                              </span>
+                              <span className="text-[#525B76]">
+                                {s.rescheduledToDate
+                                  ? ` → reportée au ${formatDateFr(s.rescheduledToDate)}`
+                                  : ''}
+                                {s.reason ? ` — ${s.reason}` : ''}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {canMarkAttendance && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenAttendanceSession!(s.date, s.groupId)}
+                                className="cs-btn-primary min-h-[44px] px-3.5 text-xs flex-1 sm:flex-none"
+                              >
+                                Appel
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExceptionSession(s);
+                                setNextSessStatus(s.status === 'prevue' ? 'annulee' : s.status);
+                                setRescheduledDate(addDaysToIsoDate(s.date, 1));
+                                setNewStartTime(s.startTime);
+                                setNewEndTime(s.endTime);
+                                setSessReason(s.reason || '');
+                                setSessionError(null);
+                              }}
+                              className="cs-btn-secondary min-h-[44px] px-3.5 text-xs flex-1 sm:flex-none"
+                            >
+                              Exception
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionCard>
+      )}
+
+      {/* TAB 3: Horaires & Historique */}
+      {subTab === 'horaires' && (
+        <SectionCard
+          title="Historique des horaires"
+          subtitle="Modifications horodatées sans altérer les séances passées"
+          icon={<History className="w-4 h-4" />}
+          noPadding
+          action={
+            <select
+              aria-label="Filtrer l’historique par groupe"
+              value={scheduleGroupFilter}
+              onChange={(e) => setScheduleGroupFilter(e.target.value)}
+              className="cs-input min-h-[44px] px-3 text-xs w-full sm:w-auto"
+            >
+              <option value="all">Tous les groupes</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.code} — {g.name}{g.isArchived ? ' (Archivé)' : ''}
+                </option>
+              ))}
+            </select>
+          }
+        >
+          {filteredScheduleHistory.length === 0 ? (
+            <div className="p-4 sm:p-5">
+              <EmptyState
+                icon={<History className="w-5 h-5" />}
+                title="Aucun historique d’horaire"
+                description="Aucun changement d’horaire enregistré pour cette sélection."
+              />
+            </div>
+          ) : (
+            <div className="divide-y divide-[#DFE0E1]/70 text-xs">
+              {filteredScheduleHistory.map((h) => {
+                const grp = groupById.get(h.groupId);
                 return (
                   <div
-                    key={s.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                    key={h.id}
+                    className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
-                      <p className="font-bold text-[#202A55] tabular-nums leading-snug">
-                        <span className="font-mono text-[#0C7516] mr-1">{s.groupCode}</span> ·{' '}
-                        {formatDateFr(s.date)} ({s.startTime}–{s.endTime})
-                        {s.room ? ` · ${s.room}` : ''}
-                      </p>
-                      <p className="mt-0.5 leading-snug break-words">
-                        <span className={`font-semibold ${statusMeta.textClass}`}>
-                          {statusMeta.label}
+                      <p className="font-bold text-[#202A55] leading-snug">
+                        <span className="font-mono text-[#0C7516]">{h.groupCode}</span>
+                        <span> · {formatGroupScheduleText(h.days, h.startTime, h.endTime)}</span>
+                        <span className="text-[#525B76] font-normal tabular-nums">
+                          {' '}· {h.capacity} places{h.room ? ` · ${h.room}` : ''}
                         </span>
-                        <span className="text-[#525B76]">
-                          {s.rescheduledToDate
-                            ? ` → reportée au ${formatDateFr(s.rescheduledToDate)}`
-                            : ''}
-                          {s.reason ? ` — ${s.reason}` : ''}
-                        </span>
+                        {grp?.isArchived && (
+                          <span className="text-[11px] font-semibold text-[#525B76]">
+                            {' '}· Archivé
+                          </span>
+                        )}
                       </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {canMarkAttendance && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenAttendanceSession!(s.date, s.groupId)}
-                          className="cs-btn-primary min-h-[44px] px-3.5 text-xs flex-1 sm:flex-none"
-                        >
-                          Appel
-                        </button>
+                      {h.reason && (
+                        <p className="text-[#525B76] mt-0.5 break-words">{h.reason}</p>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setExceptionSession(s);
-                          setNextSessStatus(s.status === 'prevue' ? 'annulee' : s.status);
-                          setRescheduledDate(addDaysToIsoDate(s.date, 1));
-                          setNewStartTime(s.startTime);
-                          setNewEndTime(s.endTime);
-                          setSessReason(s.reason || '');
-                          setSessionError(null);
-                        }}
-                        className="cs-btn-secondary min-h-[44px] px-3.5 text-xs flex-1 sm:flex-none"
-                      >
-                        Exception
-                      </button>
                     </div>
+                    <p className="text-[11px] text-[#525B76] tabular-nums shrink-0">
+                      Effet {formatDateFr(h.effectiveFromDate)} · {h.changedBy}
+                    </p>
                   </div>
                 );
               })}
@@ -961,9 +1411,10 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
       {/* TAB 4: Fermetures & exceptions */}
       {subTab === 'fermetures' && (
         <SectionCard
-          title="Fermetures exceptionnelles & séances modifiées"
-          subtitle="Les séances annulées sont automatiquement exclues des calculs d’assiduité."
+          title="Fermetures & exceptions"
+          subtitle={`${closuresSummary.centerClosures} fermeture${closuresSummary.centerClosures > 1 ? 's' : ''} centre · ${closuresSummary.sessionExceptions} exception${closuresSummary.sessionExceptions > 1 ? 's' : ''} de séance (exclues des taux si annulées)`}
           icon={<CalendarX2 className="w-4 h-4" />}
+          noPadding
           action={
             <button
               type="button"
@@ -972,7 +1423,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                 setClosureError(null);
                 setShowClosureModal(true);
               }}
-              className="cs-btn min-h-[44px] border border-[#F47214]/60 bg-[#F47214]/12 px-3.5 text-xs text-[#202A55] hover:bg-[#F47214]/20 w-full sm:w-auto"
+              className="cs-btn-cta min-h-[44px] px-3.5 text-xs w-full sm:w-auto"
             >
               <CalendarX2 className="w-4 h-4" />
               Déclarer une fermeture
@@ -980,11 +1431,13 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
           }
         >
           {exceptionAndClosureSessions.length === 0 ? (
-            <EmptyState
-              icon={<CalendarX2 className="w-5 h-5" />}
-              title="Aucune fermeture ou exception"
-              description="Aucune fermeture ou exception enregistrée pour l’instant."
-            />
+            <div className="p-4 sm:p-5">
+              <EmptyState
+                icon={<CalendarX2 className="w-5 h-5" />}
+                title="Aucune fermeture ou exception"
+                description="Aucune fermeture ou exception enregistrée pour l’instant."
+              />
+            </div>
           ) : (
             <div className="divide-y divide-[#DFE0E1]/70 text-xs">
               {exceptionAndClosureSessions.map((s) => {
@@ -992,7 +1445,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
                 return (
                   <div
                     key={s.id}
-                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                    className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                   >
                     <div className="min-w-0">
                       <p className="font-bold text-[#202A55] tabular-nums leading-snug">
@@ -1028,6 +1481,7 @@ export const GroupsView: React.FC<GroupsViewProps> = ({
           )}
         </SectionCard>
       )}
+
 
       {/* Create / Edit Group Schedule Modal */}
       <ModalShell

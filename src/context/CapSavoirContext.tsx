@@ -16,6 +16,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -85,6 +86,8 @@ import {
   buildValidatedPaymentPlan,
   computeNextSequentialCode,
   computePaymentCancellationPlan,
+  computeRefundCreditSyncPlan,
+  executeAtomicRefundPlan,
   findClosedTreasuryPeriodForDate,
   getMaxRefundableAmount,
   resolveTreasuryPeriodForDate,
@@ -93,6 +96,7 @@ import {
   type AllocationSelection,
 } from '../engine/financeEngine';
 import {
+  computeNextExpectedAttendanceVersion,
   countActiveStudentsInGroup,
   findPotentialDuplicateStudent,
   getEffectiveGroupCapacity,
@@ -106,6 +110,7 @@ import {
   resolveScheduleForDate,
   resolveSessionForGroupDate,
   selectFreeSeatNumber,
+  selectUnmarkedStudentsForSession,
   studentOccupiesGroupSeat,
   validateGroupPlacement,
   validateProspectStageTransition,
@@ -156,8 +161,18 @@ import type {
   StudentDiscountHistory,
   StudentStatus,
   TuitionRate,
+  AbsenceNotification,
 } from '../types/domain';
 import { ACADEMIC_LEVELS } from '../types/domain';
+import {
+  buildAbsenceNotificationDraft,
+  buildReminderSummaryFromNotification,
+  canTransitionAbsenceNotificationStatus,
+  findNotificationsToCancelAfterCorrection,
+  makeAbsenceNotificationId,
+  normalizeAbsenceNotificationConfig,
+} from '../engine/absenceNotificationEngine';
+import { formatCiPhoneForWhatsApp } from '../lib/whatsapp';
 
 const TENANT_ID = 'cap_savoir';
 const OWNER_EMAIL = 'mb853724@gmail.com';
@@ -265,6 +280,7 @@ export interface CapSavoirContextValue {
   prospects: Prospect[];
   prospectFollowUps: ProspectFollowUp[];
   parentReminders: ParentReminder[];
+  absenceNotifications: AbsenceNotification[];
   paymentPromises: PaymentPromise[];
   paymentPromiseHistory: PaymentPromiseHistory[];
   studentDiscounts: StudentDiscount[];
@@ -414,8 +430,34 @@ export interface CapSavoirContextValue {
     status: AttendanceStatus;
     note?: string;
     correctionReason?: string;
-  }) => Promise<{ queuedOffline: boolean }>;
+  }) => Promise<{ queuedOffline: boolean; notificationStatus?: 'prepared' | 'cancelled' | 'unchanged' | 'error' }>;
   markAllPresentForSession: (session: CourseSession) => Promise<{ count: number; queuedOffline: boolean }>;
+  approveAbsenceNotification: (input: {
+    notifId: string;
+    messageBody: string;
+    recipientName?: string;
+    recipientPhone?: string;
+  }) => Promise<void>;
+  markAbsenceNotificationSent: (input: {
+    notifId: string;
+    messageBody?: string;
+    recipientName?: string;
+    recipientPhone?: string;
+  }) => Promise<void>;
+  markAbsenceNotificationError: (input: {
+    notifId: string;
+    errorMessage: string;
+  }) => Promise<void>;
+  retryAbsenceNotification: (input: {
+    notifId: string;
+    messageBody?: string;
+    recipientName?: string;
+    recipientPhone?: string;
+  }) => Promise<void>;
+  cancelAbsenceNotification: (input: {
+    notifId: string;
+    reason: string;
+  }) => Promise<void>;
 
   // Finances
   recordPayment: (input: {
@@ -632,6 +674,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const [prospects, setProspects] = useState<Prospect[]>([]);
   const [prospectFollowUps, setProspectFollowUps] = useState<ProspectFollowUp[]>([]);
   const [parentReminders, setParentReminders] = useState<ParentReminder[]>([]);
+  const [absenceNotifications, setAbsenceNotifications] = useState<AbsenceNotification[]>([]);
   const [paymentPromises, setPaymentPromises] = useState<PaymentPromise[]>([]);
   const [paymentPromiseHistory, setPaymentPromiseHistory] = useState<PaymentPromiseHistory[]>([]);
   const [studentDiscounts, setStudentDiscounts] = useState<StudentDiscount[]>([]);
@@ -1892,6 +1935,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     subscribeCol<Prospect>('prospects', setProspects);
     subscribeCol<ProspectFollowUp>('prospectFollowUps', setProspectFollowUps);
     subscribeCol<ParentReminder>('parentReminders', setParentReminders);
+    subscribeCol<AbsenceNotification>('absenceNotifications', setAbsenceNotifications);
     subscribeCol<PaymentPromise>('paymentPromises', setPaymentPromises);
     subscribeCol<PaymentPromiseHistory>('paymentPromiseHistory', setPaymentPromiseHistory);
     subscribeCol<StudentDiscount>('studentDiscounts', setStudentDiscounts);
@@ -4058,6 +4102,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   const ensureSessionForDate = useCallback(
     async (groupId: string, date: string): Promise<CourseSession> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
+      if (isFutureAttendanceDate(date, getCurrentAbidjanDate())) {
+        throw new Error(
+          'Ouverture de séance impossible pour une date future (fuseau Abidjan). Utilisez la planification dans Groupes & Séances.'
+        );
+      }
       const existing = resolveSessionForGroupDate(sessions, groupId, date);
       if (existing) {
         if (existing.status === 'annulee' || existing.status === 'reportee') {
@@ -4071,9 +4120,40 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       if (!grp || grp.isArchived) {
         throw new Error('Groupe introuvable ou archivé.');
       }
+
+      const sessionId = `sess_${grp.id}_${date.replace(/-/g, '')}`;
+      // Contrôle live pour éviter d'écraser une séance existante ou de créer un doublon avec sess_rep_*
+      if (isOnline) {
+        try {
+          const liveMatchesSnap = await getDocs(
+            query(collection(db, 'sessions'), where('tenantId', '==', TENANT_ID))
+          );
+          const liveMatches: CourseSession[] = [];
+          liveMatchesSnap.forEach((d) => {
+            const data = d.data() as CourseSession;
+            if (data.groupId === groupId && data.date === date) {
+              liveMatches.push({ ...data, id: d.id });
+            }
+          });
+          const liveExisting = resolveSessionForGroupDate(liveMatches, groupId, date);
+          if (liveExisting) {
+            if (liveExisting.status === 'annulee' || liveExisting.status === 'reportee') {
+              throw new Error(
+                `Une séance ${liveExisting.status === 'annulee' ? 'annulée' : 'reportée'} existe déjà pour ${liveExisting.groupCode} le ${date}. Gérez-la dans Groupes & Séances.`
+              );
+            }
+            return liveExisting;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('existe déjà')) {
+            throw err;
+          }
+          // Poursuite avec création déterministe si la lecture live échoue momentanément
+        }
+      }
+
       await ensureDeviceRegisteredForWrite();
       const sched = resolveScheduleForDate(grp, groupScheduleHistory, date);
-      const sessionId = `sess_${grp.id}_${date.replace(/-/g, '')}`;
       const newSession: CourseSession = {
         id: sessionId,
         tenantId: TENANT_ID,
@@ -4097,7 +4177,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       );
       return newSession;
     },
-    [user, deviceId, sessions, groups, groupScheduleHistory, ensureDeviceRegisteredForWrite]
+    [user, deviceId, isOnline, sessions, groups, groupScheduleHistory, ensureDeviceRegisteredForWrite]
   );
 
   const updateSessionStatus = useCallback(
@@ -4140,6 +4220,27 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           throw new Error(
             `Le groupe ${sess.groupCode} a déjà une séance active le ${input.rescheduledToDate}. Choisissez une autre date.`
           );
+        }
+        // Contrôle serveur sur l'ID déterministe de report pour éviter d'écraser un report concurrent
+        const candidateRepId = `sess_rep_${sess.groupId}_${input.rescheduledToDate.replace(/-/g, '')}`;
+        try {
+          const liveRepSnap = await getDoc(doc(db, 'sessions', candidateRepId));
+          if (liveRepSnap.exists()) {
+            const liveRep = liveRepSnap.data() as CourseSession;
+            if (
+              liveRep.status === 'prevue' ||
+              liveRep.status === 'realisee' ||
+              liveRep.status === 'deplacee'
+            ) {
+              throw new Error(
+                `Une séance reportée existe déjà pour ${sess.groupCode} le ${input.rescheduledToDate}. Choisissez une autre date.`
+              );
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message.includes('existe déjà')) {
+            throw err;
+          }
         }
       }
 
@@ -4847,8 +4948,27 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           attendanceId: string;
           status: AttendanceStatus;
           note?: string;
+          correctionReason?: string;
         };
-        const current = attendances.find((a) => a.id === p.attendanceId);
+        let resolvedVersion = attendances.find((a) => a.id === p.attendanceId)?.version ?? 0;
+        if (isOnline) {
+          try {
+            const liveSnap = await getDoc(doc(db, 'attendances', p.attendanceId));
+            if (liveSnap.exists()) {
+              const liveData = liveSnap.data() as Partial<AttendanceRecord>;
+              if (typeof liveData.version === 'number') {
+                resolvedVersion = liveData.version;
+              }
+            } else {
+              resolvedVersion = 0;
+            }
+          } catch {
+            // Repli sur la version locale connue si la lecture serveur échoue
+          }
+        }
+        const mergedReason = p.correctionReason?.trim()
+          ? `${p.correctionReason.trim()} (conflit résolu manuellement)`
+          : 'Résolution manuelle de conflit hors ligne';
         await enqueueOfflineOperation(
           {
             ...target,
@@ -4857,8 +4977,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
             conflictDetails: undefined,
             payload: {
               ...target.payload,
-              expectedVersion: current ? current.version : 0,
-              correctionReason: 'Résolution manuelle de conflit hors ligne',
+              note: p.note,
+              expectedVersion: resolvedVersion,
+              correctionReason: mergedReason,
             },
           },
           pinCryptoKey
@@ -4867,7 +4988,139 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         await syncOfflineQueue();
       }
     },
-    [pinCryptoKey, attendances, refreshOfflineQueue, syncOfflineQueue]
+    [pinCryptoKey, isOnline, attendances, refreshOfflineQueue, syncOfflineQueue]
+  );
+
+  const reconcileAbsenceNotificationAfterMark = useCallback(
+    async (input: {
+      sessionId: string;
+      studentId: string;
+      status: AttendanceStatus;
+      attendanceVersion: number;
+      correctionReason?: string;
+    }): Promise<'prepared' | 'cancelled' | 'unchanged'> => {
+      if (!user || !deviceId) return 'unchanged';
+      const nowAbidjan = getCurrentAbidjanDateTime();
+      const actorEmail = user.email!.toLowerCase();
+
+      // Si la présence est corrigée vers un autre statut que absent_non_justifie,
+      // annuler automatiquement toute notification non envoyée liée à cette séance/élève.
+      if (input.status !== 'absent_non_justifie') {
+        const toCancel = findNotificationsToCancelAfterCorrection(absenceNotifications, {
+          sessionId: input.sessionId,
+          studentId: input.studentId,
+          newStatus: input.status,
+        });
+        if (toCancel.length === 0) return 'unchanged';
+        for (const notif of toCancel) {
+          const reason = input.correctionReason?.trim()
+            ? `Pointage corrigé : ${input.correctionReason.trim()}`
+            : `Pointage corrigé (${input.status})`;
+          await updateDoc(doc(db, 'absenceNotifications', notif.id), {
+            status: 'annulee',
+            attendanceStatus: input.status,
+            attendanceVersion: Math.max(1, input.attendanceVersion),
+            cancelledBy: actorEmail,
+            cancelledAtAbidjan: nowAbidjan,
+            cancelReason: reason.slice(0, 280),
+            deviceId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return 'cancelled';
+      }
+
+      const sess = sessions.find((s) => s.id === input.sessionId);
+      const stu = students.find((s) => s.id === input.studentId);
+      if (!sess || !stu) return 'unchanged';
+
+      const grp = groups.find((g) => g.id === sess.groupId) || null;
+      const config = normalizeAbsenceNotificationConfig(centerSettings);
+      const built = buildAbsenceNotificationDraft({
+        student: stu,
+        session: sess,
+        group: grp,
+        groupScheduleHistory,
+        sessions,
+        attendances,
+        existingNotifications: absenceNotifications,
+        attendanceStatus: input.status,
+        attendanceVersion: input.attendanceVersion,
+        config,
+        actorEmail,
+        nowAbidjan,
+        deviceId,
+        tenantId: TENANT_ID,
+      });
+
+      if (!built) return 'unchanged';
+
+      const { draft, isRequalification } = built;
+      const notifRef = doc(db, 'absenceNotifications', draft.id);
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(notifRef);
+        if (!snap.exists()) {
+          tx.set(
+            notifRef,
+            stripUndefined({
+              ...draft,
+              id: undefined,
+              pendingServer: undefined,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+          return;
+        }
+        const live = snap.data() as AbsenceNotification;
+        // Prévention absolue des doublons et protection des envois confirmés
+        if (live.status === 'envoyee' || (live.status !== 'annulee' && !isRequalification)) {
+          return;
+        }
+        if (live.status === 'annulee') {
+          tx.update(
+            notifRef,
+            stripUndefined({
+              nextSessionDate: draft.nextSessionDate ?? deleteField(),
+              nextSessionTime: draft.nextSessionTime ?? deleteField(),
+              recipientName: draft.recipientName,
+              recipientPhone: draft.recipientPhone ?? deleteField(),
+              attendanceStatus: draft.attendanceStatus,
+              attendanceVersion: draft.attendanceVersion,
+              absenceCount: draft.absenceCount,
+              kind: draft.kind,
+              status: draft.status,
+              messageBody: draft.messageBody,
+              missingFields: draft.missingFields ?? deleteField(),
+              followUpSuppressed: draft.followUpSuppressed ?? deleteField(),
+              followUpSuppressedReason: draft.followUpSuppressedReason ?? deleteField(),
+              approvedBy: deleteField(),
+              approvedAtAbidjan: deleteField(),
+              cancelledBy: deleteField(),
+              cancelledAtAbidjan: deleteField(),
+              cancelReason: deleteField(),
+              lastError: deleteField(),
+              deviceId,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      });
+
+      return 'prepared';
+    },
+    [
+      user,
+      deviceId,
+      absenceNotifications,
+      sessions,
+      students,
+      groups,
+      groupScheduleHistory,
+      attendances,
+      centerSettings,
+    ]
   );
 
   // Attendance Actions
@@ -4880,16 +5133,39 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       status: AttendanceStatus;
       note?: string;
       correctionReason?: string;
-    }): Promise<{ queuedOffline: boolean }> => {
+    }): Promise<{ queuedOffline: boolean; notificationStatus?: 'prepared' | 'cancelled' | 'unchanged' | 'error' }> => {
       if (!user || !deviceId) throw new Error('Non authentifié.');
       if (isFutureAttendanceDate(input.date, getCurrentAbidjanDate())) {
         throw new Error(
           'Pointage impossible pour une séance à venir : la date sélectionnée est future (fuseau Abidjan).'
         );
       }
+      const localSess = sessions.find((s) => s.id === input.sessionId);
+      if (localSess && (localSess.status === 'annulee' || localSess.status === 'reportee')) {
+        throw new Error('Pointage impossible : cette séance a été annulée ou reportée.');
+      }
+
       const attendanceId = `att_${input.sessionId}_${input.studentId}`;
-      const existing = attendances.find((a) => a.id === attendanceId);
+      const rawExisting = attendances.find((a) => a.id === attendanceId);
       const operationId = makeId('opatt');
+
+      // Compter les opérations hors ligne non en conflit déjà en file pour chaîner expectedVersion
+      let queuedNonConflictCount = 0;
+      if (!isOnline) {
+        const queuedOps = await listOfflineOperations(pinCryptoKey);
+        queuedNonConflictCount = queuedOps.filter(
+          (op) =>
+            op.kind === 'attendance_mark' &&
+            op.status !== 'conflict' &&
+            (op.payload as { attendanceId?: string }).attendanceId === attendanceId
+        ).length;
+      }
+
+      const expectedVersion = computeNextExpectedAttendanceVersion(
+        rawExisting?.version,
+        queuedNonConflictCount
+      );
+
       const payload = {
         operationId,
         attendanceId,
@@ -4898,7 +5174,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         studentId: input.studentId,
         date: input.date,
         status: input.status,
-        expectedVersion: existing ? existing.version : 0,
+        expectedVersion,
         note: input.note,
         correctionReason: input.correctionReason,
       };
@@ -4916,23 +5192,293 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           pinCryptoKey
         );
         await refreshOfflineQueue();
-        return { queuedOffline: true };
+        return { queuedOffline: true, notificationStatus: 'unchanged' };
       }
 
       await ensureDeviceRegisteredForWrite();
       await executeAttendanceTransaction(payload);
-      return { queuedOffline: false };
+
+      let notificationStatus: 'prepared' | 'cancelled' | 'unchanged' | 'error' = 'unchanged';
+      const nextAttVersion = rawExisting ? rawExisting.version + 1 : 1;
+      try {
+        notificationStatus = await reconcileAbsenceNotificationAfterMark({
+          sessionId: input.sessionId,
+          studentId: input.studentId,
+          status: input.status,
+          attendanceVersion: nextAttVersion,
+          correctionReason: input.correctionReason,
+        });
+      } catch (notifErr) {
+        console.warn('Notification d’absence non préparée automatiquement :', notifErr);
+        notificationStatus = 'error';
+      }
+
+      return { queuedOffline: false, notificationStatus };
     },
     [
       user,
       deviceId,
+      sessions,
       attendances,
       isOnline,
       pinCryptoKey,
       refreshOfflineQueue,
       ensureDeviceRegisteredForWrite,
       executeAttendanceTransaction,
+      reconcileAbsenceNotificationAfterMark,
     ]
+  );
+
+  const approveAbsenceNotification = useCallback(
+    async (input: {
+      notifId: string;
+      messageBody: string;
+      recipientName?: string;
+      recipientPhone?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const trimmedMsg = input.messageBody.trim();
+      if (!trimmedMsg) throw new Error('Le message ne peut pas être vide.');
+      const notif = absenceNotifications.find((n) => n.id === input.notifId);
+      if (!notif) throw new Error('Notification introuvable.');
+      if (!canTransitionAbsenceNotificationStatus(notif.status, 'approuvee')) {
+        throw new Error('Cette notification ne peut plus être modifiée (déjà envoyée ou annulée).');
+      }
+      const nextPhone =
+        input.recipientPhone !== undefined ? input.recipientPhone.trim() : notif.recipientPhone || '';
+      if (!formatCiPhoneForWhatsApp(nextPhone)) {
+        throw new Error('Numéro du parent manquant ou invalide. Corrigez-le avant d’approuver.');
+      }
+      const nextName =
+        input.recipientName !== undefined && input.recipientName.trim()
+          ? input.recipientName.trim().slice(0, 160)
+          : notif.recipientName;
+
+      await ensureDeviceRegisteredForWrite();
+      const nowAbidjan = getCurrentAbidjanDateTime();
+      const nextMissing = (notif.missingFields || []).filter(
+        (m) =>
+          m !== 'Téléphone parent invalide ou manquant' &&
+          (nextName === 'Parent' ? true : m !== 'Nom/prénom du parent')
+      );
+
+      await updateDoc(
+        doc(db, 'absenceNotifications', notif.id),
+        stripUndefined({
+          messageBody: trimmedMsg.slice(0, 1800),
+          recipientName: nextName,
+          recipientPhone: nextPhone.slice(0, 40),
+          missingFields: nextMissing.length > 0 ? nextMissing : deleteField(),
+          status: 'approuvee',
+          approvedBy: user.email!.toLowerCase(),
+          approvedAtAbidjan: nowAbidjan,
+          lastError: deleteField(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await writeAuditLog({
+        actionType: 'APPROVE_ABSENCE_NOTIFICATION',
+        targetCollection: 'absenceNotifications',
+        targetId: notif.id,
+        summary: `Notification d’absence approuvée pour ${notif.studentName} (${notif.groupCode} · ${notif.absenceDate})`,
+      });
+    },
+    [user, deviceId, absenceNotifications, ensureDeviceRegisteredForWrite, writeAuditLog]
+  );
+
+  const markAbsenceNotificationSent = useCallback(
+    async (input: {
+      notifId: string;
+      messageBody?: string;
+      recipientName?: string;
+      recipientPhone?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const notif = absenceNotifications.find((n) => n.id === input.notifId);
+      if (!notif) throw new Error('Notification introuvable.');
+      if (!canTransitionAbsenceNotificationStatus(notif.status, 'envoyee')) {
+        throw new Error('Cette notification a déjà été envoyée ou a été annulée.');
+      }
+      const finalPhone =
+        input.recipientPhone !== undefined ? input.recipientPhone.trim() : notif.recipientPhone || '';
+      if (!formatCiPhoneForWhatsApp(finalPhone)) {
+        throw new Error('Numéro du parent manquant ou invalide. Impossible de confirmer l’envoi.');
+      }
+      const finalMsg = (input.messageBody ?? notif.messageBody).trim();
+      if (!finalMsg) throw new Error('Le message ne peut pas être vide.');
+      const finalName =
+        input.recipientName !== undefined && input.recipientName.trim()
+          ? input.recipientName.trim().slice(0, 160)
+          : notif.recipientName;
+
+      await ensureDeviceRegisteredForWrite();
+      const today = getCurrentAbidjanDate();
+      const nowAbidjan = getCurrentAbidjanDateTime();
+      const actorEmail = user.email!.toLowerCase();
+      const reminderId = makeId('rem');
+      const opId = makeId('oprem');
+      const notifRef = doc(db, 'absenceNotifications', notif.id);
+      const reminderRef = doc(db, 'parentReminders', reminderId);
+      const opRef = doc(db, 'operations', opId);
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(notifRef);
+        const existingOp = await tx.get(opRef);
+        if (existingOp.exists()) return;
+        if (!snap.exists()) throw new Error('Notification introuvable sur le serveur.');
+        const live = snap.data() as AbsenceNotification;
+        if (live.status === 'envoyee') return;
+        if (live.status === 'annulee') {
+          throw new Error('Cette notification a été annulée entre-temps.');
+        }
+
+        const nextMissing = (live.missingFields || []).filter(
+          (m) =>
+            m !== 'Téléphone parent invalide ou manquant' &&
+            (finalName === 'Parent' ? true : m !== 'Nom/prénom du parent')
+        );
+
+        tx.set(reminderRef, {
+          tenantId: TENANT_ID,
+          studentId: live.studentId,
+          reminderDate: today,
+          reminderDateTimeAbidjan: nowAbidjan,
+          channel: 'whatsapp',
+          kind: 'autre',
+          summary: buildReminderSummaryFromNotification(live),
+          sentBy: actorEmail,
+          deviceId,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(opRef, {
+          tenantId: TENANT_ID,
+          operationId: opId,
+          operationType: 'reminder_create',
+          targetCollection: 'parentReminders',
+          targetId: reminderId,
+          deviceId,
+          actorUid: user.uid,
+          clientTimestamp: nowAbidjan,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.update(
+          notifRef,
+          stripUndefined({
+            messageBody: finalMsg.slice(0, 1800),
+            recipientName: finalName,
+            recipientPhone: finalPhone.slice(0, 40),
+            missingFields: nextMissing.length > 0 ? nextMissing : deleteField(),
+            status: 'envoyee',
+            approvedBy: live.approvedBy || actorEmail,
+            approvedAtAbidjan: live.approvedAtAbidjan || nowAbidjan,
+            sentBy: actorEmail,
+            sentAtAbidjan: nowAbidjan,
+            lastError: deleteField(),
+            reminderId,
+            deviceId,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      });
+
+      await writeAuditLog({
+        actionType: 'SEND_ABSENCE_NOTIFICATION',
+        targetCollection: 'absenceNotifications',
+        targetId: notif.id,
+        summary: `Notification d’absence envoyée (${notif.kind}) à ${finalName} pour ${notif.studentName}`,
+      });
+    },
+    [user, deviceId, absenceNotifications, ensureDeviceRegisteredForWrite, writeAuditLog]
+  );
+
+  const markAbsenceNotificationError = useCallback(
+    async (input: { notifId: string; errorMessage: string }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const notif = absenceNotifications.find((n) => n.id === input.notifId);
+      if (!notif) throw new Error('Notification introuvable.');
+      if (!canTransitionAbsenceNotificationStatus(notif.status, 'erreur_envoi')) {
+        throw new Error('Impossible de marquer en erreur une notification déjà envoyée.');
+      }
+      const errMsg = input.errorMessage.trim() || 'Échec d’envoi ou numéro invalide';
+      await ensureDeviceRegisteredForWrite();
+      await updateDoc(doc(db, 'absenceNotifications', notif.id), {
+        status: 'erreur_envoi',
+        lastError: errMsg.slice(0, 300),
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [user, deviceId, absenceNotifications, ensureDeviceRegisteredForWrite]
+  );
+
+  const retryAbsenceNotification = useCallback(
+    async (input: {
+      notifId: string;
+      messageBody?: string;
+      recipientName?: string;
+      recipientPhone?: string;
+    }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const notif = absenceNotifications.find((n) => n.id === input.notifId);
+      if (!notif) throw new Error('Notification introuvable.');
+      if (!canTransitionAbsenceNotificationStatus(notif.status, 'en_attente_validation')) {
+        throw new Error('Impossible de réessayer cette notification.');
+      }
+      const nextPhone =
+        input.recipientPhone !== undefined ? input.recipientPhone.trim() : notif.recipientPhone || '';
+      const hasValidPhone = Boolean(formatCiPhoneForWhatsApp(nextPhone));
+      const nextName =
+        input.recipientName !== undefined && input.recipientName.trim()
+          ? input.recipientName.trim().slice(0, 160)
+          : notif.recipientName;
+      const nextMsg = (input.messageBody ?? notif.messageBody).trim();
+      if (!nextMsg) throw new Error('Le message ne peut pas être vide.');
+
+      const missing = (notif.missingFields || []).filter(
+        (m) => m !== 'Téléphone parent invalide ou manquant'
+      );
+      if (!hasValidPhone) missing.push('Téléphone parent invalide ou manquant');
+
+      await ensureDeviceRegisteredForWrite();
+      await updateDoc(
+        doc(db, 'absenceNotifications', notif.id),
+        stripUndefined({
+          messageBody: nextMsg.slice(0, 1800),
+          recipientName: nextName,
+          recipientPhone: nextPhone ? nextPhone.slice(0, 40) : deleteField(),
+          missingFields: missing.length > 0 ? missing : deleteField(),
+          status: 'en_attente_validation',
+          lastError: deleteField(),
+          deviceId,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    },
+    [user, deviceId, absenceNotifications, ensureDeviceRegisteredForWrite]
+  );
+
+  const cancelAbsenceNotification = useCallback(
+    async (input: { notifId: string; reason: string }) => {
+      if (!user || !deviceId) throw new Error('Non authentifié.');
+      const notif = absenceNotifications.find((n) => n.id === input.notifId);
+      if (!notif) throw new Error('Notification introuvable.');
+      if (!canTransitionAbsenceNotificationStatus(notif.status, 'annulee')) {
+        throw new Error('Une notification déjà envoyée ne peut pas être annulée.');
+      }
+      await ensureDeviceRegisteredForWrite();
+      await updateDoc(doc(db, 'absenceNotifications', notif.id), {
+        status: 'annulee',
+        cancelledBy: user.email!.toLowerCase(),
+        cancelledAtAbidjan: getCurrentAbidjanDateTime(),
+        cancelReason: (input.reason.trim() || 'Annulée par le responsable').slice(0, 280),
+        deviceId,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [user, deviceId, absenceNotifications, ensureDeviceRegisteredForWrite]
   );
 
   const markAllPresentForSession = useCallback(
@@ -4942,15 +5488,34 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
           'Pointage groupé impossible pour une séance à venir : la date sélectionnée est future (fuseau Abidjan).'
         );
       }
-      const eligibleStudents = students.filter(
-        (s) =>
-          s.groupId === session.groupId &&
-          s.status !== 'preinscrit' &&
-          s.status !== 'parti' &&
-          s.status !== 'archive'
+      if (session.status === 'annulee' || session.status === 'reportee') {
+        throw new Error('Pointage groupé impossible : cette séance a été annulée ou reportée.');
+      }
+      // Ne marque STRICTEMENT que les élèves non pointés (jamais d'écrasement d'absent/retard/présent)
+      const currentQueued = await listOfflineOperations(pinCryptoKey);
+      const effectiveAttendances: Array<Pick<AttendanceRecord, 'sessionId' | 'studentId' | 'status'>> = [
+        ...attendances,
+      ];
+      for (const op of currentQueued) {
+        if (op.kind !== 'attendance_mark' || op.status === 'conflict') continue;
+        const p = op.payload as {
+          sessionId: string;
+          studentId: string;
+          status: AttendanceStatus;
+        };
+        effectiveAttendances.push({
+          sessionId: p.sessionId,
+          studentId: p.studentId,
+          status: p.status,
+        });
+      }
+      const unmarkedStudents = selectUnmarkedStudentsForSession(
+        students,
+        effectiveAttendances,
+        session
       );
       let queuedAny = false;
-      for (const stu of eligibleStudents) {
+      for (const stu of unmarkedStudents) {
         const res = await markAttendance({
           sessionId: session.id,
           groupId: session.groupId,
@@ -4960,9 +5525,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         });
         if (res.queuedOffline) queuedAny = true;
       }
-      return { count: eligibleStudents.length, queuedOffline: queuedAny };
+      return { count: unmarkedStudents.length, queuedOffline: queuedAny };
     },
-    [students, markAttendance]
+    [students, attendances, pinCryptoKey, markAttendance]
   );
 
   // Payments, Refunds, Expenses, Other Revenues, Adjustments, Cash Closings
@@ -5242,66 +5807,126 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         createdBy: user.email!.toLowerCase(),
       };
 
+      // Pré-collecte des IDs de crédits liés au paiement source (complétée et re-lue par tx.get en transaction)
+      const candidateCreditIds = new Set<string>(
+        studentCredits
+          .filter((c) => c.sourcePaymentId === targetPayment.id)
+          .map((c) => c.id)
+      );
+      try {
+        const liveCredSnap = await getDocs(
+          query(
+            collection(db, 'studentCredits'),
+            where('tenantId', '==', TENANT_ID),
+            where('sourcePaymentId', '==', targetPayment.id)
+          )
+        );
+        liveCredSnap.forEach((docSnap) => candidateCreditIds.add(docSnap.id));
+      } catch {
+        // Si la pré-requête échoue, la transaction re-lit les IDs déjà connus et refuse si un trop-perçu est introuvable
+      }
+
+      // Pré-validation rapide côté client (la garantie réelle est rejouée sur snapshots frais dans la transaction)
+      const localLinkedCredits = studentCredits.filter(
+        (c) => c.sourcePaymentId === targetPayment.id
+      );
+      if (targetPayment.overpaymentCreditGenerated > 0 && candidateCreditIds.size === localLinkedCredits.length) {
+        computeRefundCreditSyncPlan({
+          payment: targetPayment,
+          refundAmount: input.amount,
+          sourceCredits: localLinkedCredits,
+        });
+      }
+
       const refPeriod =
         input.refundDate >= '2026-09-01' ? resolveTreasuryPeriodForDate(input.refundDate) : null;
       const refClosingRef = refPeriod
         ? doc(db, 'cashClosings', buildTreasuryClosingDocId(refPeriod.key))
         : null;
+      const opRef = doc(db, 'operations', operationId);
 
-      await runTransaction(db, async (tx) => {
+      const txOutcome = await runTransaction(db, async (tx) => {
         const payRef = doc(db, 'payments', targetPayment.id);
-        const paySnap = await tx.get(payRef);
-        if (refClosingRef) {
-          const closedSnap = await tx.get(refClosingRef);
-          if (closedSnap.exists()) {
-            const closedData = closedSnap.data() as CashClosing;
-            throw new Error(
-              `La période de trésorerie ${refPeriod!.label} est déjà clôturée (${closedData.reference}). Remboursement antidaté bloqué.`
-            );
-          }
-        }
-        if (!paySnap.exists()) throw new Error('Paiement introuvable.');
-        const freshPay = paySnap.data() as Payment;
-        if (freshPay.status !== 'valide') {
-          throw new Error('Impossible de rembourser un paiement déjà annulé.');
-        }
-        if (freshPay.refundedAmount + input.amount > freshPay.amountCashReceived) {
-          throw new Error('Dépassement du montant net encaissé.');
-        }
-
-        tx.update(payRef, {
-          refundedAmount: freshPay.refundedAmount + input.amount,
-          deviceId,
-          updatedAt: serverTimestamp(),
-        });
-
-        tx.set(
-          doc(db, 'refunds', refundId),
-          stripUndefined({
-            ...refObj,
-            id: undefined,
-            createdAt: serverTimestamp(),
-          })
-        );
-
-        tx.set(doc(db, 'operations', operationId), {
-          tenantId: TENANT_ID,
-          operationId,
-          operationType: 'refund_create',
-          targetCollection: 'refunds',
-          targetId: refundId,
-          deviceId,
-          actorUid: user.uid,
-          clientTimestamp: getCurrentAbidjanDateTime(),
-          createdAt: serverTimestamp(),
+        return executeAtomicRefundPlan({
+          refundAmount: input.amount,
+          periodLabel: refPeriod?.label || input.refundDate,
+          tx: {
+            hasOperation: async () => (await tx.get(opRef)).exists(),
+            getClosedPeriodReference: async () => {
+              if (!refClosingRef) return null;
+              const closedSnap = await tx.get(refClosingRef);
+              if (!closedSnap.exists()) return null;
+              return (closedSnap.data() as CashClosing).reference;
+            },
+            getPayment: async () => {
+              const paySnap = await tx.get(payRef);
+              if (!paySnap.exists()) return null;
+              return { ...(paySnap.data() as Payment), id: paySnap.id };
+            },
+            getLinkedCredits: async () => {
+              const freshCredits: StudentCredit[] = [];
+              for (const credId of Array.from(candidateCreditIds).sort()) {
+                const cSnap = await tx.get(doc(db, 'studentCredits', credId));
+                if (cSnap.exists()) {
+                  freshCredits.push({ ...(cSnap.data() as StudentCredit), id: cSnap.id });
+                }
+              }
+              return freshCredits;
+            },
+            updatePaymentRefundedAmount: (newRefundedAmount) => {
+              tx.update(payRef, {
+                refundedAmount: newRefundedAmount,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            },
+            updateCredit: (upd) => {
+              tx.update(doc(db, 'studentCredits', upd.creditId), {
+                remainingAmount: upd.newRemaining,
+                status: upd.newStatus,
+                deviceId,
+                updatedAt: serverTimestamp(),
+              });
+            },
+            createRefund: () => {
+              tx.set(
+                doc(db, 'refunds', refundId),
+                stripUndefined({
+                  ...refObj,
+                  id: undefined,
+                  createdAt: serverTimestamp(),
+                })
+              );
+            },
+            createOperation: () => {
+              tx.set(opRef, {
+                tenantId: TENANT_ID,
+                operationId,
+                operationType: 'refund_create',
+                targetCollection: 'refunds',
+                targetId: refundId,
+                deviceId,
+                actorUid: user.uid,
+                clientTimestamp: getCurrentAbidjanDateTime(),
+                createdAt: serverTimestamp(),
+              });
+            },
+          },
         });
       });
+
+      const creditDetail =
+        txOutcome.plan && txOutcome.plan.creditUpdates.length > 0
+          ? ` · crédits synchronisés : ${txOutcome.plan.creditUpdates
+              .map((u) => `${u.creditId} (−${u.deductedAmount} FCFA → ${u.newStatus})`)
+              .join(', ')}`
+          : '';
 
       await writeAuditLog({
         actionType: 'CREATE_REFUND',
         targetCollection: 'refunds',
         targetId: refundId,
-        summary: `Remboursement ${refundReceiptNumber} de ${input.amount} FCFA sur ${targetPayment.receiptNumber}`,
+        summary: `Remboursement ${refundReceiptNumber} de ${input.amount} FCFA sur ${targetPayment.receiptNumber}${creditDetail}`,
       });
 
       return refObj;
@@ -5313,6 +5938,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       verifyExpressGate,
       payments,
       refunds,
+      studentCredits,
       cashClosings,
       writeAuditLog,
     ]
@@ -7088,6 +7714,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
       prospects: cleanList(prospects),
       prospectFollowUps: cleanList(prospectFollowUps),
       parentReminders: cleanList(parentReminders),
+      absenceNotifications: cleanList(absenceNotifications),
       paymentPromises: cleanList(paymentPromises),
       paymentPromiseHistory: cleanList(paymentPromiseHistory),
       studentDiscounts: cleanList(studentDiscounts),
@@ -7119,6 +7746,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     prospects,
     prospectFollowUps,
     parentReminders,
+    absenceNotifications,
     paymentPromises,
     paymentPromiseHistory,
     studentDiscounts,
@@ -7378,6 +8006,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         expenses: 'expenses',
         otherRevenues: 'otherRevenues',
         prospects: 'prospects',
+        absenceNotifications: 'absenceNotifications',
         paymentPromises: 'paymentPromises',
         studentDiscounts: 'studentDiscounts',
       };
@@ -8097,6 +8726,8 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
   ]);
 
   const mergedAttendances = useMemo(() => {
+    const liveVersionById = new Map(attendances.map((a) => [a.id, a.version]));
+    const queuedCountById = new Map<string, number>();
     const offlineMap = new Map<string, AttendanceRecord>();
     for (const op of offlineQueue) {
       if (op.kind !== 'attendance_mark') continue;
@@ -8109,6 +8740,9 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         status: AttendanceStatus;
         note?: string;
       };
+      const prevCount = queuedCountById.get(p.attendanceId) || 0;
+      const nextCount = op.status !== 'conflict' ? prevCount + 1 : prevCount;
+      queuedCountById.set(p.attendanceId, nextCount);
       offlineMap.set(p.attendanceId, {
         id: p.attendanceId,
         tenantId: TENANT_ID,
@@ -8118,7 +8752,10 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         date: p.date,
         status: p.status,
         note: p.note,
-        version: 1,
+        version: computeNextExpectedAttendanceVersion(
+          liveVersionById.get(p.attendanceId),
+          nextCount
+        ),
         operationId: op.operationId,
         deviceId: deviceId || 'local',
         pendingServer: true,
@@ -8226,6 +8863,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'studentCredits',
         'prospects',
         'parentReminders',
+        'absenceNotifications',
         'paymentPromises',
         'studentDiscounts',
         'groupAssignments',
@@ -8261,6 +8899,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
               (colName === 'studentCredits' ||
                 colName === 'groupAssignments' ||
                 colName === 'parentReminders' ||
+                colName === 'absenceNotifications' ||
                 colName === 'paymentPromises' ||
                 colName === 'studentDiscounts' ||
                 colName === 'attendances') &&
@@ -8416,6 +9055,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
         'studentCredits',
         'groupAssignments',
         'parentReminders',
+        'absenceNotifications',
         'paymentPromises',
         'studentDiscounts',
       ] as const;
@@ -8600,6 +9240,7 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     prospects,
     prospectFollowUps,
     parentReminders: mergedParentReminders,
+    absenceNotifications,
     paymentPromises,
     paymentPromiseHistory,
     studentDiscounts,
@@ -8630,6 +9271,11 @@ export const CapSavoirProvider: React.FC<{ children: ReactNode }> = ({ children 
     recordCenterClosure,
     markAttendance,
     markAllPresentForSession,
+    approveAbsenceNotification,
+    markAbsenceNotificationSent,
+    markAbsenceNotificationError,
+    retryAbsenceNotification,
+    cancelAbsenceNotification,
     recordPayment,
     recordFamilyGroupedPayment,
     recordParentReminder,

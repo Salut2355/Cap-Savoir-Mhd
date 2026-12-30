@@ -1,6 +1,7 @@
 import type {
   AcademicLevel,
   AttendanceRecord,
+  AttendanceStatus,
   CourseSession,
   Group,
   GroupScheduleHistory,
@@ -890,7 +891,10 @@ export function computeAttendanceStats(
       cancelledSessions += 1;
       continue;
     }
-    if (s.status === 'reportee') postponedSessions += 1;
+    if (s.status === 'reportee') {
+      postponedSessions += 1;
+      continue;
+    }
     if (s.status === 'deplacee') movedSessions += 1;
     if (s.status === 'realisee') realizedSessions += 1;
     if (s.status === 'prevue') plannedSessions += 1;
@@ -927,6 +931,55 @@ export function computeAttendanceStats(
     absentUnjustifiedCount,
     attendanceRatePercent,
   };
+}
+
+/**
+ * Retourne uniquement les élèves éligibles d'une séance qui n'ont pas encore de pointage effectif
+ * (absents de `attendances` ou au statut `non_pointe`). Garantit que « Tous présents » n'écrase
+ * jamais un présent, retard ou absent déjà saisi.
+ */
+export function selectUnmarkedStudentsForSession<
+  T extends Pick<Student, 'id' | 'groupId' | 'status'>
+>(
+  students: ReadonlyArray<T>,
+  attendances: ReadonlyArray<Pick<AttendanceRecord, 'sessionId' | 'studentId' | 'status'>>,
+  session: Pick<CourseSession, 'id' | 'groupId' | 'status'>
+): T[] {
+  if (session.status === 'annulee' || session.status === 'reportee') {
+    return [];
+  }
+  const markedStudentIds = new Set<string>();
+  for (const att of attendances) {
+    if (att.sessionId === session.id && att.status !== 'non_pointe') {
+      markedStudentIds.add(att.studentId);
+    }
+  }
+  return students.filter(
+    (s) =>
+      s.groupId === session.groupId &&
+      studentOccupiesGroupSeat(s.status) &&
+      !markedStudentIds.has(s.id)
+  );
+}
+
+/**
+ * Calcule la version attendue (`expectedVersion`) pour un prochain pointage ou une correction,
+ * en tenant compte de la version serveur connue ET des opérations hors ligne non en conflit déjà
+ * en attente pour le même `attendanceId`.
+ */
+export function computeNextExpectedAttendanceVersion(
+  liveServerVersion: number | undefined,
+  queuedNonConflictOpsCount: number
+): number {
+  const base =
+    typeof liveServerVersion === 'number' && Number.isFinite(liveServerVersion) && liveServerVersion > 0
+      ? Math.floor(liveServerVersion)
+      : 0;
+  const queued =
+    Number.isFinite(queuedNonConflictOpsCount) && queuedNonConflictOpsCount > 0
+      ? Math.floor(queuedNonConflictOpsCount)
+      : 0;
+  return base + queued;
 }
 
 export interface UnmarkedSessionAlert {
@@ -1123,4 +1176,112 @@ export function findUpcomingGroupCourses(params: {
       a.group.code.localeCompare(b.group.code)
   );
 }
+
+export interface ConsecutiveAbsenceAlert {
+  studentId: string;
+  groupId: string;
+  consecutiveCount: number;
+  latestAbsenceDate: string;
+  dates: string[];
+}
+
+/**
+ * Détecte les élèves cumulant au moins `minConsecutive` absences non justifiées consécutives
+ * sur les séances actives (annulées et reportées strictement exclues), triées de la plus récente à la plus ancienne.
+ */
+export function findConsecutiveUnjustifiedAbsences(
+  students: ReadonlyArray<Pick<Student, 'id' | 'groupId' | 'status' | 'firstName' | 'lastName'>>,
+  sessions: ReadonlyArray<Pick<CourseSession, 'id' | 'date' | 'startTime' | 'status'>>,
+  attendances: ReadonlyArray<Pick<AttendanceRecord, 'sessionId' | 'studentId' | 'status'>>,
+  options?: {
+    groupId?: string;
+    minConsecutive?: number;
+    upToDate?: string;
+  }
+): ConsecutiveAbsenceAlert[] {
+  const minConsecutive = Math.max(1, Math.floor(options?.minConsecutive ?? 2));
+  const upToDate = options?.upToDate;
+  const targetGroupId = options?.groupId;
+
+  const activeSessionById = new Map<
+    string,
+    Pick<CourseSession, 'id' | 'date' | 'startTime' | 'status'>
+  >();
+  for (const s of sessions) {
+    if (s.status === 'annulee' || s.status === 'reportee') continue;
+    if (upToDate && s.date > upToDate) continue;
+    activeSessionById.set(s.id, s);
+  }
+
+  if (activeSessionById.size === 0) return [];
+
+  const recordsByStudentId = new Map<
+    string,
+    Array<{ date: string; startTime: string; sessionId: string; status: AttendanceStatus }>
+  >();
+
+  for (const a of attendances) {
+    if (a.status === 'non_pointe') continue;
+    const sess = activeSessionById.get(a.sessionId);
+    if (!sess) continue;
+    let bucket = recordsByStudentId.get(a.studentId);
+    if (!bucket) {
+      bucket = [];
+      recordsByStudentId.set(a.studentId, bucket);
+    }
+    bucket.push({
+      date: sess.date,
+      startTime: sess.startTime,
+      sessionId: sess.id,
+      status: a.status,
+    });
+  }
+
+  const alerts: Array<ConsecutiveAbsenceAlert & { sortName: string }> = [];
+
+  for (const stu of students) {
+    if (!studentOccupiesGroupSeat(stu.status)) continue;
+    if (targetGroupId && stu.groupId !== targetGroupId) continue;
+
+    const bucket = recordsByStudentId.get(stu.id);
+    if (!bucket || bucket.length < minConsecutive) continue;
+
+    bucket.sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        b.startTime.localeCompare(a.startTime) ||
+        b.sessionId.localeCompare(a.sessionId)
+    );
+
+    const streakDates: string[] = [];
+    for (const entry of bucket) {
+      if (entry.status === 'absent_non_justifie') {
+        streakDates.push(entry.date);
+      } else {
+        break;
+      }
+    }
+
+    if (streakDates.length >= minConsecutive) {
+      alerts.push({
+        studentId: stu.id,
+        groupId: stu.groupId,
+        consecutiveCount: streakDates.length,
+        latestAbsenceDate: streakDates[0],
+        dates: streakDates,
+        sortName: `${stu.lastName} ${stu.firstName}`,
+      });
+    }
+  }
+
+  return alerts
+    .sort(
+      (a, b) =>
+        b.consecutiveCount - a.consecutiveCount ||
+        b.latestAbsenceDate.localeCompare(a.latestAbsenceDate) ||
+        a.sortName.localeCompare(b.sortName, 'fr')
+    )
+    .map(({ sortName: _ignored, ...rest }) => rest);
+}
+
 

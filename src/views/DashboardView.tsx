@@ -776,11 +776,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   };
 
-  const emittedRemainingAmount = Math.max(
-    0,
-    activeCycleFinance.remainingDue - activeCycleFinance.projectedExpected
+  const emittedRemainingAmount = activeCycleFinance.invoiceRows.reduce(
+    (acc, row) => acc + row.remainingDue,
+    0
   );
+  const lateRemainingAmount = activeCycleFinance.invoiceRows
+    .filter((row) => row.isLate)
+    .reduce((acc, row) => acc + row.remainingDue, 0);
   const cycleTotalAmount = activeCycleFinance.totalExpected;
+  const cycleCoherenceDelta =
+    cycleTotalAmount -
+    (activeCycleFinance.netSettled +
+      emittedRemainingAmount +
+      activeCycleFinance.projectedExpected);
+  const cycleLateSubsetOk = lateRemainingAmount <= emittedRemainingAmount;
   const settledBarPct =
     cycleTotalAmount > 0
       ? Math.min(100, (activeCycleFinance.netSettled / cycleTotalAmount) * 100)
@@ -800,6 +809,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     activeCycleFinance.lateInvoicesCount +
     activeCycleFinance.partialCount +
     activeCycleFinance.dueNowCount;
+  const activeCycleStatusLabel =
+    activeCycle.key === currentCycle.key
+      ? 'En cours'
+      : activeCycle.endDate < today
+        ? 'Passé'
+        : 'À venir';
 
   return (
     <div className="space-y-4">
@@ -852,10 +867,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* POINT FOCAL UNIQUE : Suivi du cycle */}
         <section className="lg:col-span-7 rounded-2xl bg-[#202A55] text-white overflow-hidden flex flex-col justify-between shadow-[0_4px_14px_rgba(32,42,85,0.16)]">
           <div className="px-5 pt-5 pb-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <h3 className="text-sm font-bold text-white/95 leading-tight">
-                Suivi du cycle · {activeCycleShortLabel}
-              </h3>
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-white leading-tight">
+                  Suivi du cycle · {activeCycleShortLabel}
+                </h3>
+                <p className="text-xs text-white/75 mt-0.5 tabular-nums">
+                  {formatDateFr(activeCycle.startDate)} → {formatDateFr(activeCycle.endDate)}
+                  <span aria-hidden="true"> · </span>
+                  {activeCycleStatusLabel}
+                </p>
+              </div>
               <select
                 aria-label="Sélectionner le cycle de suivi"
                 value={activeCycle.key}
@@ -868,7 +890,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {availableCycles.map((p) => {
                   const statusLabel =
                     p.key === currentCycle.key
-                      ? 'Actif'
+                      ? 'En cours'
                       : p.endDate < today
                         ? 'Passé'
                         : 'À venir';
@@ -881,33 +903,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </select>
             </div>
 
+            {/* 1. MONTANT RÉGLÉ : grand chiffre principal */}
             <div>
-              <p className="text-[30px] sm:text-[36px] font-extrabold tracking-tight text-white tabular-nums leading-[1.08] break-words">
-                {formatFCFA(activeCycleFinance.totalExpected)}
+              <p className="text-xs font-semibold text-white/75">Montant réglé</p>
+              <p className="text-[32px] sm:text-[38px] font-extrabold tracking-tight text-[#6EE7B7] tabular-nums leading-[1.06] mt-0.5 break-words">
+                {formatFCFA(activeCycleFinance.netSettled)}
               </p>
-              <p className="text-xs text-white/70 mt-1 tabular-nums">
-                attendus
-                <span aria-hidden="true"> · </span>
+              <p className="text-xs text-white/75 mt-1 tabular-nums">
                 {activeCycleFinance.settlementRatePercent === null
-                  ? 'aucune échéance'
-                  : `${activeCycleFinance.settlementRatePercent} % recouvré`}
-                <span aria-hidden="true"> · </span>
-                {formatDateFr(activeCycle.startDate)} → {formatDateFr(activeCycle.endDate)}
+                  ? 'Aucune échéance sur ce cycle'
+                  : `${activeCycleFinance.settlementRatePercent} % recouvré sur ${formatFCFA(activeCycleFinance.totalExpected)}`}
+                {activeCycleFinance.advanceSettledAmount > 0
+                  ? ` · dont ${formatFCFA(activeCycleFinance.advanceSettledAmount)} anticipé(s)`
+                  : ''}
               </p>
             </div>
 
-            {/* Barre segmentée 3 états sur fond sombre */}
+            {/* Barre segmentée 3 états : Réglé + Émis restant dû + À venir = Total attendu */}
             <div
-              className="h-5 w-full rounded-full bg-white/12 overflow-hidden flex text-[11px] font-bold tabular-nums"
+              className="h-4 w-full rounded-full bg-white/15 overflow-hidden flex text-[11px] font-bold tabular-nums"
               role="img"
-              aria-label={`Répartition du cycle : ${formatFCFA(activeCycleFinance.netSettled)} réglés, ${formatFCFA(emittedRemainingAmount)} émis dus, ${formatFCFA(activeCycleFinance.projectedExpected)} à venir`}
+              aria-label={`Répartition du cycle : ${formatFCFA(activeCycleFinance.netSettled)} réglés, ${formatFCFA(emittedRemainingAmount)} émis restant dû, ${formatFCFA(activeCycleFinance.projectedExpected)} à venir`}
             >
               {settledBarPct > 0 && (
                 <div
                   className="h-full bg-[#34D399] text-[#052E16] flex items-center justify-center transition-all duration-200 overflow-hidden"
                   style={{ width: `${settledBarPct}%` }}
                 >
-                  {settledBarPct >= 16 ? `${Math.round(settledBarPct)}%` : ''}
+                  {settledBarPct >= 18 ? `${Math.round(settledBarPct)}%` : ''}
                 </div>
               )}
               {emittedDueBarPct > 0 && (
@@ -915,7 +938,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   className="h-full bg-[#F59E0B] text-[#202A55] flex items-center justify-center transition-all duration-200 overflow-hidden"
                   style={{ width: `${emittedDueBarPct}%` }}
                 >
-                  {emittedDueBarPct >= 16 ? `${Math.round(emittedDueBarPct)}%` : ''}
+                  {emittedDueBarPct >= 18 ? `${Math.round(emittedDueBarPct)}%` : ''}
                 </div>
               )}
               {projectedBarPct > 0 && (
@@ -923,50 +946,71 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   className="h-full bg-[#93C5FD] text-[#172554] flex items-center justify-center transition-all duration-200 overflow-hidden"
                   style={{ width: `${projectedBarPct}%` }}
                 >
-                  {projectedBarPct >= 16 ? `${Math.round(projectedBarPct)}%` : ''}
+                  {projectedBarPct >= 18 ? `${Math.round(projectedBarPct)}%` : ''}
                 </div>
               )}
             </div>
 
-            {/* 3 colonnes uniques — zéro duplication avec "Restant" */}
-            <div className="grid grid-cols-3 divide-x divide-white/12 pt-1">
-              <div className="pr-2 sm:pr-4 min-w-0">
-                <p className="text-[11px] text-white/70">Réglé</p>
-                <p className="text-sm sm:text-base font-extrabold text-[#6EE7B7] tabular-nums mt-0.5 break-words">
-                  {formatFCFA(activeCycleFinance.netSettled)}
+            {/* 2. Total attendu & 3. Reste à payer */}
+            <div className="grid grid-cols-2 divide-x divide-white/15 border-t border-white/12 pt-3">
+              <div className="pr-3 min-w-0">
+                <p className="text-[11px] text-white/75">Total attendu</p>
+                <p className="text-base sm:text-lg font-extrabold text-white tabular-nums mt-0.5 break-words">
+                  {formatFCFA(activeCycleFinance.totalExpected)}
                 </p>
-                {activeCycleFinance.advanceSettledAmount > 0 && (
-                  <p className="text-[10px] text-white/60 tabular-nums leading-tight mt-0.5">
-                    +{formatFCFA(activeCycleFinance.advanceSettledAmount)} anticipé
-                  </p>
-                )}
-              </div>
-
-              <div className="px-2 sm:px-4 min-w-0">
-                <p className="text-[11px] text-white/70">Émis dû</p>
-                <p className="text-sm sm:text-base font-extrabold text-[#FCD34D] tabular-nums mt-0.5 break-words">
-                  {formatFCFA(emittedRemainingAmount)}
-                  <span className="text-white/65 font-semibold text-xs">
-                    {' '}· {emittedUnpaidCount}
-                  </span>
+                <p className="text-[11px] text-white/70 tabular-nums mt-0.5 leading-snug">
+                  {activeCycleFinance.totalInstallmentsCount} échéance{activeCycleFinance.totalInstallmentsCount > 1 ? 's' : ''} · {activeCycleFinance.emittedInvoicesCount} émise{activeCycleFinance.emittedInvoicesCount > 1 ? 's' : ''} · {activeCycleFinance.projectedInvoicesCount} à venir
                 </p>
-                {activeCycleFinance.lateInvoicesCount > 0 && (
-                  <p className="text-[10px] text-[#FCA5A5] tabular-nums leading-tight mt-0.5">
-                    dont {activeCycleFinance.lateInvoicesCount} en retard
-                  </p>
-                )}
               </div>
-
-              <div className="pl-2 sm:pl-4 min-w-0">
-                <p className="text-[11px] text-white/70">À venir</p>
-                <p className="text-sm sm:text-base font-extrabold text-[#BFDBFE] tabular-nums mt-0.5 break-words">
-                  {formatFCFA(activeCycleFinance.projectedExpected)}
-                  <span className="text-white/65 font-semibold text-xs">
-                    {' '}· {activeCycleFinance.projectedInvoicesCount}
-                  </span>
+              <div className="pl-3 min-w-0">
+                <p className="text-[11px] text-white/75">Reste à payer</p>
+                <p className="text-base sm:text-lg font-extrabold text-[#FCD34D] tabular-nums mt-0.5 break-words">
+                  {formatFCFA(activeCycleFinance.remainingDue)}
+                </p>
+                <p className="text-[11px] text-white/70 tabular-nums mt-0.5 leading-snug">
+                  Attendu − réglé et affecté
                 </p>
               </div>
             </div>
+
+            {/* 4. Émis restant dû | 5. À venir | 6. Impayés en retard (sous-ensemble d'émis restant dû) */}
+            <div className="grid grid-cols-3 divide-x divide-white/12 border-t border-white/12 pt-3">
+              <div className="pr-2 sm:pr-3 min-w-0">
+                <p className="text-[11px] text-white/75">Émis restant dû</p>
+                <p className="text-sm sm:text-base font-extrabold text-[#FCD34D] tabular-nums mt-0.5 break-words">
+                  {formatFCFA(emittedRemainingAmount)}
+                </p>
+                <p className="text-[11px] text-white/65 tabular-nums mt-0.5">
+                  {emittedUnpaidCount} émise{emittedUnpaidCount > 1 ? 's' : ''}
+                </p>
+              </div>
+
+              <div className="px-2 sm:px-3 min-w-0">
+                <p className="text-[11px] text-white/75">À venir</p>
+                <p className="text-sm sm:text-base font-extrabold text-[#BFDBFE] tabular-nums mt-0.5 break-words">
+                  {formatFCFA(activeCycleFinance.projectedExpected)}
+                </p>
+                <p className="text-[11px] text-white/65 tabular-nums mt-0.5">
+                  {activeCycleFinance.projectedInvoicesCount} non émise{activeCycleFinance.projectedInvoicesCount > 1 ? 's' : ''}
+                </p>
+              </div>
+
+              <div className="pl-2 sm:pl-3 min-w-0">
+                <p className="text-[11px] text-white/75">En retard</p>
+                <p className="text-sm sm:text-base font-extrabold text-[#FCA5A5] tabular-nums mt-0.5 break-words">
+                  {formatFCFA(lateRemainingAmount)}
+                </p>
+                <p className="text-[11px] text-white/65 tabular-nums mt-0.5">
+                  {activeCycleFinance.lateInvoicesCount} · inclus émis dû
+                </p>
+              </div>
+            </div>
+
+            {(cycleCoherenceDelta !== 0 || !cycleLateSubsetOk) && (
+              <p className="text-xs font-semibold text-[#FCA5A5] border-t border-white/15 pt-2.5 tabular-nums">
+                Écart de cohérence détecté : attendu {formatFCFA(cycleTotalAmount)} vs somme (réglé + émis dû + à venir) = {formatFCFA(activeCycleFinance.netSettled + emittedRemainingAmount + activeCycleFinance.projectedExpected)}. Vérifier dans Finances → Contrôle de cohérence.
+              </p>
+            )}
           </div>
 
           <button
@@ -1028,14 +1072,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
 
         {/* CARTE SECONDAIRE BLANCHE : Trésorerie globale (caisse réelle, tous cycles) */}
-        <section className="lg:col-span-5 cs-panel px-5 py-4 lg:py-5 flex flex-col justify-between gap-3">
+        <section className="lg:col-span-5 cs-panel px-5 py-4 lg:py-5 flex flex-col justify-between gap-3.5">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h3 className="text-xs sm:text-sm font-bold text-[#202A55]">
-                Trésorerie globale · caisse réelle
+              <h3 className="text-sm font-bold text-[#202A55]">
+                Trésorerie globale
               </h3>
-              <p className="text-[11px] text-[#525B76] mt-0.5 hidden lg:block">
-                Solde disponible tous cycles
+              <p className="text-xs text-[#525B76] mt-0.5">
+                Caisse réelle · dates effectives des mouvements
                 {grandTreasury.initialBalance !== 0
                   ? ` · initial ${formatFCFA(grandTreasury.initialBalance)}`
                   : ''}
@@ -1051,43 +1095,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </button>
           </div>
 
-          {/* Mobile : compact en 1 ligne | Desktop : aéré avec 2 colonnes */}
-          <div className="flex lg:hidden items-center justify-between gap-3">
-            <p className="text-xl font-extrabold text-[#202A55] tabular-nums break-words">
-              {formatFCFA(grandTreasury.availableBalance)}
-            </p>
-            <div className="text-right text-[11px] font-bold tabular-nums shrink-0 leading-snug">
-              <p className="text-[#0C7A17]">+{formatFCFA(grandTreasury.totalInflows)}</p>
-              <p className="text-[#A8201A]">−{formatFCFA(grandTreasury.totalOutflows)}</p>
+          <div className="space-y-3">
+            <div>
+              <p className="text-xs font-semibold text-[#525B76]">Solde disponible</p>
+              <p className="text-[28px] sm:text-[32px] font-extrabold tracking-tight text-[#202A55] tabular-nums leading-tight mt-0.5 break-words">
+                {formatFCFA(grandTreasury.availableBalance)}
+              </p>
             </div>
-          </div>
 
-          <div className="hidden lg:block space-y-4">
-            <p className="text-[32px] font-extrabold tracking-tight text-[#202A55] tabular-nums leading-none break-words">
-              {formatFCFA(grandTreasury.availableBalance)}
-            </p>
-
-            <div className="grid grid-cols-2 gap-4 pt-3.5 border-t border-[#DFE0E1]/80">
+            <div className="grid grid-cols-2 gap-3 pt-3 border-t border-[#DFE0E1]/80">
               <div className="min-w-0">
-                <p className="text-base font-extrabold text-[#0C7A17] tabular-nums break-words">
+                <p className="text-[11px] text-[#525B76]">Argent réellement entré</p>
+                <p className="text-base font-extrabold text-[#0C7A17] tabular-nums mt-0.5 break-words">
                   +{formatFCFA(grandTreasury.totalInflows)}
                 </p>
-                <p className="text-[11px] text-[#525B76]">Entrées</p>
               </div>
               <div className="min-w-0">
-                <p className="text-base font-extrabold text-[#A8201A] tabular-nums break-words">
+                <p className="text-[11px] text-[#525B76]">Argent réellement sorti</p>
+                <p className="text-base font-extrabold text-[#A8201A] tabular-nums mt-0.5 break-words">
                   −{formatFCFA(grandTreasury.totalOutflows)}
                 </p>
-                <p className="text-[11px] text-[#525B76]">Sorties</p>
               </div>
             </div>
           </div>
 
-          {unallocatedCredits > 0 && (
-            <p className="text-[11px] text-[#525B76] tabular-nums">
-              Crédits élèves non affectés inclus : {formatFCFA(unallocatedCredits)}
-            </p>
-          )}
+          <p className="text-[11px] text-[#525B76] tabular-nums pt-2 border-t border-[#DFE0E1]/60">
+            Crédits élèves non affectés : <strong className="text-[#202A55]">{formatFCFA(unallocatedCredits)}</strong>
+            {' '}· information complémentaire (déjà inclus, non recomptés)
+          </p>
 
           {/* Raccourcis texte discrets sur bureau uniquement */}
           <div className="hidden lg:flex items-center gap-3 pt-2 border-t border-[#DFE0E1]/60 text-xs font-semibold">

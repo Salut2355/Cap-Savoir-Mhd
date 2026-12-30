@@ -201,7 +201,7 @@ service cloud.firestore {
     // --- Paramètres du centre & Politique de sécurité ---
     function isValidCenterSettings(d) {
       return d.keys().hasAll(['tenantId', 'centerName', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'schemaVersion', 'initialSetupDone', 'deviceId', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['tenantId', 'centerName', 'tagline', 'address', 'phone', 'email', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'preBillingLeadDays', 'schemaVersion', 'initialSetupDone', 'lastSuccessfulBackupAt', 'lastSuccessfulBackupDate', 'deviceId', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['tenantId', 'centerName', 'tagline', 'address', 'phone', 'email', 'timezone', 'currency', 'lateDays', 'suspensionDays', 'preBillingLeadDays', 'schemaVersion', 'initialSetupDone', 'lastSuccessfulBackupAt', 'lastSuccessfulBackupDate', 'absenceNotifValidationRequired', 'absenceNotifAutoSendEnabled', 'absenceNotifAlertThreshold', 'absenceNotifFollowUpCooldownDays', 'absenceNotifTemplate', 'absenceNotifRepeatTemplate', 'deviceId', 'createdAt', 'updatedAt'])
         && d.tenantId == 'cap_savoir'
         && isNonEmptyStr(d.centerName, 120)
         && (!('tagline' in d) || isOptStr(d.tagline, 160))
@@ -217,6 +217,12 @@ service cloud.firestore {
         && d.initialSetupDone is bool
         && (!('lastSuccessfulBackupAt' in d) || isOptStr(d.lastSuccessfulBackupAt, 60))
         && (!('lastSuccessfulBackupDate' in d) || isOptStr(d.lastSuccessfulBackupDate, 20))
+        && (!('absenceNotifValidationRequired' in d) || d.absenceNotifValidationRequired is bool)
+        && (!('absenceNotifAutoSendEnabled' in d) || d.absenceNotifAutoSendEnabled is bool)
+        && (!('absenceNotifAlertThreshold' in d) || (d.absenceNotifAlertThreshold is int && d.absenceNotifAlertThreshold >= 2 && d.absenceNotifAlertThreshold <= 20))
+        && (!('absenceNotifFollowUpCooldownDays' in d) || (d.absenceNotifFollowUpCooldownDays is int && d.absenceNotifFollowUpCooldownDays >= 1 && d.absenceNotifFollowUpCooldownDays <= 90))
+        && (!('absenceNotifTemplate' in d) || isOptStr(d.absenceNotifTemplate, 1500))
+        && (!('absenceNotifRepeatTemplate' in d) || isOptStr(d.absenceNotifRepeatTemplate, 1500))
         && isValidId(d.deviceId);
     }
 
@@ -1600,6 +1606,92 @@ service cloud.firestore {
         && canWriteWithDevice(incoming());
       allow update: if false;
       allow delete: if false;
+    }
+
+    // --- File de validation & traçabilité des notifications d'absences injustifiées ---
+    function isValidAbsenceNotification(d) {
+      return d.keys().hasAll([
+          'tenantId', 'sessionId', 'groupId', 'groupCode', 'studentId', 'studentName',
+          'absenceDate', 'startTime', 'endTime', 'recipientName', 'attendanceStatus',
+          'attendanceVersion', 'absenceCount', 'kind', 'status', 'messageBody',
+          'createdBy', 'createdAtAbidjan', 'deviceId', 'createdAt', 'updatedAt'
+        ])
+        && d.keys().hasOnly([
+          'tenantId', 'sessionId', 'groupId', 'groupCode', 'studentId', 'studentName',
+          'absenceDate', 'startTime', 'endTime', 'nextSessionDate', 'nextSessionTime',
+          'recipientName', 'recipientPhone', 'attendanceStatus', 'attendanceVersion',
+          'absenceCount', 'kind', 'status', 'messageBody', 'missingFields',
+          'followUpSuppressed', 'followUpSuppressedReason', 'createdBy',
+          'createdAtAbidjan', 'approvedBy', 'approvedAtAbidjan', 'sentBy',
+          'sentAtAbidjan', 'cancelledBy', 'cancelledAtAbidjan', 'cancelReason',
+          'lastError', 'reminderId', 'deviceId', 'createdAt', 'updatedAt'
+        ])
+        && d.tenantId == 'cap_savoir'
+        && isValidId(d.sessionId)
+        && isValidId(d.groupId)
+        && isNonEmptyStr(d.groupCode, 40)
+        && isValidId(d.studentId)
+        && isNonEmptyStr(d.studentName, 160)
+        && isIsoDateStr(d.absenceDate)
+        && isNonEmptyStr(d.startTime, 20)
+        && isNonEmptyStr(d.endTime, 20)
+        && (!('nextSessionDate' in d) || isIsoDateStr(d.nextSessionDate))
+        && (!('nextSessionTime' in d) || isOptStr(d.nextSessionTime, 20))
+        && isNonEmptyStr(d.recipientName, 160)
+        && (!('recipientPhone' in d) || isOptStr(d.recipientPhone, 40))
+        && isNonEmptyStr(d.attendanceStatus, 40)
+        && d.attendanceVersion is int && d.attendanceVersion >= 1
+        && d.absenceCount is int && d.absenceCount >= 1 && d.absenceCount <= 500
+        && d.kind in ['absence_injustifiee', 'alerte_seuil']
+        && d.status in ['en_attente_validation', 'approuvee', 'prete_envoi_auto', 'envoyee', 'erreur_envoi', 'annulee']
+        && isNonEmptyStr(d.messageBody, 1800)
+        && (!('missingFields' in d) || (d.missingFields is list && d.missingFields.size() <= 10 && (d.missingFields.size() == 0 || isOptStr(d.missingFields[0], 120))))
+        && (!('followUpSuppressed' in d) || d.followUpSuppressed is bool)
+        && (!('followUpSuppressedReason' in d) || isOptStr(d.followUpSuppressedReason, 300))
+        && isNonEmptyStr(d.createdBy, 120)
+        && isNonEmptyStr(d.createdAtAbidjan, 40)
+        && (!('approvedBy' in d) || isOptStr(d.approvedBy, 120))
+        && (!('approvedAtAbidjan' in d) || isOptStr(d.approvedAtAbidjan, 40))
+        && (!('sentBy' in d) || isOptStr(d.sentBy, 120))
+        && (!('sentAtAbidjan' in d) || isOptStr(d.sentAtAbidjan, 40))
+        && (!('cancelledBy' in d) || isOptStr(d.cancelledBy, 120))
+        && (!('cancelledAtAbidjan' in d) || isOptStr(d.cancelledAtAbidjan, 40))
+        && (!('cancelReason' in d) || isOptStr(d.cancelReason, 300))
+        && (!('lastError' in d) || isOptStr(d.lastError, 300))
+        && (!('reminderId' in d) || isValidId(d.reminderId))
+        && isValidId(d.deviceId);
+    }
+
+    match /absenceNotifications/{notifId} {
+      allow get: if isValidId(notifId) && canGetTenantDoc();
+      allow list: if canListTenantDoc();
+      allow create: if isValidId(notifId) && isValidAbsenceNotification(incoming())
+        && notifId == 'absnotif_' + incoming().sessionId + '_' + incoming().studentId
+        && incoming().createdBy == authEmailLower()
+        && incoming().status in ['en_attente_validation', 'prete_envoi_auto']
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && canWriteWithDevice(incoming());
+      allow update: if isValidId(notifId) && isValidAbsenceNotification(incoming())
+        && existing().status != 'envoyee'
+        && incoming().sessionId == existing().sessionId
+        && incoming().groupId == existing().groupId
+        && incoming().groupCode == existing().groupCode
+        && incoming().studentId == existing().studentId
+        && incoming().absenceDate == existing().absenceDate
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAtAbidjan == existing().createdAtAbidjan
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nextSessionDate', 'nextSessionTime', 'recipientName', 'recipientPhone',
+          'attendanceStatus', 'attendanceVersion', 'absenceCount', 'kind', 'status',
+          'messageBody', 'missingFields', 'followUpSuppressed', 'followUpSuppressedReason',
+          'approvedBy', 'approvedAtAbidjan', 'sentBy', 'sentAtAbidjan',
+          'cancelledBy', 'cancelledAtAbidjan', 'cancelReason', 'lastError',
+          'reminderId', 'deviceId', 'updatedAt'
+        ])
+        && canWriteWithDevice(incoming());
+      allow delete: if isValidId(notifId) && canOwnerDeleteTenantDoc();
     }
   }
 }

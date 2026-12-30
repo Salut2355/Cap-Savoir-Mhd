@@ -78,6 +78,12 @@ export interface CenterSettings {
   initialSetupDone: boolean;
   lastSuccessfulBackupAt?: string;
   lastSuccessfulBackupDate?: string;
+  absenceNotifValidationRequired?: boolean;
+  absenceNotifAutoSendEnabled?: boolean;
+  absenceNotifAlertThreshold?: number;
+  absenceNotifFollowUpCooldownDays?: number;
+  absenceNotifTemplate?: string;
+  absenceNotifRepeatTemplate?: string;
   deviceId: string;
 }
 
@@ -554,6 +560,66 @@ export interface ParentReminder {
   sentBy: string;
   deviceId: string;
   pendingServer?: boolean;
+}
+
+export type AbsenceNotificationStatus =
+  | 'en_attente_validation'
+  | 'approuvee'
+  | 'prete_envoi_auto'
+  | 'envoyee'
+  | 'erreur_envoi'
+  | 'annulee';
+
+export type AbsenceNotificationKind = 'absence_injustifiee' | 'alerte_seuil';
+
+export interface AbsenceNotificationConfig {
+  validationRequired: boolean;
+  autoSendEnabled: boolean;
+  alertThreshold: number;
+  followUpCooldownDays: number;
+  absenceTemplate: string;
+  repeatTemplate: string;
+}
+
+export interface AbsenceNotification {
+  id: string;
+  tenantId: string;
+  sessionId: string;
+  groupId: string;
+  groupCode: string;
+  studentId: string;
+  studentName: string;
+  absenceDate: string;
+  startTime: string;
+  endTime: string;
+  nextSessionDate?: string;
+  nextSessionTime?: string;
+  recipientName: string;
+  recipientPhone?: string;
+  attendanceStatus: AttendanceStatus;
+  attendanceVersion: number;
+  absenceCount: number;
+  kind: AbsenceNotificationKind;
+  status: AbsenceNotificationStatus;
+  messageBody: string;
+  missingFields?: string[];
+  followUpSuppressed?: boolean;
+  followUpSuppressedReason?: string;
+  createdBy: string;
+  createdAtAbidjan: string;
+  approvedBy?: string;
+  approvedAtAbidjan?: string;
+  sentBy?: string;
+  sentAtAbidjan?: string;
+  cancelledBy?: string;
+  cancelledAtAbidjan?: string;
+  cancelReason?: string;
+  lastError?: string;
+  reminderId?: string;
+  deviceId: string;
+  pendingServer?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface AuditLog {

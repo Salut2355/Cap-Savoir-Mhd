@@ -1,17 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
   Clock,
   History,
+  MessageCircle,
+  RefreshCw,
+  Trash2,
   Users,
   FileSpreadsheet,
 } from 'lucide-react';
 import { useCapSavoir } from '../context/CapSavoirContext';
-import { addDaysToIsoDate, formatDateFr, getCurrentAbidjanDate } from '../engine/abidjanDate';
 import {
+  addDaysToIsoDate,
+  DAY_LABELS_FR,
+  formatDateFr,
+  getCurrentAbidjanDate,
+  getDayOfWeekAbidjan,
+} from '../engine/abidjanDate';
+import {
+  findConsecutiveUnjustifiedAbsences,
   isFutureAttendanceDate,
   resolveScheduleForDate,
   resolveSessionForGroupDate,
@@ -22,7 +33,10 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { SectionCard } from '../components/ui/SectionCard';
 import { EmptyState } from '../components/ui/EmptyState';
 import { BannerAlert } from '../components/ui/BannerAlert';
+import { Disclosure } from '../components/ui/Disclosure';
 import { ModalShell } from '../components/ui/ModalShell';
+import { AbsenceNotificationsSection } from '../components/AbsenceNotificationsSection';
+import { ABSENCE_NOTIFICATION_STATUS_LABELS } from '../engine/absenceNotificationEngine';
 
 const ATTENDANCE_OPTIONS: Array<{ value: AttendanceStatus; label: string; activeCls: string }> = [
   { value: 'present', label: 'Présent', activeCls: 'bg-[#0C7516] text-white border-[#0C7516]' },
@@ -68,6 +82,19 @@ interface AttendanceViewProps {
   onConsumePreset?: () => void;
 }
 
+const LAST_GROUP_STORAGE_KEY = 'cs_attendance_last_group_v1';
+
+function readRememberedGroupIdForDate(today: string): string {
+  try {
+    const raw = window.localStorage.getItem(LAST_GROUP_STORAGE_KEY);
+    if (!raw) return '';
+    const parsed = JSON.parse(raw) as { date?: string; groupId?: string };
+    return parsed?.date === today && typeof parsed.groupId === 'string' ? parsed.groupId : '';
+  } catch {
+    return '';
+  }
+}
+
 export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsumePreset }) => {
   const {
     groups,
@@ -76,6 +103,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
     sessions,
     attendances,
     attendanceCorrections,
+    absenceNotifications,
+    offlineQueue,
+    isSyncingQueue,
+    syncOfflineQueue,
+    resolveConflictWithOverwrite,
+    discardOfflineOperation,
     ensureSessionForDate,
     markAttendance,
     markAllPresentForSession,
@@ -88,16 +121,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
   );
 
   const [selectedDate, setSelectedDate] = useState(today);
-  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(() =>
+    readRememberedGroupIdForDate(today)
+  );
+  const [rollFilter, setRollFilter] = useState<'tous' | 'non_pointes' | 'absents'>('tous');
+  const [correctionsFilter, setCorrectionsFilter] = useState<'toutes' | 'seance'>('toutes');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [busyStudentId, setBusyStudentId] = useState<string | null>(null);
+  const [busyConflictOpId, setBusyConflictOpId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!preset) return;
     if (preset.date) setSelectedDate(preset.date);
     if (preset.groupId) setSelectedGroupId(preset.groupId);
+    setRollFilter('tous');
     setFeedback(null);
     onConsumePreset?.();
   }, [preset?.nonce]);
@@ -120,6 +159,18 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
 
   const currentGroupId = currentGroup?.id || '';
 
+  useEffect(() => {
+    if (!currentGroupId) return;
+    try {
+      window.localStorage.setItem(
+        LAST_GROUP_STORAGE_KEY,
+        JSON.stringify({ date: today, groupId: currentGroupId })
+      );
+    } catch {
+      // Stockage local indisponible (mode privé restreint)
+    }
+  }, [currentGroupId, today]);
+
   const activeSession = useMemo(() => {
     if (!currentGroupId) return null;
     return resolveSessionForGroupDate(sessions, currentGroupId, selectedDate) || null;
@@ -128,12 +179,55 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
   const regularScheduleInfo = useMemo(() => {
     if (!currentGroup) return null;
     const sched = resolveScheduleForDate(currentGroup, groupScheduleHistory, selectedDate);
-    const dow = new Date(Date.parse(`${selectedDate}T00:00:00Z`)).getUTCDay();
+    const dow = getDayOfWeekAbidjan(selectedDate);
     return {
       isRegularDay: sched.days.includes(dow),
       sched,
     };
   }, [currentGroup, groupScheduleHistory, selectedDate]);
+
+  const selectedDateDow = useMemo(() => getDayOfWeekAbidjan(selectedDate), [selectedDate]);
+  const selectedDateLabel = `${DAY_LABELS_FR[selectedDateDow] || ''} ${formatDateFr(selectedDate)}`;
+
+  const sessionById = useMemo(
+    () => new Map(sessions.map((s) => [s.id, s])),
+    [sessions]
+  );
+
+  const effectiveScheduleByGroupId = useMemo(() => {
+    const map = new Map<
+      string,
+      { startTime: string; endTime: string; isScheduled: boolean; isRescheduledOrActive: boolean }
+    >();
+    for (const g of activeGroups) {
+      const existing = resolveSessionForGroupDate(sessions, g.id, selectedDate);
+      if (existing) {
+        map.set(g.id, {
+          startTime: existing.startTime,
+          endTime: existing.endTime,
+          isScheduled: existing.status !== 'annulee' && existing.status !== 'reportee',
+          isRescheduledOrActive: existing.status !== 'annulee' && existing.status !== 'reportee',
+        });
+        continue;
+      }
+      const sched = resolveScheduleForDate(g, groupScheduleHistory, selectedDate);
+      map.set(g.id, {
+        startTime: sched.startTime,
+        endTime: sched.endTime,
+        isScheduled: sched.days.includes(selectedDateDow),
+        isRescheduledOrActive: false,
+      });
+    }
+    return map;
+  }, [activeGroups, sessions, groupScheduleHistory, selectedDate, selectedDateDow]);
+
+  const scheduledGroupIdsForDate = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [groupId, info] of effectiveScheduleByGroupId.entries()) {
+      if (info.isScheduled) ids.add(groupId);
+    }
+    return ids;
+  }, [effectiveScheduleByGroupId]);
 
   const studentById = useMemo(
     () => new Map(students.map((s) => [s.id, s])),
@@ -161,7 +255,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
             s.status !== 'parti' &&
             s.status !== 'archive'
         )
-        .sort((a, b) => a.lastName.localeCompare(b.lastName)),
+        .sort(
+          (a, b) =>
+            a.lastName.localeCompare(b.lastName, 'fr') ||
+            a.firstName.localeCompare(b.firstName, 'fr')
+        ),
     [students, currentGroupId]
   );
 
@@ -194,6 +292,91 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
   }, [groupStudents, attendanceByStudentId]);
 
   const isFutureSelectedDate = isFutureAttendanceDate(selectedDate, today);
+
+  const consecutiveAbsenceAlerts = useMemo(() => {
+    if (!currentGroupId) return [];
+    return findConsecutiveUnjustifiedAbsences(groupStudents, sessions, attendances, {
+      groupId: currentGroupId,
+      minConsecutive: 2,
+      upToDate: selectedDate,
+    });
+  }, [groupStudents, sessions, attendances, currentGroupId, selectedDate]);
+
+  const consecutiveAlertByStudentId = useMemo(
+    () => new Map(consecutiveAbsenceAlerts.map((a) => [a.studentId, a])),
+    [consecutiveAbsenceAlerts]
+  );
+
+  const attendanceSyncIssues = useMemo(
+    () =>
+      offlineQueue.filter(
+        (op) =>
+          op.kind === 'attendance_mark' &&
+          (op.status === 'conflict' || op.status === 'failed')
+      ),
+    [offlineQueue]
+  );
+
+  const activeSessionSyncIssues = useMemo(
+    () =>
+      activeSession
+        ? attendanceSyncIssues.filter(
+            (op) => String(op.payload.sessionId || '') === activeSession.id
+          )
+        : [],
+    [attendanceSyncIssues, activeSession]
+  );
+
+  const otherSessionSyncIssuesCount =
+    attendanceSyncIssues.length - activeSessionSyncIssues.length;
+
+  const failedAttendanceOpsCount = useMemo(
+    () => attendanceSyncIssues.filter((op) => op.status === 'failed').length,
+    [attendanceSyncIssues]
+  );
+
+  const activeSessionNotificationByStudentId = useMemo(() => {
+    const map = new Map<string, (typeof absenceNotifications)[number]>();
+    if (!activeSession) return map;
+    for (const n of absenceNotifications) {
+      if (n.sessionId === activeSession.id) {
+        map.set(n.studentId, n);
+      }
+    }
+    return map;
+  }, [absenceNotifications, activeSession]);
+
+  const handleResolveConflict = async (operationId: string) => {
+    if (busyConflictOpId) return;
+    setBusyConflictOpId(operationId);
+    try {
+      await resolveConflictWithOverwrite(operationId);
+      setFeedback('Conflit résolu : votre saisie a été réappliquée et synchronisée.');
+    } catch (err) {
+      setFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Impossible de résoudre le conflit pour le moment.'
+      );
+    } finally {
+      setBusyConflictOpId(null);
+    }
+  };
+
+  const handleDiscardIssue = async (operationId: string) => {
+    if (busyConflictOpId) return;
+    setBusyConflictOpId(operationId);
+    try {
+      await discardOfflineOperation(operationId);
+      setFeedback('Opération locale écartée ; la version serveur est conservée.');
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : 'Impossible d’écarter cette opération.'
+      );
+    } finally {
+      setBusyConflictOpId(null);
+    }
+  };
 
   const handleOpenSessionForDate = async () => {
     if (!currentGroupId || creatingSession) return;
@@ -231,6 +414,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
       });
       if (res.queuedOffline) {
         setFeedback('Pointage enregistré hors ligne (en attente de confirmation serveur).');
+      } else if (res.notificationStatus === 'prepared') {
+        setFeedback('Pointage enregistré et notification d’absence préparée dans « Notifications d’absence ».');
+      } else if (res.notificationStatus === 'cancelled') {
+        setFeedback('Pointage corrigé : notification en attente automatiquement annulée.');
+      } else if (res.notificationStatus === 'error') {
+        setFeedback('Pointage enregistré (la notification d’absence n’a pas pu être préparée automatiquement).');
       }
     } catch (err) {
       setFeedback(
@@ -287,7 +476,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
     try {
       const res = await markAllPresentForSession(activeSession);
       setFeedback(
-        `${res.count} élève(s) marqué(s) présent(s)${res.queuedOffline ? ' (file hors ligne)' : ''}.`
+        res.count === 0
+          ? 'Aucun élève restant à marquer (les pointages existants ont été conservés).'
+          : `${res.count} élève(s) restant(s) marqué(s) présent(s)${res.queuedOffline ? ' (file hors ligne)' : ''}.`
       );
     } catch (err) {
       setFeedback(
@@ -300,138 +491,428 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
     }
   };
 
+  const filteredGroupStudents = useMemo(() => {
+    if (rollFilter === 'tous') return groupStudents;
+    return groupStudents.filter((stu) => {
+      const st = attendanceByStudentId.get(stu.id)?.status || 'non_pointe';
+      if (rollFilter === 'non_pointes') return st === 'non_pointe';
+      return st === 'absent_justifie' || st === 'absent_non_justifie';
+    });
+  }, [groupStudents, attendanceByStudentId, rollFilter]);
+
   const canMarkSession =
     !isFutureSelectedDate &&
     activeSession &&
     activeSession.status !== 'annulee' &&
     activeSession.status !== 'reportee';
 
+  const extractCorrectionTimestamp = (raw: unknown): number => {
+    if (!raw || typeof raw !== 'object') return 0;
+    const ts = (raw as { createdAt?: unknown }).createdAt;
+    if (!ts) return 0;
+    if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+    if (typeof ts === 'string') {
+      const parsed = Date.parse(ts);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    if (typeof ts === 'object') {
+      if (typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+        return (ts as { toMillis: () => number }).toMillis();
+      }
+      if (typeof (ts as { seconds?: number }).seconds === 'number') {
+        return (ts as { seconds: number }).seconds * 1000;
+      }
+    }
+    return 0;
+  };
+
+  const sortedCorrections = useMemo(() => {
+    return [...attendanceCorrections].sort((a, b) => {
+      const dateA = sessionById.get(a.sessionId)?.date || '';
+      const dateB = sessionById.get(b.sessionId)?.date || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      const tsA = extractCorrectionTimestamp(a);
+      const tsB = extractCorrectionTimestamp(b);
+      if (tsA !== tsB) return tsB - tsA;
+      return b.id.localeCompare(a.id);
+    });
+  }, [attendanceCorrections, sessionById]);
+
+  const currentSessionCorrectionsCount = useMemo(() => {
+    if (!activeSession) return 0;
+    return sortedCorrections.filter((c) => c.sessionId === activeSession.id).length;
+  }, [sortedCorrections, activeSession]);
+
+  const filteredCorrections = useMemo(() => {
+    if (correctionsFilter === 'seance' && activeSession) {
+      return sortedCorrections.filter((c) => c.sessionId === activeSession.id);
+    }
+    return sortedCorrections;
+  }, [sortedCorrections, correctionsFilter, activeSession]);
+
+  const displayedCorrections = useMemo(
+    () => filteredCorrections.slice(0, 25),
+    [filteredCorrections]
+  );
+
+  const sessionTypeHint = useMemo(() => {
+    if (!activeSession) return '';
+    if (activeSession.rescheduledFromSessionId) return ' · Rattrapage / report';
+    if (
+      activeSession.status !== 'annulee' &&
+      activeSession.status !== 'reportee' &&
+      regularScheduleInfo &&
+      !regularScheduleInfo.isRegularDay
+    ) {
+      return ' · Hors horaire habituel';
+    }
+    return '';
+  }, [activeSession, regularScheduleInfo]);
+
+  const handleExportCsv = () => {
+    if (!activeSession || groupStudents.length === 0) return;
+    const csv = toCsvString(
+      ['Date', 'Groupe', 'Horaire', 'Matricule', 'Élève', 'Statut'],
+      groupStudents.map((stu) => {
+        const st = attendanceByStudentId.get(stu.id)?.status || 'non_pointe';
+        return [
+          activeSession.date,
+          activeSession.groupCode,
+          `${activeSession.startTime}-${activeSession.endTime}`,
+          stu.matricule,
+          `${stu.lastName.toUpperCase()} ${stu.firstName}`,
+          STATUS_LABELS_FR[st] || st,
+        ];
+      })
+    );
+    triggerFileDownload(
+      `cap_savoir_presence_${activeSession.groupCode}_${activeSession.date}.csv`,
+      csv,
+      'text/csv;charset=utf-8;'
+    );
+    setFeedback(
+      `Feuille exportée pour ${activeSession.groupCode} (${formatDateFr(activeSession.date)}).`
+    );
+  };
+
+  const totalRoll = groupStudents.length;
+  const absentTotal = sessionRollSummary.absentJust + sessionRollSummary.absentUnjust;
+  const presentBarPct = totalRoll > 0 ? (sessionRollSummary.present / totalRoll) * 100 : 0;
+  const lateBarPct = totalRoll > 0 ? (sessionRollSummary.late / totalRoll) * 100 : 0;
+  const absentBarPct = totalRoll > 0 ? (absentTotal / totalRoll) * 100 : 0;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5">
+      {/* 1. En-tête épuré — actions desktop alignées à droite */}
       <PageHeader
         title="Présences"
-        subtitle={`${
-          currentGroup ? currentGroup.name : 'Choisissez un groupe'
-        } · ${formatDateFr(selectedDate)}`}
+        subtitle="Appel quotidien et suivi d’assiduité"
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {canMarkSession && groupStudents.length > 0 && (
-              <button
-                type="button"
-                disabled={markingAll}
-                onClick={handleMarkAll}
-                className="cs-btn min-h-[44px] bg-[#0C7516] hover:bg-[#0C5E14] px-4 text-sm text-white"
-              >
-                <CheckCheck className="w-4 h-4" />
-                {markingAll ? 'Pointage...' : 'Tous présents'}
-              </button>
-            )}
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
             {activeSession && groupStudents.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  const csv = toCsvString(
-                    ['Date', 'Groupe', 'Horaire', 'Matricule', 'Élève', 'Statut'],
-                    groupStudents.map((stu) => {
-                      const st = attendanceByStudentId.get(stu.id)?.status || 'non_pointe';
-                      return [
-                        activeSession.date,
-                        activeSession.groupCode,
-                        `${activeSession.startTime}-${activeSession.endTime}`,
-                        stu.matricule,
-                        `${stu.lastName.toUpperCase()} ${stu.firstName}`,
-                        STATUS_LABELS_FR[st] || st,
-                      ];
-                    })
-                  );
-                  triggerFileDownload(
-                    `cap_savoir_presence_${activeSession.groupCode}_${activeSession.date}.csv`,
-                    csv,
-                    'text/csv;charset=utf-8;'
-                  );
-                  setFeedback(
-                    `Feuille exportée pour ${activeSession.groupCode} (${formatDateFr(activeSession.date)}).`
-                  );
-                }}
+                onClick={handleExportCsv}
                 aria-label="Exporter la feuille de présence en CSV"
-                title="Exporter en CSV"
-                className="cs-btn-secondary min-h-[44px] min-w-[44px] px-3 text-xs"
+                className="cs-btn-secondary min-h-[44px] px-3.5 text-xs"
               >
                 <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" />
-                <span className="hidden sm:inline">Exporter</span>
+                Exporter CSV
+              </button>
+            )}
+            {canMarkSession && groupStudents.length > 0 && (
+              <button
+                type="button"
+                disabled={markingAll || sessionRollSummary.unmarked === 0}
+                onClick={handleMarkAll}
+                className="cs-btn min-h-[44px] bg-[#0C7516] hover:bg-[#0C5E14] px-4 text-xs text-white disabled:opacity-55"
+              >
+                <CheckCheck className="w-4 h-4" />
+                {markingAll
+                  ? 'Pointage...'
+                  : sessionRollSummary.unmarked > 0
+                    ? `Marquer restants (${sessionRollSummary.unmarked})`
+                    : 'Appel complet'}
               </button>
             )}
           </div>
         }
       />
 
-      {/* Selector Bar */}
-      <div className="cs-panel p-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <div>
-          <label className="block text-xs font-semibold text-[#202A55] mb-1.5">Date (Abidjan)</label>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDate((d) => addDaysToIsoDate(d, -1));
-                setFeedback(null);
-              }}
-              className="cs-btn-secondary min-h-[44px] min-w-[44px]"
-              aria-label="Jour précédent"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => {
-                setSelectedDate(e.target.value);
-                setFeedback(null);
-              }}
-              className="cs-input flex-1 min-w-[140px] min-h-[44px] px-3 text-sm tabular-nums"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDate((d) => addDaysToIsoDate(d, 1));
-                setFeedback(null);
-              }}
-              className="cs-btn-secondary min-h-[44px] min-w-[44px]"
-              aria-label="Jour suivant"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            {selectedDate !== today && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedDate(today);
+      {/* 2. Point focal unique bleu nuit : Séance active & assiduité en direct */}
+      <section className="rounded-2xl bg-[#202A55] text-white overflow-hidden shadow-[0_4px_14px_rgba(32,42,85,0.16)]">
+        <div className="px-5 pt-5 pb-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-white/95 leading-tight">
+                {currentGroup ? `${currentGroup.code} · ${currentGroup.name}` : 'Aucun groupe actif'}
+              </h2>
+              <p className="text-[11px] text-white/75 mt-0.5 tabular-nums">
+                {selectedDateLabel}
+                {activeSession
+                  ? ` · ${activeSession.startTime}–${activeSession.endTime}${activeSession.room ? ` · ${activeSession.room}` : ''} · ${
+                      activeSession.status === 'realisee' && sessionRollSummary.unmarked > 0
+                        ? 'Appel partiel'
+                        : SESSION_STATUS_LABELS[activeSession.status]
+                    }${sessionTypeHint}`
+                  : regularScheduleInfo
+                    ? regularScheduleInfo.isRegularDay
+                      ? ` · Prévu ${regularScheduleInfo.sched.startTime}–${regularScheduleInfo.sched.endTime}`
+                      : ' · Hors horaire habituel'
+                    : ''}
+              </p>
+            </div>
+            {activeGroups.length > 3 && (
+              <select
+                aria-label="Choisir le groupe pour l’appel"
+                value={currentGroupId}
+                onChange={(e) => {
+                  setSelectedGroupId(e.target.value);
+                  setRollFilter('tous');
                   setFeedback(null);
                 }}
-                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+                className="min-h-[44px] max-w-full rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-semibold text-white cursor-pointer focus:outline-none focus:ring-2 focus:ring-white/50"
               >
-                Aujourd’hui
-              </button>
+                {activeGroups.map((g) => {
+                  const eff = effectiveScheduleByGroupId.get(g.id);
+                  const hours = eff ? `${eff.startTime}–${eff.endTime}` : `${g.startTime}–${g.endTime}`;
+                  return (
+                    <option key={g.id} value={g.id} className="text-[#202A55] bg-white">
+                      {g.code} — {g.name} ({hours})
+                      {scheduledGroupIdsForDate.has(g.id) ? ' · Prévu' : ''}
+                    </option>
+                  );
+                })}
+              </select>
             )}
           </div>
+
+          <div>
+            <p className="text-[30px] sm:text-[36px] font-extrabold tracking-tight text-white tabular-nums leading-[1.08]">
+              {!activeSession
+                ? 'Séance fermée'
+                : activeSession.status === 'annulee'
+                  ? 'Annulée'
+                  : activeSession.status === 'reportee'
+                    ? 'Reportée'
+                    : sessionRollSummary.markedTotal > 0
+                      ? `${sessionRollSummary.attendanceRatePct} %`
+                      : '—'}
+            </p>
+            <p className="text-xs text-white/75 mt-1 tabular-nums">
+              {!activeSession
+                ? 'Ouvrez la séance pour commencer le pointage'
+                : activeSession.status === 'annulee'
+                  ? 'Exclue des calculs d’assiduité'
+                  : activeSession.status === 'reportee'
+                    ? activeSession.rescheduledToDate
+                      ? `Reportée au ${formatDateFr(activeSession.rescheduledToDate)}`
+                      : 'Report exceptionnel'
+                    : `${sessionRollSummary.markedTotal} / ${totalRoll} pointé${sessionRollSummary.markedTotal > 1 ? 's' : ''}${
+                        sessionRollSummary.unmarked > 0
+                          ? ` · ${sessionRollSummary.unmarked} restant${sessionRollSummary.unmarked > 1 ? 's' : ''}`
+                          : ' · Appel complet'
+                      }${sessionRollSummary.markedTotal > 0 ? ' · Présents + retards sur pointés' : ''}`}
+            </p>
+          </div>
+
+          {/* Barre segmentée 3 états sur fond sombre */}
+          <div
+            className="h-4 w-full rounded-full bg-white/12 overflow-hidden flex"
+            role="img"
+            aria-label={`Répartition : ${sessionRollSummary.present} présent(s), ${sessionRollSummary.late} retard(s), ${absentTotal} absent(s), ${sessionRollSummary.unmarked} non pointé(s)`}
+          >
+            {canMarkSession && presentBarPct > 0 && (
+              <div
+                className="h-full bg-[#34D399] transition-all duration-200"
+                style={{ width: `${presentBarPct}%` }}
+              />
+            )}
+            {canMarkSession && lateBarPct > 0 && (
+              <div
+                className="h-full bg-[#F59E0B] transition-all duration-200"
+                style={{ width: `${lateBarPct}%` }}
+              />
+            )}
+            {canMarkSession && absentBarPct > 0 && (
+              <div
+                className="h-full bg-[#FB7185] transition-all duration-200"
+                style={{ width: `${absentBarPct}%` }}
+              />
+            )}
+          </div>
+
+          {/* 3 colonnes uniques — zéro badge empilé */}
+          <div className="grid grid-cols-3 divide-x divide-white/12 pt-1">
+            <div className="pr-2 sm:pr-4 min-w-0">
+              <p className="text-[11px] text-white/70">Présents</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#6EE7B7] tabular-nums mt-0.5">
+                {activeSession && canMarkSession ? sessionRollSummary.present : '—'}
+              </p>
+            </div>
+            <div className="px-2 sm:px-4 min-w-0">
+              <p className="text-[11px] text-white/70">Retards</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#FCD34D] tabular-nums mt-0.5">
+                {activeSession && canMarkSession ? sessionRollSummary.late : '—'}
+              </p>
+            </div>
+            <div className="pl-2 sm:pl-4 min-w-0">
+              <p className="text-[11px] text-white/70">Absents</p>
+              <p className="text-sm sm:text-base font-extrabold text-[#FDA4AF] tabular-nums mt-0.5">
+                {activeSession && canMarkSession ? absentTotal : '—'}
+              </p>
+              {activeSession && canMarkSession && sessionRollSummary.absentUnjust > 0 && (
+                <p className="text-[11px] text-white/70 tabular-nums leading-tight mt-0.5">
+                  dont {sessionRollSummary.absentUnjust} non just.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
-        <div>
-          <label className="block text-xs font-semibold text-[#202A55] mb-1.5">Groupe</label>
-          <select
-            value={currentGroupId}
-            onChange={(e) => {
-              setSelectedGroupId(e.target.value);
+
+        {/* Action principale contextuelle */}
+        {!activeSession ? (
+          <button
+            type="button"
+            disabled={creatingSession || !currentGroupId || isFutureSelectedDate}
+            onClick={handleOpenSessionForDate}
+            className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60"
+          >
+            {isFutureSelectedDate
+              ? 'Pointage bloqué (date future)'
+              : creatingSession
+                ? 'Ouverture en cours...'
+                : 'Ouvrir la séance du jour'}
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        ) : canMarkSession && totalRoll > 0 && sessionRollSummary.unmarked > 0 ? (
+          <button
+            type="button"
+            disabled={markingAll}
+            onClick={handleMarkAll}
+            className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60"
+          >
+            <CheckCheck className="w-4 h-4 text-[#6EE7B7]" />
+            {markingAll
+              ? 'Pointage en cours...'
+              : `Marquer les restants présents (${sessionRollSummary.unmarked})`}
+          </button>
+        ) : activeSession.status === 'reportee' && activeSession.rescheduledToDate ? (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDate(activeSession.rescheduledToDate!);
+              setRollFilter('tous');
               setFeedback(null);
             }}
-            className="cs-input w-full min-h-[44px] px-3 text-sm"
+            className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
           >
-            {activeGroups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.code} — {g.name} ({g.startTime}–{g.endTime})
-              </option>
-            ))}
-          </select>
+            Voir la séance reportée du {formatDateFr(activeSession.rescheduledToDate)}
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        ) : activeSession && totalRoll > 0 ? (
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="w-full min-h-[46px] px-5 border-t border-white/12 bg-white/[0.04] hover:bg-white/[0.09] transition-colors flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-[#6EE7B7]" />
+            Exporter la feuille de présence (CSV)
+          </button>
+        ) : null}
+      </section>
+
+      {/* 3. Navigation rapide date & groupes (1 tap) */}
+      <div className="cs-panel p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDate((d) => addDaysToIsoDate(d, -1));
+              setRollFilter('tous');
+              setFeedback(null);
+            }}
+            className="cs-btn-secondary min-h-[44px] min-w-[44px]"
+            aria-label="Jour précédent"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <input
+            type="date"
+            aria-label="Date de l’appel (Abidjan)"
+            value={selectedDate}
+            onChange={(e) => {
+              setSelectedDate(e.target.value);
+              setRollFilter('tous');
+              setFeedback(null);
+            }}
+            className="cs-input flex-1 min-w-[140px] min-h-[44px] px-3 text-sm tabular-nums"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDate((d) => addDaysToIsoDate(d, 1));
+              setRollFilter('tous');
+              setFeedback(null);
+            }}
+            className="cs-btn-secondary min-h-[44px] min-w-[44px]"
+            aria-label="Jour suivant"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          {selectedDate !== today && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDate(today);
+                setRollFilter('tous');
+                setFeedback(null);
+              }}
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+            >
+              Aujourd’hui
+            </button>
+          )}
         </div>
+
+        {activeGroups.length > 1 && (
+          <div
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar snap-x pt-1 border-t border-[#DFE0E1]/60"
+            role="tablist"
+            aria-label="Sélection rapide du groupe"
+          >
+            {activeGroups.map((g) => {
+              const active = g.id === currentGroupId;
+              const isScheduled = scheduledGroupIdsForDate.has(g.id);
+              const eff = effectiveScheduleByGroupId.get(g.id);
+              const startDisplay = (eff?.startTime || g.startTime).replace(':', 'h');
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setSelectedGroupId(g.id);
+                    setRollFilter('tous');
+                    setFeedback(null);
+                  }}
+                  className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 snap-start cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#202A55] text-white border-[#202A55]'
+                      : 'bg-[#F5F6F9] text-[#202A55] border-[#DFE0E1] hover:bg-[#E8EEF9]'
+                  }`}
+                >
+                  <span className="font-mono font-extrabold">{g.code}</span>
+                  <span className={`tabular-nums ${active ? 'text-white/80' : 'text-[#525B76]'}`}>
+                    {startDisplay}
+                    {isScheduled ? ' · Prévu' : ''}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -443,9 +924,94 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
         </BannerAlert>
       )}
 
+      {attendanceSyncIssues.length > 0 && (
+        <BannerAlert
+          tone="warning"
+          action={
+            failedAttendanceOpsCount > 0 ? (
+              <button
+                type="button"
+                disabled={isSyncingQueue}
+                onClick={() => {
+                  void syncOfflineQueue().catch(() => {});
+                }}
+                className="cs-btn-primary min-h-[44px] px-3.5 text-xs"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
+                {isSyncingQueue ? 'Synchronisation...' : 'Réessayer'}
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="space-y-2">
+            <p className="font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {attendanceSyncIssues.length} pointage{attendanceSyncIssues.length > 1 ? 's' : ''} en attente d’arbitrage ou en échec
+              {otherSessionSyncIssuesCount > 0
+                ? ` (dont ${otherSessionSyncIssuesCount} sur une autre séance)`
+                : ''}
+            </p>
+            {activeSessionSyncIssues.slice(0, 3).map((op) => {
+              const stuId = String(op.payload.studentId || '');
+              const stu = studentById.get(stuId);
+              const nextSt = op.payload.status as AttendanceStatus | undefined;
+              const busy = busyConflictOpId === op.operationId;
+              return (
+                <div
+                  key={op.operationId}
+                  className="pt-2 border-t border-amber-300/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-[#202A55] break-words">
+                    <strong>{stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : stuId}</strong>
+                    {nextSt ? ` → ${STATUS_LABELS_FR[nextSt] || nextSt}` : ''} ·{' '}
+                    {op.status === 'conflict' ? 'Conflit de version' : 'Échec réseau'}
+                    {op.conflictDetails || op.errorMessage
+                      ? ` (${op.conflictDetails || op.errorMessage})`
+                      : ''}
+                  </span>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    {op.status === 'conflict' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          void handleResolveConflict(op.operationId);
+                        }}
+                        className="cs-btn-primary min-h-[44px] px-3 text-xs"
+                      >
+                        Garder ma saisie
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        void handleDiscardIssue(op.operationId);
+                      }}
+                      className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Écarter
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </BannerAlert>
+      )}
+
       {isFutureSelectedDate && (
         <BannerAlert tone="warning">
           <strong>Date future :</strong> l’appel ne peut pas être fait avant le {formatDateFr(selectedDate)}.
+        </BannerAlert>
+      )}
+
+      {activeSession && canMarkSession && consecutiveAbsenceAlerts.length > 0 && (
+        <BannerAlert tone="info">
+          <strong>Signal d’assiduité :</strong> {consecutiveAbsenceAlerts.length} élève
+          {consecutiveAbsenceAlerts.length > 1 ? 's' : ''} de ce groupe cumule
+          {consecutiveAbsenceAlerts.length > 1 ? 'nt' : ''} au moins 2 absences non justifiées consécutives. Pensez à contacter les parents via WhatsApp ci-dessous.
         </BannerAlert>
       )}
 
@@ -491,9 +1057,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
                 type="button"
                 onClick={() => {
                   setSelectedDate(activeSession.rescheduledToDate!);
+                  setRollFilter('tous');
                   setFeedback(null);
                 }}
-                className="cs-btn-primary min-h-[40px] px-3.5 text-xs"
+                className="cs-btn-primary min-h-[44px] px-3.5 text-xs"
               >
                 Voir le {formatDateFr(activeSession.rescheduledToDate)}
               </button>
@@ -505,177 +1072,243 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
         </BannerAlert>
       ) : (
         <SectionCard
-          title={`${activeSession.groupCode} · ${formatDateFr(activeSession.date)}`}
-          subtitle={`${activeSession.startTime}–${activeSession.endTime}${
-            activeSession.room ? ` · ${activeSession.room}` : ''
-          } · ${SESSION_STATUS_LABELS[activeSession.status]}`}
-          icon={<CalendarClock className="w-4 h-4" />}
+          title="Feuille d’appel"
+          subtitle={`${totalRoll} élève${totalRoll > 1 ? 's' : ''} · ${sessionRollSummary.markedTotal} pointé${sessionRollSummary.markedTotal > 1 ? 's' : ''}`}
+          icon={<Users className="w-4 h-4" />}
           noPadding
           action={
-            groupStudents.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-3">
-                {/* Live SVG Donut Gauge */}
-                {(() => {
-                  const r = 18;
-                  const circ = 2 * Math.PI * r;
-                  const pct = sessionRollSummary.attendanceRatePct;
-                  const dash = sessionRollSummary.markedTotal > 0 ? (pct / 100) * circ : 0;
-                  return (
-                    <div className="flex items-center gap-2 pr-2 border-r border-[#DFE0E1]">
-                      <svg
-                        viewBox="0 0 48 48"
-                        className="w-11 h-11 shrink-0"
-                        role="img"
-                        aria-label={`Taux de présence séance : ${pct}%`}
-                      >
-                        <circle
-                          cx="24"
-                          cy="24"
-                          r={r}
-                          fill="none"
-                          stroke="#E2E8F0"
-                          strokeWidth="5"
-                        />
-                        <circle
-                          cx="24"
-                          cy="24"
-                          r={r}
-                          fill="none"
-                          stroke={pct >= 75 ? '#0C7516' : pct >= 50 ? '#F47214' : '#202A55'}
-                          strokeWidth="5"
-                          strokeLinecap="round"
-                          strokeDasharray={`${dash} ${circ}`}
-                          transform="rotate(-90 24 24)"
-                        />
-                        <text
-                          x="24"
-                          y="26.5"
-                          textAnchor="middle"
-                          fontSize="10.5"
-                          fontWeight="800"
-                          fill="#202A55"
-                          className="tabular-nums"
-                        >
-                          {sessionRollSummary.markedTotal > 0 ? `${pct}%` : '—'}
-                        </text>
-                      </svg>
-                    </div>
-                  );
-                })()}
-                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 text-xs tabular-nums">
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[#E6F6E8] border border-[#129D20]/25 text-[#0C5E14] font-bold">
-                    {sessionRollSummary.present} présent(s)
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[#FFF8EB] border border-[#F79A25]/35 text-[#8A3700] font-bold">
-                    {sessionRollSummary.late} retard(s)
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[#FEF2F2] border border-[#E74C3C]/30 text-[#B42318] font-bold">
-                    {sessionRollSummary.absentJust + sessionRollSummary.absentUnjust} absent(s)
-                  </div>
-                  <div className="px-2.5 py-1.5 rounded-xl bg-[#F5F6F9] border border-[#DFE0E1] text-[#525B76] font-semibold">
-                    {sessionRollSummary.unmarked} non pointé(s)
-                  </div>
-                </div>
+            totalRoll > 0 ? (
+              <div className="inline-flex max-w-full overflow-x-auto no-scrollbar rounded-xl border border-[#DFE0E1] bg-[#F5F6F9] p-0.5 text-xs font-semibold">
+                {(
+                  [
+                    { id: 'tous', label: `Tous (${totalRoll})` },
+                    { id: 'non_pointes', label: `Restants (${sessionRollSummary.unmarked})` },
+                    { id: 'absents', label: `Absents (${absentTotal})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setRollFilter(tab.id)}
+                    className={`min-h-[44px] px-3 rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+                      rollFilter === tab.id
+                        ? 'bg-white text-[#202A55] shadow-xs'
+                        : 'text-[#525B76] hover:text-[#202A55]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
             ) : undefined
           }
         >
           <div className="divide-y divide-[#DFE0E1]/70">
             {groupStudents.length === 0 ? (
-              <EmptyState
-                icon={<Users className="w-5 h-5" />}
-                title="Aucun élève actif"
-                description="Aucun élève actif inscrit dans ce groupe."
-              />
+              <div className="p-4 sm:p-5">
+                <EmptyState
+                  icon={<Users className="w-5 h-5" />}
+                  title="Aucun élève actif"
+                  description="Aucun élève actif inscrit dans ce groupe."
+                />
+              </div>
+            ) : filteredGroupStudents.length === 0 ? (
+              <p className="px-5 py-8 text-sm text-[#525B76] text-center">
+                Aucun élève dans ce filtre.
+              </p>
             ) : (
-              groupStudents.map((stu) => {
+              filteredGroupStudents.map((stu) => {
                 const record = attendanceByStudentId.get(stu.id);
                 const currentStatus = record?.status || 'non_pointe';
                 const rowBusy = busyStudentId === stu.id;
-                const initials = `${(stu.firstName || '').charAt(0).toUpperCase()}${(stu.lastName || '').charAt(0).toUpperCase()}` || 'CS';
+                const streakAlert = consecutiveAlertByStudentId.get(stu.id);
+                const linkedNotif = activeSession
+                  ? activeSessionNotificationByStudentId.get(stu.id)
+                  : undefined;
+                const initials =
+                  `${(stu.firstName || '').charAt(0).toUpperCase()}${(stu.lastName || '').charAt(0).toUpperCase()}` ||
+                  'CS';
                 return (
                   <div
                     key={stu.id}
-                    className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    className="px-4 sm:px-5 py-3.5 sm:py-4 flex flex-col gap-3"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-[#F0F4FD] text-[#202A55] flex items-center justify-center text-xs font-extrabold shrink-0">
-                        {initials}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-sm text-[#202A55] truncate">
-                            {stu.lastName.toUpperCase()} {stu.firstName}
-                          </span>
-                          {stu.status === 'suspendu' && (
-                            <span className="text-[11px] font-bold text-rose-700">
-                              · Suspendu (impayé)
-                            </span>
-                          )}
-                          {record?.pendingServer && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#202A55]">
-                              <Clock className="w-3 h-3" /> En attente serveur
-                            </span>
-                          )}
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-[#F0F4FD] text-[#202A55] flex items-center justify-center text-xs font-extrabold shrink-0">
+                          {initials}
                         </div>
-                        <p className="text-xs text-[#525B76] mt-0.5 font-mono tabular-nums">
-                          {stu.matricule} · {stu.level}
-                        </p>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-x-2 flex-wrap">
+                            <span className="font-bold text-sm text-[#202A55] break-words">
+                              {stu.lastName.toUpperCase()} {stu.firstName}
+                            </span>
+                            {stu.status === 'suspendu' && (
+                              <span className="text-[11px] font-bold text-[#B42318]">
+                                · Suspendu (impayé)
+                              </span>
+                            )}
+                            {stu.status === 'en_pause' && (
+                              <span className="text-[11px] font-semibold text-[#525B76]">
+                                · En pause
+                              </span>
+                            )}
+                            {streakAlert && (
+                              <span className="text-[11px] font-bold text-rose-700 tabular-nums">
+                                · {streakAlert.consecutiveCount} abs. non just. de suite
+                              </span>
+                            )}
+                            {record?.pendingServer && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#525B76]">
+                                <Clock className="w-3 h-3" /> En attente serveur
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#525B76] mt-0.5 font-mono tabular-nums">
+                            {stu.matricule} · {stu.level}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:flex gap-2">
+                        {ATTENDANCE_OPTIONS.map((opt) => {
+                          const active = currentStatus === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              disabled={rowBusy || isFutureSelectedDate}
+                              onClick={() => handleMarkClick(stu.id, opt.value)}
+                              className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                                active
+                                  ? opt.activeCls
+                                  : 'bg-white text-[#202A55] border-[#DFE0E1] hover:bg-[#F5F6F9]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:flex gap-2">
-                      {ATTENDANCE_OPTIONS.map((opt) => {
-                        const active = currentStatus === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            disabled={rowBusy || isFutureSelectedDate}
-                            onClick={() => handleMarkClick(stu.id, opt.value)}
-                            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold transition cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                              active
-                                ? opt.activeCls
-                                : 'bg-white text-[#202A55] border-[#DFE0E1] hover:bg-slate-50'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {currentStatus === 'absent_non_justifie' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-rose-100">
+                        <span className="text-[11px] text-[#525B76]">
+                          Parent :{' '}
+                          <strong className="text-[#202A55]">
+                            {stu.guardianName || stu.guardianPhone || 'Non renseigné'}
+                          </strong>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#063199]">
+                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                          {linkedNotif
+                            ? ABSENCE_NOTIFICATION_STATUS_LABELS[linkedNotif.status]
+                            : 'Préparation automatique après enregistrement'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })
             )}
           </div>
+          {totalRoll > 0 && sessionRollSummary.unmarked > 0 && (
+            <div className="lg:hidden border-t border-[#DFE0E1]/70 px-4 py-3 bg-[#F5F6F9]/60">
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                aria-label="Exporter la feuille de présence en CSV"
+                className="cs-btn-secondary w-full min-h-[44px] px-4 text-xs"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-[#0C7516]" />
+                Exporter la feuille partielle (CSV)
+              </button>
+            </div>
+          )}
         </SectionCard>
       )}
 
-      {/* Recent Attendance Corrections */}
+      {/* Rubrique Notifications d’absence (3 états : À vérifier, Envoyées, En erreur) */}
+      <AbsenceNotificationsSection activeSessionId={activeSession?.id || null} />
+
+      {/* Historique des corrections (trié par séance décroissante, filtrable) */}
       {attendanceCorrections.length > 0 && (
-        <SectionCard
+        <Disclosure
           title="Historique des corrections de pointage"
+          subtitle="Modifications motivées des statuts déjà enregistrés"
+          badge={`${attendanceCorrections.length}`}
           icon={<History className="w-4 h-4" />}
-          noPadding
         >
-          <div className="divide-y divide-[#DFE0E1]/70 text-xs px-5">
-            {[...attendanceCorrections].slice(0, 10).map((c) => {
-              const stu = studentById.get(c.studentId);
-              return (
-                <div key={c.id} className="flex flex-col sm:flex-row sm:items-center justify-between py-3 gap-1 sm:gap-3">
-                  <span className="text-[#202A55]">
-                    <strong>{stu ? `${stu.firstName} ${stu.lastName}` : c.studentId}</strong> :{' '}
-                    {STATUS_LABELS_FR[c.previousStatus as AttendanceStatus] || c.previousStatus} →{' '}
-                    {STATUS_LABELS_FR[c.newStatus as AttendanceStatus] || c.newStatus} ({c.reason})
-                  </span>
-                  <span className="text-[#525B76]/75 shrink-0">{c.correctedBy}</span>
-                </div>
-              );
-            })}
+          <div className="space-y-3 text-xs">
+            {activeSession && (
+              <div className="inline-flex max-w-full overflow-x-auto no-scrollbar rounded-xl border border-[#DFE0E1] bg-[#F5F6F9] p-0.5 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setCorrectionsFilter('toutes')}
+                  className={`min-h-[44px] px-3 rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+                    correctionsFilter === 'toutes'
+                      ? 'bg-white text-[#202A55] shadow-xs'
+                      : 'text-[#525B76] hover:text-[#202A55]'
+                  }`}
+                >
+                  Toutes ({sortedCorrections.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCorrectionsFilter('seance')}
+                  className={`min-h-[44px] px-3 rounded-lg transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
+                    correctionsFilter === 'seance'
+                      ? 'bg-white text-[#202A55] shadow-xs'
+                      : 'text-[#525B76] hover:text-[#202A55]'
+                  }`}
+                >
+                  Cette séance ({currentSessionCorrectionsCount})
+                </button>
+              </div>
+            )}
+            {displayedCorrections.length === 0 ? (
+              <p className="py-4 text-center text-[#525B76]">
+                Aucune correction enregistrée pour cette séance.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#DFE0E1]/70 -my-1">
+                {displayedCorrections.map((c) => {
+                  const stu = studentById.get(c.studentId);
+                  const sess = sessionById.get(c.sessionId);
+                  return (
+                    <div
+                      key={c.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between py-3 gap-1 sm:gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-[#202A55] break-words">
+                          <strong>{stu ? `${stu.lastName.toUpperCase()} ${stu.firstName}` : c.studentId}</strong> :{' '}
+                          {STATUS_LABELS_FR[c.previousStatus as AttendanceStatus] || c.previousStatus} →{' '}
+                          {STATUS_LABELS_FR[c.newStatus as AttendanceStatus] || c.newStatus} ({c.reason})
+                        </p>
+                        {sess && (
+                          <p className="text-[11px] text-[#525B76] tabular-nums">
+                            {sess.groupCode} · {formatDateFr(sess.date)} ({sess.startTime}–{sess.endTime})
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-[#525B76] shrink-0">{c.correctedBy}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {filteredCorrections.length > displayedCorrections.length && (
+              <p className="text-[11px] text-[#525B76] text-center pt-1 tabular-nums">
+                Affichage des {displayedCorrections.length} corrections les plus récentes sur{' '}
+                {filteredCorrections.length}.
+              </p>
+            )}
           </div>
-        </SectionCard>
+        </Disclosure>
       )}
+
 
       {/* Modal motif de correction d'un pointage existant */}
       <ModalShell
@@ -714,7 +1347,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({ preset, onConsum
                 key={r}
                 type="button"
                 onClick={() => setCorrectionReason(r)}
-                className={`min-h-[38px] px-3 rounded-xl border cursor-pointer font-semibold transition-colors ${
+                className={`min-h-[44px] px-3 rounded-xl border cursor-pointer font-semibold transition-colors ${
                   correctionReason === r
                     ? 'bg-[#202A55] text-white border-[#202A55]'
                     : 'bg-slate-50 text-[#202A55] border-[#DFE0E1] hover:bg-slate-100'

@@ -20,6 +20,12 @@
         "initialSetupDone": { "type": "boolean" },
         "lastSuccessfulBackupAt": { "type": "string", "maxLength": 60 },
         "lastSuccessfulBackupDate": { "type": "string", "maxLength": 20 },
+        "absenceNotifValidationRequired": { "type": "boolean" },
+        "absenceNotifAutoSendEnabled": { "type": "boolean" },
+        "absenceNotifAlertThreshold": { "type": "number" },
+        "absenceNotifFollowUpCooldownDays": { "type": "number" },
+        "absenceNotifTemplate": { "type": "string", "maxLength": 1500 },
+        "absenceNotifRepeatTemplate": { "type": "string", "maxLength": 1500 },
         "deviceId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -1068,6 +1074,75 @@
         "deviceId",
         "createdAt"
       ]
+    },
+    "AbsenceNotification": {
+      "title": "AbsenceNotification",
+      "description": "Queue and traceability log for unjustified absence parent notifications with human validation gate.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "maxLength": 40 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "groupCode": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "absenceDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 20 },
+        "endTime": { "type": "string", "maxLength": 20 },
+        "nextSessionDate": { "type": "string", "maxLength": 20 },
+        "nextSessionTime": { "type": "string", "maxLength": 20 },
+        "recipientName": { "type": "string", "maxLength": 160 },
+        "recipientPhone": { "type": "string", "maxLength": 40 },
+        "attendanceStatus": { "type": "string", "maxLength": 40 },
+        "attendanceVersion": { "type": "number" },
+        "absenceCount": { "type": "number" },
+        "kind": { "type": "string", "enum": ["absence_injustifiee", "alerte_seuil"] },
+        "status": {
+          "type": "string",
+          "enum": ["en_attente_validation", "approuvee", "prete_envoi_auto", "envoyee", "erreur_envoi", "annulee"]
+        },
+        "messageBody": { "type": "string", "maxLength": 1800 },
+        "missingFields": { "type": "array" },
+        "followUpSuppressed": { "type": "boolean" },
+        "followUpSuppressedReason": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAtAbidjan": { "type": "string", "maxLength": 40 },
+        "approvedBy": { "type": "string", "maxLength": 120 },
+        "approvedAtAbidjan": { "type": "string", "maxLength": 40 },
+        "sentBy": { "type": "string", "maxLength": 120 },
+        "sentAtAbidjan": { "type": "string", "maxLength": 40 },
+        "cancelledBy": { "type": "string", "maxLength": 120 },
+        "cancelledAtAbidjan": { "type": "string", "maxLength": 40 },
+        "cancelReason": { "type": "string", "maxLength": 300 },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "reminderId": { "type": "string", "maxLength": 128 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tenantId",
+        "sessionId",
+        "groupId",
+        "groupCode",
+        "studentId",
+        "studentName",
+        "absenceDate",
+        "startTime",
+        "endTime",
+        "recipientName",
+        "attendanceStatus",
+        "attendanceVersion",
+        "absenceCount",
+        "kind",
+        "status",
+        "messageBody",
+        "createdBy",
+        "createdAtAbidjan",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1198,6 +1273,10 @@
     "/studentDiscountHistory/{historyId}": {
       "schema": { "$ref": "#/entities/StudentDiscountHistory" },
       "description": "Immutable history of student discount configurations."
+    },
+    "/absenceNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AbsenceNotification" },
+      "description": "Deterministic queue and traceability log for unjustified absence parent notifications."
     }
   }
 }

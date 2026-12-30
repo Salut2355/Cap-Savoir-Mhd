@@ -35,6 +35,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { SectionCard } from '../components/ui/SectionCard';
 import { BannerAlert } from '../components/ui/BannerAlert';
 import { Disclosure } from '../components/ui/Disclosure';
+import { AbsenceNotificationSettingsDisclosure } from '../components/AbsenceNotificationSettingsDisclosure';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -434,7 +435,7 @@ export const SettingsView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleDriveFilePreview(f.id)}
-                        className="min-h-[36px] px-2 text-[11px] font-semibold text-[#202A55] underline shrink-0 cursor-pointer"
+                        className="min-h-[44px] px-2 text-[11px] font-semibold text-[#202A55] underline shrink-0 cursor-pointer"
                       >
                         Vérifier & Restaurer
                       </button>
@@ -575,7 +576,7 @@ export const SettingsView: React.FC = () => {
                         setSecErr(err instanceof Error ? err.message : 'Erreur lors de la révocation.');
                       }
                     }}
-                    className="cs-btn-danger min-h-[40px] px-3 text-xs"
+                    className="cs-btn-danger min-h-[44px] px-3 text-xs"
                   >
                     <Ban className="w-3.5 h-3.5" /> Révoquer
                   </button>
@@ -660,7 +661,7 @@ export const SettingsView: React.FC = () => {
                         setSecErr(err instanceof Error ? err.message : 'Erreur mise à jour collaborateur.');
                       }
                     }}
-                    className="min-h-[36px] px-2 font-semibold text-[#202A55] underline cursor-pointer shrink-0"
+                    className="min-h-[44px] px-2 font-semibold text-[#202A55] underline cursor-pointer shrink-0"
                   >
                     {au.status === 'active' ? 'Révoquer' : 'Réactiver'}
                   </button>
@@ -760,7 +761,7 @@ export const SettingsView: React.FC = () => {
                 type="button"
                 disabled={savingPin}
                 onClick={handleRemovePin}
-                className="min-h-[36px] text-rose-700 font-semibold underline cursor-pointer disabled:opacity-60"
+                className="min-h-[44px] text-rose-700 font-semibold underline cursor-pointer disabled:opacity-60"
               >
                 Désactiver le verrouillage PIN sur cet appareil
               </button>
@@ -1044,6 +1045,9 @@ export const SettingsView: React.FC = () => {
         )}
         </div>
       </Disclosure>
+
+      {/* SECTION 3A: Administrable Absence Notifications */}
+      <AbsenceNotificationSettingsDisclosure />
 
       {/* SECTION 3B: Owner-only Group Seats Consistency & Legacy Migration */}
       {isOwner && (

@@ -21,8 +21,14 @@ import {
   computeCollectionRatePercent,
   computeFinancialReport,
   computePeriodicTreasurySummary,
+  computeSchoolCycleUnifiedSummary,
+  getPreviousTreasuryPeriod,
+  getShortSchoolCycleLabel,
+  listSchoolCycles,
   listTreasuryPeriods,
   PAYMENT_METHOD_LABELS,
+  resolveSchoolYearRange,
+  resolveTreasuryPeriodForDate,
 } from '../engine/financeEngine';
 import { computeAttendanceStats } from '../engine/groupEngine';
 import { toCsvString, triggerFileDownload } from '../lib/driveBackup';
@@ -42,6 +48,7 @@ export const ReportsView: React.FC = () => {
     attendances,
     invoices,
     payments,
+    paymentAllocations,
     refunds,
     expenses,
     otherRevenues,
@@ -53,8 +60,11 @@ export const ReportsView: React.FC = () => {
   } = useCapSavoir();
 
   const today = getCurrentAbidjanDate();
-  const [dateStart, setDateStart] = useState(`${today.slice(0, 7)}-01`);
-  const [dateEnd, setDateEnd] = useState(today);
+  const currentCycle = useMemo(() => resolveTreasuryPeriodForDate(today), [today]);
+  const previousCycle = useMemo(() => getPreviousTreasuryPeriod(currentCycle), [currentCycle]);
+  const currentSchoolYear = useMemo(() => resolveSchoolYearRange(today), [today]);
+  const [dateStart, setDateStart] = useState(currentCycle.startDate);
+  const [dateEnd, setDateEnd] = useState(currentCycle.endDate);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const lateDays = centerSettings?.lateDays || 5;
   const suspensionDays = centerSettings?.suspensionDays || 15;
@@ -95,30 +105,26 @@ export const ReportsView: React.FC = () => {
 
   const collectionRate = useMemo(() => computeCollectionRatePercent(fin), [fin]);
 
-  const applyPeriodPreset = (preset: 'this_month' | 'last_month' | 'last_7' | 'year') => {
-    if (preset === 'this_month') {
-      setDateStart(`${today.slice(0, 7)}-01`);
-      setDateEnd(today);
+  const applyPeriodPreset = (preset: 'current_cycle' | 'previous_cycle' | 'school_year' | 'all_cycles') => {
+    if (preset === 'current_cycle') {
+      setDateStart(currentCycle.startDate);
+      setDateEnd(currentCycle.endDate);
       return;
     }
-    if (preset === 'last_7') {
-      setDateStart(addDaysToIsoDate(today, -6));
-      setDateEnd(today);
+    if (preset === 'previous_cycle' && previousCycle) {
+      setDateStart(previousCycle.startDate);
+      setDateEnd(previousCycle.endDate);
       return;
     }
-    if (preset === 'year') {
-      setDateStart(`${today.slice(0, 4)}-01-01`);
-      setDateEnd(today);
+    if (preset === 'school_year') {
+      setDateStart(currentSchoolYear.startDate);
+      setDateEnd(currentSchoolYear.endDate);
       return;
     }
-    const year = Number(today.slice(0, 4));
-    const month = Number(today.slice(5, 7));
-    const prevYear = month === 1 ? year - 1 : year;
-    const prevMonth = month === 1 ? 12 : month - 1;
-    const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
-    const mm = String(prevMonth).padStart(2, '0');
-    setDateStart(`${prevYear}-${mm}-01`);
-    setDateEnd(`${prevYear}-${mm}-${String(lastDay).padStart(2, '0')}`);
+    const oldest = schoolCycles[schoolCycles.length - 1];
+    const newest = schoolCycles[0];
+    setDateStart(oldest ? oldest.startDate : currentSchoolYear.startDate);
+    setDateEnd(newest ? newest.endDate : currentCycle.endDate);
   };
 
   const reminderCountInPeriod = useMemo(() => {
@@ -148,42 +154,78 @@ export const ReportsView: React.FC = () => {
       });
   }, [groups, sessions, dateStart, dateEnd]);
 
-  const sixMonthSeries = useMemo(() => {
-    const baseYear = Number(today.slice(0, 4));
-    const baseMonth = Number(today.slice(5, 7));
-    const monthNames = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
-    const items: Array<{
-      key: string;
-      label: string;
-      netCashIn: number;
-      attendancePct: number;
-    }> = [];
+  const schoolCycles = useMemo(
+    () =>
+      listSchoolCycles({
+        currentDate: today,
+        invoices,
+        payments,
+        otherRevenues,
+        expenses,
+        refunds,
+        cashClosings,
+      }),
+    [today, invoices, payments, otherRevenues, expenses, refunds, cashClosings]
+  );
 
-    for (let offset = 5; offset >= 0; offset -= 1) {
-      const totalM = baseYear * 12 + (baseMonth - 1) - offset;
-      const y = Math.floor(totalM / 12);
-      const m1 = (totalM % 12) + 1;
-      const key = `${String(y).padStart(4, '0')}-${String(m1).padStart(2, '0')}`;
-      const label = `${monthNames[m1 - 1]} ${String(y).slice(2)}`;
+  const invoiceById = useMemo(() => new Map(invoices.map((i) => [i.id, i])), [invoices]);
 
-      const grossIn = payments
-        .filter((p) => p.status === 'valide' && p.paymentDate.startsWith(key))
-        .reduce((acc, p) => acc + p.amountCashReceived, 0);
-      const monthRefunds = refunds
-        .filter((r) => r.refundDate.startsWith(key))
-        .reduce((acc, r) => acc + r.amount, 0);
-      const monthSessions = sessions.filter((s) => s.date.startsWith(key));
-      const att = computeAttendanceStats(monthSessions, attendances);
-
-      items.push({
-        key,
-        label,
-        netCashIn: Math.max(0, grossIn - monthRefunds),
-        attendancePct: att.attendanceRatePercent,
-      });
+  const settledCycleLabelsByPaymentId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const addLabel = (paymentId: string, label: string) => {
+      const existing = map.get(paymentId);
+      if (existing) {
+        if (!existing.includes(label)) existing.push(label);
+      } else {
+        map.set(paymentId, [label]);
+      }
+    };
+    for (const alloc of paymentAllocations) {
+      if (alloc.amountAllocated <= 0) continue;
+      const inv = invoiceById.get(alloc.invoiceId);
+      const attrDate = inv?.cycleEndDate || inv?.cycleStartDate;
+      if (attrDate && /^\d{4}-\d{2}-\d{2}$/.test(attrDate)) {
+        addLabel(alloc.paymentId, getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(attrDate)));
+      }
     }
-    return items;
-  }, [today, payments, refunds, sessions, attendances]);
+    for (const p of payments) {
+      if (map.has(p.id) || !p.primaryInvoiceId) continue;
+      const inv = invoiceById.get(p.primaryInvoiceId);
+      const attrDate = inv?.cycleEndDate || inv?.cycleStartDate;
+      if (attrDate && /^\d{4}-\d{2}-\d{2}$/.test(attrDate)) {
+        addLabel(p.id, getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(attrDate)));
+      }
+    }
+    return map;
+  }, [paymentAllocations, payments, invoiceById]);
+
+  const sixCycleSeries = useMemo(() => {
+    const unified = computeSchoolCycleUnifiedSummary({
+      cycles: schoolCycles,
+      invoices,
+      payments,
+      paymentAllocations,
+      otherRevenues,
+      expenses,
+      refunds,
+    });
+    const orderedAsc = [...unified.rows]
+      .sort((a, b) => a.period.startDate.localeCompare(b.period.startDate))
+      .slice(-6);
+
+    return orderedAsc.map((row) => {
+      const cycleSessions = sessions.filter(
+        (s) => s.date >= row.period.startDate && s.date <= row.period.endDate
+      );
+      const att = computeAttendanceStats(cycleSessions, attendances);
+      return {
+        key: row.period.key,
+        label: row.shortLabel,
+        netCashIn: row.tuitionNetOnCycle,
+        attendancePct: att.attendanceRatePercent,
+      };
+    });
+  }, [schoolCycles, invoices, payments, paymentAllocations, otherRevenues, expenses, refunds, sessions, attendances]);
 
   const overduePrintRows = useMemo(() => {
     const invByStu = new Map<string, typeof invoices>();
@@ -249,13 +291,15 @@ export const ReportsView: React.FC = () => {
 
   const exportPaymentsCsv = () => {
     const csv = toCsvString(
-      ['Reçu', 'N° cahier physique', 'Date', 'Élève', 'Type', 'Montant encaissé (FCFA)', 'Crédit appliqué', 'Mode', 'Statut'],
+      ['Reçu', 'N° cahier physique', 'Date réelle', 'Cycle(s) scolaire(s) (cycleEndDate)', 'Élève', 'Type', 'Montant encaissé (FCFA)', 'Crédit appliqué', 'Mode', 'Statut'],
       payments.map((p) => {
         const st = studentById.get(p.studentId);
+        const cycleLabels = (settledCycleLabelsByPaymentId.get(p.id) || []).join(' + ') || 'Trop-perçu / non affecté';
         return [
           p.receiptNumber,
           p.paperReceipt || '',
           p.paymentDate,
+          cycleLabels,
           st ? `${st.firstName} ${st.lastName} (${st.matricule})` : p.studentId,
           p.paymentType,
           p.amountCashReceived,
@@ -271,11 +315,16 @@ export const ReportsView: React.FC = () => {
 
   const exportInvoicesCsv = () => {
     const csv = toCsvString(
-      ['Échéance', 'Élève', 'Niveau', 'Début cycle', 'Fin cycle', 'Date d’échéance', 'Dû', 'Payé', 'Reste', 'Statut'],
+      ['Échéance', 'Cycle scolaire (cycleEndDate)', 'Élève', 'Niveau', 'Début cycle', 'Fin cycle', 'Date d’échéance', 'Dû', 'Payé', 'Reste', 'Statut'],
       invoices.map((i) => {
         const st = studentById.get(i.studentId);
+        const cycleLabel =
+          i.cycleEndDate && /^\d{4}-\d{2}-\d{2}$/.test(i.cycleEndDate)
+            ? getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(i.cycleEndDate))
+            : '';
         return [
           i.invoiceNumber,
+          cycleLabel,
           st ? `${st.firstName} ${st.lastName}` : i.studentId,
           i.levelAtGeneration,
           i.cycleStartDate,
@@ -294,12 +343,15 @@ export const ReportsView: React.FC = () => {
 
   const exportExpensesRevenuesCsv = () => {
     const csv = toCsvString(
-      ['Référence', 'Nature', 'Date', 'Catégorie', 'Description', 'Canal', 'Montant', 'Statut'],
+      ['Référence', 'Nature', 'Date réelle', 'Cycle scolaire', 'Catégorie', 'Description', 'Canal', 'Montant', 'Statut'],
       [
         ...expenses.map((e) => [
           e.reference,
           'Dépense',
           e.expenseDate,
+          e.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(e.expenseDate)
+            ? getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(e.expenseDate))
+            : '',
           e.category,
           e.description,
           PAYMENT_METHOD_LABELS[e.method],
@@ -310,6 +362,9 @@ export const ReportsView: React.FC = () => {
           r.reference,
           'Autre recette',
           r.revenueDate,
+          r.revenueDate && /^\d{4}-\d{2}-\d{2}$/.test(r.revenueDate)
+            ? getShortSchoolCycleLabel(resolveTreasuryPeriodForDate(r.revenueDate))
+            : '',
           r.category,
           r.description,
           PAYMENT_METHOD_LABELS[r.method],
@@ -442,45 +497,47 @@ export const ReportsView: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
-              onClick={() => applyPeriodPreset('this_month')}
-              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+              onClick={() => applyPeriodPreset('all_cycles')}
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
             >
-              Ce mois
+              Tous les cycles
             </button>
             <button
               type="button"
-              onClick={() => applyPeriodPreset('last_month')}
-              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+              onClick={() => applyPeriodPreset('current_cycle')}
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
             >
-              Mois passé
+              Cycle en cours
             </button>
+            {previousCycle && (
+              <button
+                type="button"
+                onClick={() => applyPeriodPreset('previous_cycle')}
+                className="cs-btn-secondary min-h-[44px] px-3 text-xs"
+              >
+                Cycle précédent
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => applyPeriodPreset('last_7')}
-              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
+              onClick={() => applyPeriodPreset('school_year')}
+              className="cs-btn-secondary min-h-[44px] px-3 text-xs"
             >
-              7 jours
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPeriodPreset('year')}
-              className="cs-btn-secondary min-h-[40px] px-3 text-xs"
-            >
-              Année
+              Année scolaire {currentSchoolYear.label}
             </button>
             <div className="flex items-center gap-1.5">
               <input
                 type="date"
                 value={dateStart}
                 onChange={(e) => setDateStart(e.target.value)}
-                className="cs-input min-h-[40px] px-2.5 tabular-nums"
+                className="cs-input min-h-[44px] px-2.5 tabular-nums"
               />
               <span className="text-[#525B76]">→</span>
               <input
                 type="date"
                 value={dateEnd}
                 onChange={(e) => setDateEnd(e.target.value)}
-                className="cs-input min-h-[40px] px-2.5 tabular-nums"
+                className="cs-input min-h-[44px] px-2.5 tabular-nums"
               />
             </div>
           </div>
@@ -649,15 +706,15 @@ export const ReportsView: React.FC = () => {
         </SectionCard>
       </div>
 
-      {/* 6-Month Financial & Attendance SVG Chart */}
+      {/* School Cycles Financial & Attendance SVG Chart */}
       <SectionCard
-        title="Évolution sur 6 mois (encaissements & assiduité)"
-        subtitle="Encaissements nets écolage (courbe) et taux de présence mensuel"
+        title="Évolution par cycle scolaire (écolages nets & assiduité)"
+        subtitle="Écolages nets rattachés à la fin du cycle individuel (cycleEndDate) et taux de présence du cycle"
         icon={<TrendingUp className="w-4 h-4" />}
         bodyClassName="space-y-4"
       >
         {(() => {
-          const maxCash = Math.max(10000, ...sixMonthSeries.map((item) => item.netCashIn));
+          const maxCash = Math.max(10000, ...sixCycleSeries.map((item) => item.netCashIn));
           const svgW = 600;
           const svgH = 160;
           const padX = 34;
@@ -666,10 +723,10 @@ export const ReportsView: React.FC = () => {
           const plotW = svgW - padX * 2;
           const plotH = svgH - padYTop - padYBot;
 
-          const coords = sixMonthSeries.map((item, idx) => {
+          const coords = sixCycleSeries.map((item, idx) => {
             const x =
-              sixMonthSeries.length > 1
-                ? padX + (idx / (sixMonthSeries.length - 1)) * plotW
+              sixCycleSeries.length > 1
+                ? padX + (idx / (sixCycleSeries.length - 1)) * plotW
                 : padX + plotW / 2;
             const y = padYTop + plotH - (item.netCashIn / maxCash) * plotH;
             return { x, y, item };
@@ -690,7 +747,7 @@ export const ReportsView: React.FC = () => {
                   viewBox={`0 0 ${svgW} ${svgH}`}
                   className="w-full h-40 sm:h-44"
                   role="img"
-                  aria-label="Graphique d'évolution des encaissements nets sur 6 mois"
+                  aria-label="Graphique d'évolution des écolages nets par cycle scolaire"
                 >
                   <defs>
                     <linearGradient id="cs-cash-area" x1="0" y1="0" x2="0" y2="1">
@@ -750,7 +807,7 @@ export const ReportsView: React.FC = () => {
                 </svg>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
-                {sixMonthSeries.map((m) => (
+                {sixCycleSeries.map((m) => (
                   <div key={m.key} className="cs-inset px-3 py-2 space-y-0.5 tabular-nums">
                     <p className="font-bold text-[#202A55]">{m.label}</p>
                     <p className="font-extrabold text-[#202A55]">{formatFCFA(m.netCashIn)}</p>
@@ -792,7 +849,7 @@ export const ReportsView: React.FC = () => {
             {
               key: 'invoices',
               title: 'Échéances (CSV)',
-              desc: 'Cycles mensuels, montants dus et payés',
+              desc: 'Cycles scolaires (cycleEndDate), montants dus et payés',
               tone: 'bg-[#F0F4FD] text-[#202A55]',
               icon: <Receipt className="w-4 h-4" />,
               onClick: exportInvoicesCsv,

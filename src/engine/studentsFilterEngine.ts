@@ -16,22 +16,31 @@ export type StudentScopeFilter =
 export type StudentFinancialFilter =
   | 'ALL'
   | 'impaye'
+  | 'partielle'
+  | 'a_regler'
   | 'echeance_proche'
   | 'a_jour';
 
 export type StudentFinancialBadge =
   | 'a_jour'
   | 'echeance_proche'
+  | 'a_regler'
+  | 'partielle'
   | 'impaye';
 
 export interface StudentFinancialOverview {
   badge: StudentFinancialBadge;
   badgeLabel: string;
   totalBalanceDue: number;
+  /** Somme restante sur les factures réellement en retard (lateInvoices) */
+  overdueAmount: number;
+  /** Somme restante sur les factures émises non encore en retard */
+  dueNotOverdueAmount: number;
   hasUnpaidBalance: boolean;
   hasOverdue: boolean;
+  hasPartial: boolean;
   hasApproaching: boolean;
-  /** Nombre de jours restants jusqu'à la prochaine échéance proche (si applicable) */
+  /** Nombre de jours restants jusqu'à la prochaine échéance proche (basé sur cycleEndDate) */
   daysToNextDue: number | null;
 }
 
@@ -39,6 +48,9 @@ export interface StudentScopeCounts {
   tous: number;
   actifs: number;
   impayes: number;
+  en_retard: number;
+  partielles: number;
+  a_regler: number;
   a_venir: number;
   a_signaler: number;
   archives: number;
@@ -68,9 +80,11 @@ export function isStudentActiveEnrolled(
 
 /**
  * Classifie la situation financière d'un élève sans jamais confondre :
- * - une échéance proche (à venir / à signaler J-7)
- * - un impayé réel en retard (échéance échue au-delà de lateDays)
- * - un élève à jour (solde dû = 0)
+ * - une facture partiellement payée (`partielle`, avec mention de retard si applicable)
+ * - une facture intégralement impayée et en retard (`impaye` → « En retard »)
+ * - une échéance proche non dépassée (`echeance_proche`)
+ * - une facture émise non dépassée (`a_regler` → « À régler »)
+ * - un élève à jour (`a_jour`, solde dû = 0)
  */
 export function classifyStudentFinancialOverview(
   standing: StudentDebtStanding | undefined,
@@ -81,14 +95,27 @@ export function classifyStudentFinancialOverview(
       badge: 'a_jour',
       badgeLabel: 'À jour',
       totalBalanceDue: 0,
+      overdueAmount: 0,
+      dueNotOverdueAmount: 0,
       hasUnpaidBalance: false,
       hasOverdue: false,
+      hasPartial: false,
       hasApproaching: false,
       daysToNextDue: null,
     };
   }
 
+  const overdueAmount = standing.lateInvoices.reduce(
+    (sum, inv) => sum + inv.remainingAmount,
+    0
+  );
+  const dueNotOverdueAmount = Math.max(0, standing.totalBalanceDue - overdueAmount);
   const hasOverdue = standing.lateInvoices.length > 0 || standing.shouldBeSuspended;
+  const hasPartial = standing.unpaidInvoices.some(
+    (inv) =>
+      inv.status === 'partielle' ||
+      (inv.amountPaid > 0 && inv.remainingAmount > 0)
+  );
   const approachingInvoices = standing.unpaidInvoices.filter((inv) =>
     isInvoiceApproachingDue(inv, today)
   );
@@ -97,20 +124,38 @@ export function classifyStudentFinancialOverview(
   let daysToNextDue: number | null = null;
   if (hasApproaching) {
     const diffs = approachingInvoices
-      .map((inv) => diffDaysIso(today, inv.cycleStartDate || inv.generatedDate))
+      .map((inv) => diffDaysIso(today, inv.cycleEndDate || inv.generatedDate))
       .filter((d) => Number.isFinite(d) && d >= 0);
     if (diffs.length > 0) {
       daysToNextDue = Math.min(...diffs);
     }
   }
 
+  if (hasPartial) {
+    return {
+      badge: 'partielle',
+      badgeLabel: hasOverdue ? 'Partielle · Retard' : 'Partielle',
+      totalBalanceDue: standing.totalBalanceDue,
+      overdueAmount,
+      dueNotOverdueAmount,
+      hasUnpaidBalance: true,
+      hasOverdue,
+      hasPartial: true,
+      hasApproaching,
+      daysToNextDue,
+    };
+  }
+
   if (hasOverdue) {
     return {
       badge: 'impaye',
-      badgeLabel: 'Impayé',
+      badgeLabel: 'En retard',
       totalBalanceDue: standing.totalBalanceDue,
+      overdueAmount,
+      dueNotOverdueAmount,
       hasUnpaidBalance: true,
       hasOverdue: true,
+      hasPartial: false,
       hasApproaching,
       daysToNextDue,
     };
@@ -121,20 +166,26 @@ export function classifyStudentFinancialOverview(
       badge: 'echeance_proche',
       badgeLabel: 'Échéance proche',
       totalBalanceDue: standing.totalBalanceDue,
+      overdueAmount,
+      dueNotOverdueAmount,
       hasUnpaidBalance: true,
       hasOverdue: false,
+      hasPartial: false,
       hasApproaching: true,
       daysToNextDue,
     };
   }
 
-  // Solde dû non encore en retard (ex. facture tout juste émise) : ne pas l'étiqueter en retard abusivement
+  // Solde dû non encore en retard (facture émise, échéance non dépassée)
   return {
-    badge: 'impaye',
+    badge: 'a_regler',
     badgeLabel: 'À régler',
     totalBalanceDue: standing.totalBalanceDue,
+    overdueAmount,
+    dueNotOverdueAmount,
     hasUnpaidBalance: true,
     hasOverdue: false,
+    hasPartial: false,
     hasApproaching: false,
     daysToNextDue: null,
   };
@@ -149,6 +200,9 @@ export function computeStudentScopeCounts(
     tous: students.length,
     actifs: 0,
     impayes: 0,
+    en_retard: 0,
+    partielles: 0,
+    a_regler: 0,
     a_venir: 0,
     a_signaler: 0,
     archives: 0,
@@ -166,6 +220,15 @@ export function computeStudentScopeCounts(
     const overview = classifyStudentFinancialOverview(standingByStudentId.get(s.id), today);
     if (overview.hasUnpaidBalance) {
       counts.impayes += 1;
+    }
+    if (overview.hasOverdue) {
+      counts.en_retard += 1;
+    }
+    if (overview.hasPartial) {
+      counts.partielles += 1;
+    }
+    if (overview.hasUnpaidBalance && !overview.hasOverdue) {
+      counts.a_regler += 1;
     }
     if (overview.badge === 'echeance_proche') {
       counts.a_signaler += 1;
